@@ -193,6 +193,11 @@ if [[ $(kinds "$contained") != RoleBinding ]]; then
   echo "rbac.clusterWide=false: the namespace role is bound outside the controller's namespace" >&2
   exit 1
 fi
+reused=$(helm template builder "$chart" "${base[@]}" --set rbac=null)
+if [[ $(kinds "$reused") != ClusterRoleBinding ]]; then
+  echo "upgrade with reused values: the namespace role is not bound cluster-wide" >&2
+  exit 1
+fi
 if [[ $(role "$contained" ClusterRole builder-zeabur-builder | yq .rules | wc -l) \
   != $(role "$plain" ClusterRole builder-zeabur-builder | yq .rules | wc -l) ]]; then
   echo "rbac.clusterWide=false: the cluster role changed" >&2

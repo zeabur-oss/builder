@@ -29,7 +29,7 @@ Namespace 是租户之间的边界。Build 只能指定自己 Namespace 中的 S
 默认情况下，Chart 会在每个 Namespace 绑定 ClusterRole `<release>-zeabur-builder-namespace`，它包含上面提到的 Secret 和 Job 权限。多个团队共用的集群可以关掉这项设置：
 
 ```sh
-helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
+helm upgrade builder -n builder-system oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
 ```
 
 之后 Chart 只在控制器自己的 Namespace 绑定这个角色。控制器仍会监听所有 Namespace 的 Job、Pod、Build 和 BuildRun，并读取 Namespace 和 ServiceAccount，但只有你绑定了角色的 Namespace，它才能读写 Secret 和创建 Job。为每个要构建的 Namespace 执行：

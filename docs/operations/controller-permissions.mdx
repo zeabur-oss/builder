@@ -29,7 +29,7 @@ Each Secret the controller writes into a Namespace (a run's registry, Git and cl
 By default the chart binds the ClusterRole `<release>-zeabur-builder-namespace`, which holds the Secret and Job rights above, in every Namespace. On a cluster shared by several teams, turn that off:
 
 ```sh
-helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
+helm upgrade builder -n builder-system oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
 ```
 
 The chart then binds the role only in the controller's own Namespace. The controller still watches Jobs, Pods, Builds and BuildRuns in every Namespace, and reads Namespaces and ServiceAccounts, but it can read and write Secrets and create Jobs only where you bind the role. For each Namespace that builds, run:

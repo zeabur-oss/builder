@@ -63,7 +63,12 @@ rules:
     resources: [jobs]
     verbs: [create, delete]
 ---
-{{- if .Values.rbac.clusterWide }}
+{{- /* A release upgraded with --reuse-values has no rbac values: cluster-wide, as before. */}}
+{{- $clusterWide := true }}
+{{- with .Values.rbac }}
+{{- if hasKey . "clusterWide" }}{{ $clusterWide = .clusterWide }}{{ end }}
+{{- end }}
+{{- if $clusterWide }}
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
