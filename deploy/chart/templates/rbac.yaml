@@ -26,12 +26,14 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
-  # Credentials and webhook secrets Builds name, the Secrets copied into build namespaces, and
-  # upload tokens, written with server-side apply (patch). Cluster-wide get is wider than needed
+  # Credentials and webhook secrets Builds name, read. The Secrets the controller writes (a run's
+  # registry, Git and client certificate copies, a Build's upload token, each with its BuildRun or
+  # Build as owner, so garbage collection deletes it) are made with create and server-side apply
+  # (patch). It never deletes or replaces one. Cluster-wide get is wider than needed
   # (docs/operations/controller-permissions.mdx).
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [get, create, update, patch, delete]
+    verbs: [get, create, patch]
   # The ServiceAccount a federated agent run exchanges a token of.
   - apiGroups: [""]
     resources: [serviceaccounts]

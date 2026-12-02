@@ -10,11 +10,19 @@ Treat the controller as a cluster admin.
 The controller's ServiceAccount has the following permissions:
 
 - Create Jobs in all Namespaces.
-- Read and write Secrets in all Namespaces.
+- Read Secrets in all Namespaces, and create them and patch them (server-side apply). It cannot delete or replace a Secret.
 - Read ServiceAccounts in all Namespaces.
 - Create StatefulSets in its own Namespace (`builder-system` in the install guide), whose Pods can run in privileged mode.
 
 Anyone who gains control of the controller or its token can perform these operations.
+
+## Who is trusted with what
+
+A Namespace is the boundary between tenants. A Build can name only Secrets in its own Namespace, and the controller reads each one there. A person who may create a Build in a Namespace may use every Secret in that Namespace, as a person who may create a Pod there may. Give that right only to people you trust with the Namespace's Secrets.
+
+The controller still reads Secrets in every Namespace, so its token is as powerful as a cluster admin's.
+
+Each Secret the controller writes into a Namespace (a run's registry, Git and client certificate copies, and a Build's upload token) has the BuildRun or Build as its owner. Kubernetes deletes it with that object, so the controller does not delete Secrets.
 
 ## Limits of the two ValidatingAdmissionPolicies
 

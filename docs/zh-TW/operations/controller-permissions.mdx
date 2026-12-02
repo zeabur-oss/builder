@@ -10,11 +10,19 @@ description: 了解控制器在叢集中能做什麼、ValidatingAdmissionPolicy
 控制器的 ServiceAccount 有以下權限：
 
 - 在所有 Namespace 建立 Job。
-- 讀寫所有 Namespace 的 Secret。
+- 讀取所有 Namespace 的 Secret，並能建立和修補（server-side apply）Secret，但不能刪除或取代 Secret。
 - 讀取所有 Namespace 的 ServiceAccount。
 - 在自己的 Namespace（安裝指南中是 `builder-system`）建立 StatefulSet，其中的 Pod 可使用特權模式。
 
 取得控制器或其權杖的人，也能執行這些操作。
+
+## 誰被信任做什麼
+
+Namespace 是租戶之間的界線。Build 只能指名自己 Namespace 中的 Secret，控制器也只在該 Namespace 讀取。能在某個 Namespace 建立 Build 的人，可以使用該 Namespace 中的所有 Secret，就像能在那裡建立 Pod 的人一樣。只把這項權限給你信任能接觸該 Namespace 所有 Secret 的人。
+
+控制器仍能讀取每個 Namespace 的 Secret，所以它的權杖和叢集管理員的一樣強。
+
+控制器寫進 Namespace 的每個 Secret（每次執行的 registry、Git 和用戶端憑證副本，以及 Build 的上傳權杖）都以 BuildRun 或 Build 為擁有者。Kubernetes 會隨該物件一起刪除它，所以控制器不會刪除 Secret。
 
 ## 兩個 ValidatingAdmissionPolicy 的限制
 

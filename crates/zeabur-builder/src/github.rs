@@ -28,8 +28,8 @@
 //! ([JWT]); then `POST /app/installations/{id}/access_tokens` with that JWT, narrowed to the one
 //! repository and the permissions needed ([installation token]). Tokens last an hour. The
 //! controller keeps its own (`contents: read`, `statuses: write`) until 5 minutes before they
-//! expire; each Job gets a fresh `contents: read` token in a Secret its `BuildRun` owns, deleted
-//! when the run finishes. Statuses are `POST /repos/{owner}/{repo}/statuses/{sha}`, which needs
+//! expire; each Job gets a fresh `contents: read` token in a Secret its `BuildRun` owns, which
+//! Kubernetes deletes with it. Statuses are `POST /repos/{owner}/{repo}/statuses/{sha}`, which needs
 //! the "Commit statuses" permission ([statuses], [permissions]).
 //!
 //! [JWT]: https://docs.github.com/en/apps/creating-github-apps/authenticating-with-a-github-app/generating-a-json-web-token-jwt-for-a-github-app

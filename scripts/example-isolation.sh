@@ -2,7 +2,7 @@
 # Checks the isolation between two build namespaces of the example:
 #   NAMESPACES="team-a team-b" scripts/deploy-example.sh <context>
 #   scripts/example-isolation.sh <context>
-# Both namespaces must have built once, so their buildkitd and client certificate exist. Starts
+# Both namespaces must have built once, so their buildkitd exists and a run left its client certificate. Starts
 # a fake metadata endpoint on the node (169.254.169.254:8169 on its loopback; k3d's Traefik holds
 # port 80) and an HTTP Service in isolation-target, and removes both at the end. A target counts as
 # reached when it answers HTTP at all.
@@ -18,6 +18,8 @@ registry=registry.builder-registry.svc.cluster.local:5000
 addr() { echo "tcp://buildkitd-$1-0.buildkitd-$1.builder-system.svc:1234"; }
 
 k() { kubectl --context "$context" "$@"; }
+# The client certificate copy of a namespace's latest run, named <run>-buildkit-client.
+client_secret() { k -n "$1" get secret -o name --sort-by=.metadata.creationTimestamp | sed -n 's|^secret/||; /-buildkit-client$/h; ${x;p;}'; }
 out=$(mktemp)
 failures=0
 check() {
@@ -76,7 +78,9 @@ spec:
 EOF
 
 # A's client certificate, as any member of A can read it, and B's own, in a probe Pod in B.
-k -n "$a" get secret zeabur-builder-buildkit-client -o json |
+client_a=$(client_secret "$a")
+client_b=$(client_secret "$b")
+k -n "$a" get secret "$client_a" -o json |
   jq --arg n "stolen-from-$a" '{apiVersion, kind, type, data, metadata: {name: $n}}' |
   k -n "$b" apply -f - >/dev/null
 # A token for $a/probe only, as an admin gets one from the controller (docs/operations/registry-tokens.mdx).
@@ -105,7 +109,7 @@ spec:
         - {name: stolen, mountPath: /tls/stolen, readOnly: true}
   volumes:
     - name: own
-      secret: {secretName: zeabur-builder-buildkit-client}
+      secret: {secretName: $client_b}
     - name: stolen
       secret: {secretName: stolen-from-$a}
 EOF
@@ -128,7 +132,7 @@ spec:
         - {name: push, mountPath: /tmp/docker, readOnly: true}
   volumes:
     - name: own
-      secret: {secretName: zeabur-builder-buildkit-client}
+      secret: {secretName: $client_a}
     - name: push
       secret: {secretName: probe-push, items: [{key: .dockerconfigjson, path: config.json}]}
 EOF

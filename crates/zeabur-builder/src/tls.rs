@@ -111,7 +111,7 @@ pub(crate) async fn ensure(
     let namespace = &owner.name;
     let api: Api<Secret> = Api::namespaced(client.clone(), daemon_namespace);
     let invalid = || kube::Error::Service(format!("Secret `{secret}` lacks a client pair").into());
-    if let Some(mut existing) = api.get_opt(secret).await? {
+    if let Some(existing) = api.get_opt(secret).await? {
         if buildkitd::of_deleted_namespace(&existing.metadata, &owner.uid) {
             return Ok(None);
         }
@@ -121,8 +121,17 @@ pub(crate) async fn ensure(
             .any(|o| o.uid == owner.uid)
         {
             // Made before Secrets had an owner.
-            existing.metadata.owner_references = Some(vec![owner.clone()]);
-            existing = write::replace_at(&api, &existing).await?;
+            let owned = Secret {
+                metadata: ObjectMeta {
+                    name: Some(secret.to_owned()),
+                    resource_version: existing.metadata.resource_version.clone(),
+                    owner_references: Some(vec![owner.clone()]),
+                    ..ObjectMeta::default()
+                },
+                ..Secret::default()
+            };
+            let existing = write::merge_at(&api, &owned).await?;
+            return client_pems(&existing).map(Some).ok_or_else(invalid);
         }
         return client_pems(&existing).map(Some).ok_or_else(invalid);
     }
@@ -166,11 +175,13 @@ pub(crate) async fn apply_secret(client: &Client, secret: &Secret) -> Result<(),
     write::apply(&api, secret).await.map(drop)
 }
 
-/// Copies the client files into the build namespace as `name`.
+/// Copies the client files into the build namespace as `name`, owned by `owner` so Kubernetes
+/// deletes it with its run.
 pub(crate) async fn put_client(
     client: &Client,
     namespace: &str,
     name: &str,
+    owner: Option<OwnerReference>,
     pems: &Pems,
 ) -> Result<(), kube::Error> {
     let secret = Secret {
@@ -181,6 +192,7 @@ pub(crate) async fn put_client(
                 labels::MANAGED_BY.to_owned(),
                 labels::MANAGER.to_owned(),
             )])),
+            owner_references: owner.map(|o| vec![o]),
             ..ObjectMeta::default()
         },
         data: Some(data(pems)),

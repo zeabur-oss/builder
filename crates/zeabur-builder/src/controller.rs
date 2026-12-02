@@ -92,8 +92,8 @@ const PENDING_RETRY: Duration = Duration::from_secs(60);
 const SWEEP_RETRY: Duration = Duration::from_secs(15);
 /// Objects read per page of a LIST.
 const PAGE: u32 = 100;
-/// The name of the client certificate Secret in a build namespace.
-const CLIENT_TLS_COPY: &str = "zeabur-builder-buildkit-client";
+/// What follows a run's name in the name of its copy of the client certificates.
+const CLIENT_TLS_SUFFIX: &str = "-buildkit-client";
 /// How often the records are swept for repositories of deleted `Build`s.
 const SWEEP: Duration = Duration::from_mins(10);
 /// How long a run's registry token outlives the Job's deadline.
@@ -1090,13 +1090,6 @@ async fn finish(
         &status,
     )
     .await?;
-    for copy in [format!("{name}-registry"), format!("{name}-git")] {
-        Api::<Secret>::namespaced(ctx.client.clone(), &namespace)
-            .delete(&copy, &DeleteParams::default())
-            .await
-            .map(drop)
-            .or_else(not_found)?;
-    }
     let (type_, reason, note) = match status.phase {
         Some(Phase::Succeeded) => (
             EventType::Normal,
@@ -1661,7 +1654,9 @@ async fn start(
             secret: &git_secret,
         };
     }
-    tls::put_client(&ctx.client, &namespace, CLIENT_TLS_COPY, &woken.client).await?;
+    let client_tls = format!("{name}{CLIENT_TLS_SUFFIX}");
+    let owner = run.controller_owner_ref(&());
+    tls::put_client(&ctx.client, &namespace, &client_tls, owner, &woken.client).await?;
     let registry_secret = format!("{name}-registry");
     ensure_registry_secret(ctx, run, &registry_secret, registry_auth).await?;
 
@@ -1678,7 +1673,7 @@ async fn start(
         buildkitd_addr: &woken.address,
         job_image: &settings.job_image,
         git_auth,
-        buildkit_tls_secret: CLIENT_TLS_COPY,
+        buildkit_tls_secret: &client_tls,
         registry_auth_secret: &registry_secret,
         deadline_seconds: settings.job_deadline_seconds,
         ttl_seconds: settings.job_ttl_seconds,
@@ -1882,9 +1877,17 @@ async fn upload_token(
         Some(found) if found.labels().get(labels::BUILD) != Some(&name) => {
             return Err(ControllerError::UploadSecretForeign { name: secret_name });
         }
-        Some(mut found) => {
-            found.data = secret.data;
-            write::replace_at(&secrets, &found).await?;
+        Some(found) => {
+            let renewed = Secret {
+                metadata: ObjectMeta {
+                    name: Some(secret_name.clone()),
+                    resource_version: found.metadata.resource_version,
+                    ..ObjectMeta::default()
+                },
+                data: secret.data,
+                ..Secret::default()
+            };
+            write::merge_at(&secrets, &renewed).await?;
         }
         None => {
             if matches!(
@@ -2091,8 +2094,8 @@ async fn janitor(ctx: Arc<Context>) {
     }
 }
 
-/// The run's installation token, as a `kubernetes.io/basic-auth` Secret owned by the `BuildRun`
-/// and deleted when it finishes.
+/// The run's installation token, as a `kubernetes.io/basic-auth` Secret owned by the `BuildRun`,
+/// which Kubernetes deletes with it.
 async fn ensure_git_secret(
     ctx: &Context,
     run: &BuildRun,
@@ -2121,7 +2124,8 @@ async fn ensure_git_secret(
     create_if_missing(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await
 }
 
-/// The run's copy of the push credentials, owned by the `BuildRun` and deleted when it finishes.
+/// The run's copy of the push credentials, owned by the `BuildRun`, which Kubernetes deletes with
+/// it.
 async fn ensure_registry_secret(
     ctx: &Context,
     run: &BuildRun,

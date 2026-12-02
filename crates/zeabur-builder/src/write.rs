@@ -1,6 +1,6 @@
 //! The controller's writes of whole objects. Runs that write one object at once must agree on the
-//! result, so each write is one of three: server-side apply, a create that keeps the object made
-//! first, or a replace at the `resourceVersion` the caller read. Clippy allows `Api::create` and
+//! result, so each write is one of four: server-side apply, a create that keeps the object made
+//! first, or a replace or a merge patch at the `resourceVersion` the caller read. Clippy allows `Api::create` and
 //! `Api::replace` only here (`clippy.toml`).
 
 #![expect(
@@ -71,6 +71,31 @@ where
     }
     api.replace(&object.name_any(), &PostParams::default(), object)
         .await
+}
+
+/// Merges the fields of `object` into the stored object, which must still be at the
+/// `resourceVersion` `object` carries: the API server refuses it with a conflict when it changed
+/// since the caller read it. Fields `object` leaves out stay as they are. It needs `patch`, not
+/// `update`, on the resource.
+pub(crate) async fn merge_at<K>(api: &Api<K>, object: &K) -> Result<K, kube::Error>
+where
+    K: Resource + Clone + Serialize + DeserializeOwned + Debug + Sync,
+{
+    if object.meta().resource_version.is_none() {
+        return Err(kube::Error::Service(
+            format!(
+                "patching `{}` needs the resourceVersion read",
+                object.name_any()
+            )
+            .into(),
+        ));
+    }
+    api.patch(
+        &object.name_any(),
+        &PatchParams::default(),
+        &Patch::Merge(object),
+    )
+    .await
 }
 
 #[cfg(test)]
@@ -152,6 +177,24 @@ mod tests {
     async fn a_replace_without_the_version_read_is_not_sent() {
         let (api, got) = server(200, CREATED);
         assert!(replace_at(&api, &secret(None)).await.is_err());
+        assert!(got.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_merge_sends_the_version_read_and_fails_when_it_changed() {
+        let (api, got) = server(409, &conflict("Conflict"));
+        let error = merge_at(&api, &secret(Some("7"))).await.unwrap_err();
+        assert!(matches!(error, kube::Error::Api(status) if status.is_conflict()));
+        let got = got.lock().unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].0, Method::PATCH);
+        assert_eq!(got[0].1.metadata.resource_version.as_deref(), Some("7"));
+    }
+
+    #[tokio::test]
+    async fn a_merge_without_the_version_read_is_not_sent() {
+        let (api, got) = server(200, CREATED);
+        assert!(merge_at(&api, &secret(None)).await.is_err());
         assert!(got.lock().unwrap().is_empty());
     }
 
