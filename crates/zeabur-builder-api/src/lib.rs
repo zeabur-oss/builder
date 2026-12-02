@@ -225,4 +225,46 @@ mod tests {
         }
         assert!(unbounded.is_empty(), "unbounded: {unbounded:#?}");
     }
+
+    /// A `Build` names a Secret by name, and sometimes a key, never by namespace: the controller
+    /// reads every one in the `Build`'s own namespace.
+    #[test]
+    fn a_secret_reference_names_no_namespace() {
+        fn walk(path: &str, schema: &JSONSchemaProps, found: &mut Vec<(String, Vec<String>)>) {
+            for (name, property) in schema.properties.iter().flatten() {
+                let path = format!("{path}.{name}");
+                let lower = name.to_lowercase();
+                if lower.contains("secret") || lower.contains("credentials") {
+                    let fields = property.properties.iter().flatten().map(|(k, _)| k.clone());
+                    found.push((path.clone(), fields.collect()));
+                }
+                walk(&path, property, found);
+            }
+            if let Some(JSONSchemaPropsOrArray::Schema(items)) = &schema.items {
+                walk(&format!("{path}[]"), items, found);
+            }
+        }
+        let build = build::Build::crd();
+        let schema = build.spec.versions[0]
+            .schema
+            .as_ref()
+            .unwrap()
+            .open_api_v3_schema
+            .as_ref()
+            .unwrap();
+        let mut found = Vec::new();
+        walk(
+            "Build.spec",
+            &schema.properties.as_ref().unwrap()["spec"],
+            &mut found,
+        );
+        assert!(found.len() >= 4, "found only {found:?}");
+        for (path, mut fields) in found {
+            fields.sort();
+            assert!(
+                fields == ["name"] || fields == ["key", "name"],
+                "{path} has the fields {fields:?}"
+            );
+        }
+    }
 }

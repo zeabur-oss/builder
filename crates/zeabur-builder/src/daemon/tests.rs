@@ -212,6 +212,12 @@ impl Cluster {
             ));
         }
         let mut updated = body;
+        // A merge patch keeps the fields it leaves out.
+        if let (Object::Secret(old), Object::Secret(new)) = (&old, &mut updated)
+            && new.data.is_none()
+        {
+            new.data.clone_from(&old.data);
+        }
         updated.meta_mut().uid.clone_from(&old.meta().uid);
         updated
             .meta_mut()
