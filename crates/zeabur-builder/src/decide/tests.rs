@@ -5,6 +5,7 @@ use k8s_openapi::api::core::v1::{
     ContainerState, ContainerStateRunning, ContainerStateTerminated, PodCondition, PodStatus,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{OwnerReference, Time};
+use kube::ResourceExt;
 use zeabur_builder_api::build::{
     ArchiveSource, BuildSpec, GitHubAppSource, GitSource, NotifyTarget, NotifyType, OutputSpec,
     SourceKind, SourceSpec, TriggerSpec,
@@ -259,6 +260,31 @@ fn a_spec_edit_builds_the_same_commit_again() {
         next_run(&build, B, &[], Trigger::Poll),
         NextRun::default(),
         "deleting the run of the new generation does not build it again"
+    );
+}
+
+#[test]
+fn a_spec_edit_starts_one_run_when_the_status_is_not_written_yet() {
+    let mut build = build();
+    build.spec.concurrency = Concurrency::Replace;
+    build.metadata.generation = Some(2);
+    build.status = Some(BuildStatus {
+        last_run_revision: Some(B.to_owned()),
+        last_run_generation: Some(1),
+        ..BuildStatus::default()
+    });
+    let mut started = run("api-2", B, None, "2026-10-22T07:05:00Z");
+    started
+        .annotations_mut()
+        .insert(annotations::BUILD_GENERATION.to_owned(), "2".to_owned());
+    let runs = [
+        run("api-1", B, Some(Phase::Succeeded), "2026-10-22T07:00:00Z"),
+        started,
+    ];
+    assert_eq!(
+        next_run(&build, B, &runs, Trigger::Poll),
+        NextRun::default(),
+        "the run of this generation is not replaced by another"
     );
 }
 
