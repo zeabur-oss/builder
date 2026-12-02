@@ -24,6 +24,23 @@ Namespace 是租户之间的边界。Build 只能指定自己 Namespace 中的 S
 
 控制器写入 Namespace 的每个 Secret（每次运行的 registry、Git 和客户端证书副本，以及 Build 的上传令牌）都以 BuildRun 或 Build 为所有者。Kubernetes 会随该对象一起删除它，所以控制器不会删除 Secret。
 
+## 只让控制器在要构建的 Namespace 运行
+
+默认情况下，Chart 会在每个 Namespace 绑定 ClusterRole `<release>-zeabur-builder-namespace`，它包含上面提到的 Secret 和 Job 权限。多个团队共用的集群可以关掉这项设置：
+
+```sh
+helm upgrade builder -n builder-system oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
+```
+
+之后 Chart 只在控制器自己的 Namespace 绑定这个角色。控制器仍会监听所有 Namespace 的 Job、Pod、Build 和 BuildRun，并读取 Namespace 和 ServiceAccount，但只有你绑定了角色的 Namespace，它才能读写 Secret 和创建 Job。为每个要构建的 Namespace 执行：
+
+```sh
+kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-namespace \
+  --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
+```
+
+ClusterRole 的名称是 `<release>-zeabur-builder-namespace`；命令使用安装指南中的 release 名称 `builder` 和 Namespace `builder-system`。没有这个 RoleBinding 的 Namespace，其中的 Build 会失败，错误信息是 kube-apiserver 返回的拒绝信息，例如 `secrets "git-token" is forbidden`。
+
 ## 两个 ValidatingAdmissionPolicy 的限制
 
 Helm chart 提供两个 ValidatingAdmissionPolicy，限制控制器的 ServiceAccount 能创建哪些资源。

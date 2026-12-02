@@ -16,9 +16,11 @@ rules:
   - apiGroups: [builder.zeabur.com]
     resources: [builds/status, buildruns/status, clusterbuilders/status]
     verbs: [get, patch]
+  # Jobs are watched in every namespace by label, which RBAC cannot narrow. Creating and deleting
+  # them is in the {{ .Release.Name }}-zeabur-builder-namespace role below.
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [get, list, watch, create, delete]
+    verbs: [get, list, watch]
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
@@ -26,14 +28,6 @@ rules:
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]
-  # Credentials and webhook secrets Builds name, read. The Secrets the controller writes (a run's
-  # registry, Git and client certificate copies, a Build's upload token, each with its BuildRun or
-  # Build as owner, so garbage collection deletes it) are made with create and server-side apply
-  # (patch). It never deletes or replaces one. Cluster-wide get is wider than needed
-  # (docs/operations/controller-permissions.mdx).
-  - apiGroups: [""]
-    resources: [secrets]
-    verbs: [get, create, patch]
   # The ServiceAccount a federated agent run exchanges a token of.
   - apiGroups: [""]
     resources: [serviceaccounts]
@@ -50,6 +44,51 @@ metadata:
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Name }}-zeabur-builder}
 subjects:
   - {kind: ServiceAccount, name: zeabur-builder, namespace: {{ .Release.Namespace }}}
+---
+# What the controller does in a namespace that builds: it reads the Secrets a Build names, writes
+# the Secrets it owns (a run's copies and an upload token, each owned by its BuildRun or Build, so
+# Kubernetes deletes them) with create and server-side apply (patch), and creates and deletes
+# build Jobs. It never deletes or replaces a Secret.
+# Cluster-wide get is wider than needed (docs/operations/controller-permissions.mdx).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ .Release.Name }}-zeabur-builder-namespace
+  labels: {{- include "builder.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: [secrets]
+    verbs: [get, create, patch]
+  - apiGroups: [batch]
+    resources: [jobs]
+    verbs: [create, delete]
+---
+{{- /* A release upgraded with --reuse-values has no rbac values: cluster-wide, as before. */}}
+{{- $clusterWide := true }}
+{{- with .Values.rbac }}
+{{- if hasKey . "clusterWide" }}{{ $clusterWide = .clusterWide }}{{ end }}
+{{- end }}
+{{- if $clusterWide }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ .Release.Name }}-zeabur-builder-namespace
+  labels: {{- include "builder.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Name }}-zeabur-builder-namespace}
+subjects:
+  - {kind: ServiceAccount, name: zeabur-builder, namespace: {{ .Release.Namespace }}}
+{{- else }}
+# rbac.clusterWide is off: the controller's own namespace only. An administrator binds the
+# ClusterRole in each namespace that builds (docs/operations/controller-permissions.mdx).
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-zeabur-builder-namespace
+  labels: {{- include "builder.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ .Release.Name }}-zeabur-builder-namespace}
+subjects:
+  - {kind: ServiceAccount, name: zeabur-builder, namespace: {{ .Release.Namespace }}}
+{{- end }}
 ---
 # Each namespace's buildkitd, the GitHub App's installation grants, the records of the
 # repositories pushed for each Build and the leader election Lease, in this namespace only.
