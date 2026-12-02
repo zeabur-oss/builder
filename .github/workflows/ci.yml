@@ -32,7 +32,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@395adf27d31c77538ebf7c154946b52822387b96 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@524114afd5e6616c12966c3b54cc5ffdc5a44805 # main
         with:
           rust-cache: true
       - parallel:
@@ -48,7 +48,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@395adf27d31c77538ebf7c154946b52822387b96 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@524114afd5e6616c12966c3b54cc5ffdc5a44805 # main
         with:
           rust-cache: true
       - name: Test
@@ -62,7 +62,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@395adf27d31c77538ebf7c154946b52822387b96 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@524114afd5e6616c12966c3b54cc5ffdc5a44805 # main
         with:
           rust-cache: true
       - parallel:
@@ -84,7 +84,7 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: zeabur-oss/website/.github/actions/docs-check@67391868f623c2cbf6bf211565def6750bf1398d # main
+      - uses: zeabur-oss/website/.github/actions/docs-check@65577e4821576c7390a8bf28824877dae538d9c5 # main
 
   # The check rulesets require.
   ok:

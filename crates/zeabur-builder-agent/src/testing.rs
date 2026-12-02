@@ -89,16 +89,12 @@ impl Replay {
 }
 
 impl HttpClientExt for Replay {
-    fn send<T, U>(
+    fn send(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        T: Into<Bytes> + Send,
-        U: From<Bytes> + Send + 'static,
-    {
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         self.headers.lock().unwrap().push(req.headers().clone());
-        let reply = self.next(&req.into_body().into());
+        let reply = self.next(req.body());
         async move {
             let reply = reply.ok_or_else(|| {
                 Error::non_success_with_details(
@@ -107,30 +103,24 @@ impl HttpClientExt for Replay {
                     "no more replies".to_owned(),
                 )
             })?;
-            let body: LazyBody<U> = Box::pin(async move { Ok(U::from(reply)) });
+            let body: LazyBody = Box::pin(async move { Ok(reply) });
             Ok(Response::builder()
                 .header("content-type", "application/json")
                 .body(body)?)
         }
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         _req: Request<MultipartForm>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        U: From<Bytes> + Send + 'static,
-    {
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         std::future::ready(Err(Error::StreamEnded))
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        _req: Request<T>,
-    ) -> impl Future<Output = Result<StreamingResponse>> + Send
-    where
-        T: Into<Bytes> + Send,
-    {
+        _req: Request<Bytes>,
+    ) -> impl Future<Output = Result<StreamingResponse>> + Send {
         std::future::ready(Err(Error::StreamEnded))
     }
 }

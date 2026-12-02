@@ -238,11 +238,12 @@ impl Renewing {
                     EXCHANGE_TIME,
                 )
                 .await
-                .map_err(Error::instance)?;
+                .map_err(|refusal| Error::permanent(refusal.to_string()))?;
             }
             access.token.clone()
         };
-        let mut value = http::HeaderValue::try_from(format!("Bearer {token}"))?;
+        let mut value =
+            http::HeaderValue::try_from(format!("Bearer {token}")).map_err(http::Error::from)?;
         value.set_sensitive(true);
         req.headers_mut().insert(http::header::AUTHORIZATION, value);
         req.headers_mut().remove("x-api-key");
@@ -251,39 +252,27 @@ impl Renewing {
 }
 
 impl HttpClientExt for Renewing {
-    fn send<T, U>(
+    fn send(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>, Error>> + Send + 'static
-    where
-        T: Into<Bytes> + Send,
-        U: From<Bytes> + Send + 'static,
-    {
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<Response<LazyBody>, Error>> + Send + 'static {
         let this = self.clone();
-        let req = req.map(Into::<Bytes>::into);
         async move { this.http.send(this.authorize(req).await?).await }
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         req: Request<MultipartForm>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>, Error>> + Send + 'static
-    where
-        U: From<Bytes> + Send + 'static,
-    {
+    ) -> impl Future<Output = Result<Response<LazyBody>, Error>> + Send + 'static {
         let this = self.clone();
         async move { this.http.send_multipart(this.authorize(req).await?).await }
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<StreamingResponse, Error>> + Send
-    where
-        T: Into<Bytes> + Send,
-    {
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<StreamingResponse, Error>> + Send {
         let this = self.clone();
-        let req = req.map(Into::<Bytes>::into);
         async move { this.http.send_streaming(this.authorize(req).await?).await }
     }
 }
