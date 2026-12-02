@@ -396,8 +396,9 @@ pub(crate) struct NextRun {
 ///
 /// A commit that already has a `BuildRun`, in any phase, gets no other, so a broken commit is not
 /// retried by itself. A spec edit is the exception: when the last run was created for another
-/// generation, the commit builds again, as `Manual`. A [pending rebuild](pending_rebuild) does the
-/// same. A new commit is built with `found_by`.
+/// generation and no run in `runs` records this one, the commit builds again, as `Manual`. The
+/// check of `runs` matters because the cached `Build` can lag the status this reconciler wrote. A
+/// [pending rebuild](pending_rebuild) does the same. A new commit is built with `found_by`.
 pub(crate) fn next_run(
     build: &Build,
     remote: &str,
@@ -414,7 +415,10 @@ pub(crate) fn next_run(
         && last_run != Some(remote)
         && !runs.iter().any(|r| r.spec.revision == remote);
     let spec_changed = last_run.is_some()
-        && status.and_then(|s| s.last_run_generation) != build.metadata.generation;
+        && status.and_then(|s| s.last_run_generation) != build.metadata.generation
+        && !runs
+            .iter()
+            .any(|r| built_from(r, build.metadata.generation));
     let trigger = if new_commit {
         found_by
     } else if spec_changed || pending_rebuild(build, runs).is_some() {
