@@ -1,7 +1,7 @@
 //! The controller's writes of whole objects. Runs that write one object at once must agree on the
 //! result, so each write is one of four: server-side apply, a create that keeps the object made
-//! first, or a replace or a merge patch at the `resourceVersion` the caller read. Clippy allows `Api::create` and
-//! `Api::replace` only here (`clippy.toml`).
+//! first, or a replace or a merge patch at the `resourceVersion` the caller read. Clippy allows
+//! `Api::create` and `Api::replace` only here (`clippy.toml`).
 
 #![expect(
     clippy::disallowed_methods,
