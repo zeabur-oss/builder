@@ -11,14 +11,14 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 use futures_util::StreamExt as _;
-use http_body_util::{BodyExt as _, Full, Limited};
+use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
 use hyper_util::client::legacy::connect::HttpConnector;
 use hyper_util::rt::TokioExecutor;
 use rig_core::http_client::{
-    BoxedStream, Error, HttpClientExt, LazyBody, MultipartForm, Request, Response, Result,
-    StreamingResponse,
+    BoxError, BoxedStream, Error, HttpClientExt, LazyBody, MultipartForm, Request, Response,
+    Result, StreamingResponse,
 };
 use rustls::ClientConfig;
 
@@ -123,7 +123,7 @@ impl HyperClient {
 
     /// Sends `req` and returns the response, or the error a non-success status makes.
     async fn exchange(&self, req: Request<Full<Bytes>>) -> Result<Response<hyper::body::Incoming>> {
-        let response = self.client.request(req).await.map_err(Error::instance)?;
+        let response = self.client.request(req).await.map_err(Error::transient)?;
         if response.status().is_success() {
             return Ok(response);
         }
@@ -142,35 +142,37 @@ async fn read(body: hyper::body::Incoming) -> Result<Bytes> {
     Ok(Limited::new(body, MAX_BODY)
         .collect()
         .await
-        .map_err(Error::Instance)?
+        .map_err(body_error)?
         .to_bytes())
 }
 
+/// A body that is too long fails the same way again; any other body error is the connection's.
+fn body_error(error: BoxError) -> Error {
+    if error.is::<LengthLimitError>() {
+        Error::permanent(error)
+    } else {
+        Error::transient(error)
+    }
+}
+
 impl HttpClientExt for HyperClient {
-    fn send<T, U>(
+    fn send(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        T: Into<Bytes> + Send,
-        U: From<Bytes> + Send + 'static,
-    {
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         let client = self.clone();
-        let req = req.map(|body| Full::new(body.into()));
+        let req = req.map(Full::new);
         async move {
             let (parts, body) = client.exchange(req).await?.into_parts();
-            let body: LazyBody<U> = Box::pin(async move { read(body).await.map(U::from) });
+            let body: LazyBody = Box::pin(read(body));
             Ok(Response::from_parts(parts, body))
         }
     }
 
-    fn send_multipart<U>(
+    fn send_multipart(
         &self,
         req: Request<MultipartForm>,
-    ) -> impl Future<Output = Result<Response<LazyBody<U>>>> + Send + 'static
-    where
-        U: From<Bytes> + Send + 'static,
-    {
+    ) -> impl Future<Output = Result<Response<LazyBody>>> + Send + 'static {
         let (mut parts, form) = req.into_parts();
         let (boundary, body) = form.encode();
         let content_type = format!("multipart/form-data; boundary={boundary}");
@@ -179,25 +181,22 @@ impl HttpClientExt for HyperClient {
                 parts.headers.insert(http::header::CONTENT_TYPE, value);
                 Request::from_parts(parts, body)
             })
-            .map_err(Error::from);
+            .map_err(|e| Error::from(http::Error::from(e)));
         let client = self.clone();
         async move { client.send(req?).await }
     }
 
-    fn send_streaming<T>(
+    fn send_streaming(
         &self,
-        req: Request<T>,
-    ) -> impl Future<Output = Result<StreamingResponse>> + Send
-    where
-        T: Into<Bytes> + Send,
-    {
+        req: Request<Bytes>,
+    ) -> impl Future<Output = Result<StreamingResponse>> + Send {
         let client = self.clone();
-        let req = req.map(|body| Full::new(body.into()));
+        let req = req.map(Full::new);
         async move {
             let (parts, body) = client.exchange(req).await?.into_parts();
             let stream: BoxedStream = Box::pin(
                 body.into_data_stream()
-                    .map(|chunk| chunk.map_err(Error::instance)),
+                    .map(|chunk| chunk.map_err(Error::transient)),
             );
             Ok(Response::from_parts(parts, stream))
         }
