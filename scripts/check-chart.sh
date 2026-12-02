@@ -161,6 +161,43 @@ if rg -q 'app.kubernetes.io/name: other$' <<<"$pod"; then
   echo "controller Pod values: podLabels replaced a selector label" >&2
   exit 1
 fi
+role() { # $1 = rendered chart, $2 = kind, $3 = name: the object
+  yq "select(.kind == \"$2\" and .metadata.name == \"$3\")" <<<"$1"
+}
+verbs() { # $1 = a ClusterRole, $2 = resource: its verbs, sorted
+  yq ".rules[] | select(.resources[] == \"$2\") | .verbs[]" <<<"$1" | sort | paste -sd, -
+}
+shared=$(role "$plain" ClusterRole builder-zeabur-builder)
+scoped=$(role "$plain" ClusterRole builder-zeabur-builder-namespace)
+for resource in secrets jobs; do
+  want=$([[ $resource == secrets ]] && echo create,get,patch || echo create,delete)
+  if [[ $(verbs "$scoped" "$resource") != "$want" ]]; then
+    echo "namespace role: $resource verbs are $(verbs "$scoped" "$resource"), not $want" >&2
+    exit 1
+  fi
+done
+if [[ -n $(verbs "$shared" secrets) || $(verbs "$shared" jobs) != get,list,watch ]]; then
+  echo "cluster role: it holds Secret rights or writes Jobs" >&2
+  exit 1
+fi
+kinds() { # $1 = rendered chart: the kind of each binding of the namespace role
+  yq 'select(.kind == "ClusterRoleBinding" or .kind == "RoleBinding")
+    | select(.roleRef.name == "builder-zeabur-builder-namespace") | .kind' <<<"$1" | paste -sd, -
+}
+if [[ $(kinds "$plain") != ClusterRoleBinding ]]; then
+  echo "default install: the namespace role is not bound cluster-wide" >&2
+  exit 1
+fi
+contained=$(helm template builder "$chart" "${base[@]}" --set rbac.clusterWide=false)
+if [[ $(kinds "$contained") != RoleBinding ]]; then
+  echo "rbac.clusterWide=false: the namespace role is bound outside the controller's namespace" >&2
+  exit 1
+fi
+if [[ $(role "$contained" ClusterRole builder-zeabur-builder | yq .rules | wc -l) \
+  != $(role "$plain" ClusterRole builder-zeabur-builder | yq .rules | wc -l) ]]; then
+  echo "rbac.clusterWide=false: the cluster role changed" >&2
+  exit 1
+fi
 tokens=$plain
 require "$tokens" "registry tokens" 'value: "zot/zot-token-signer"$' 'namespace: zot$' \
   'resourceNames: \[zot-token-signer\]$' "request.namespace in \['default', 'zot'\]"

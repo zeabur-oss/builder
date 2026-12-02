@@ -70,6 +70,12 @@ admissionPolicy:
   # registry's namespaces.
   extraDeniedNamespaces: []
 
+rbac:
+  # Bind the controller's Secret and Job rights (the ClusterRole <release>-zeabur-builder-namespace)
+  # in every namespace. Off, they hold in this namespace only, and an administrator adds a
+  # RoleBinding in each namespace that builds (docs/operations/controller-permissions.mdx).
+  clusterWide: true
+
 registry:
   # Where images go when a Build names no image, such as zot.zot.svc:5000. Required.
   host: ""

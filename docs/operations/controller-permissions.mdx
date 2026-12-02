@@ -24,6 +24,23 @@ The controller still reads Secrets in every Namespace, so its token is as powerf
 
 Each Secret the controller writes into a Namespace (a run's registry, Git and client certificate copies, and a Build's upload token) has the BuildRun or Build as its owner. Kubernetes deletes it with that object, so the controller does not delete Secrets.
 
+## Limit the controller to the Namespaces that build
+
+By default the chart binds the ClusterRole `<release>-zeabur-builder-namespace`, which holds the Secret and Job rights above, in every Namespace. On a cluster shared by several teams, turn that off:
+
+```sh
+helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
+```
+
+The chart then binds the role only in the controller's own Namespace. The controller still watches Jobs, Pods, Builds and BuildRuns in every Namespace, and reads Namespaces and ServiceAccounts, but it can read and write Secrets and create Jobs only where you bind the role. For each Namespace that builds, run:
+
+```sh
+kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-namespace \
+  --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
+```
+
+The ClusterRole is named `<release>-zeabur-builder-namespace`; the command uses the release name `builder` and the Namespace `builder-system` of the install guide. A Build in a Namespace without the RoleBinding fails with the refusal that kube-apiserver returns, such as `secrets "git-token" is forbidden`.
+
 ## Limits of the two ValidatingAdmissionPolicies
 
 The Helm chart provides two ValidatingAdmissionPolicies that restrict which resources the controller's ServiceAccount can create.
