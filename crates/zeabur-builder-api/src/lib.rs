@@ -253,7 +253,7 @@ mod tests {
             .as_ref()
             .unwrap();
         let mut found = Vec::new();
-        walk("Build", schema, &mut found);
+        walk("Build.spec", &schema.properties.as_ref().unwrap()["spec"], &mut found);
         assert!(found.len() >= 4, "found only {found:?}");
         for (path, mut fields) in found {
             fields.sort();
