@@ -1075,6 +1075,11 @@ async fn daemon_out_of_memory(
     )))
 }
 
+/// The name of a run's copy of the client certificates.
+fn client_tls_name(run: &BuildRun) -> String {
+    format!("{}{CLIENT_TLS_SUFFIX}", run.name_any())
+}
+
 async fn finish(
     ctx: &Context,
     run: &BuildRun,
@@ -1654,9 +1659,7 @@ async fn start(
             secret: &git_secret,
         };
     }
-    let client_tls = format!("{name}{CLIENT_TLS_SUFFIX}");
-    let owner = run.controller_owner_ref(&());
-    tls::put_client(&ctx.client, &namespace, &client_tls, owner, &woken.client).await?;
+    tls::put_client(&ctx.client, run, &client_tls_name(run), &woken.client).await?;
     let registry_secret = format!("{name}-registry");
     ensure_registry_secret(ctx, run, &registry_secret, registry_auth).await?;
 
@@ -1673,7 +1676,7 @@ async fn start(
         buildkitd_addr: &woken.address,
         job_image: &settings.job_image,
         git_auth,
-        buildkit_tls_secret: &client_tls,
+        buildkit_tls_secret: &client_tls_name(run),
         registry_auth_secret: &registry_secret,
         deadline_seconds: settings.job_deadline_seconds,
         ttl_seconds: settings.job_ttl_seconds,
