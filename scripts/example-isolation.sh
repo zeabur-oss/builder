@@ -19,7 +19,9 @@ addr() { echo "tcp://buildkitd-$1-0.buildkitd-$1.builder-system.svc:1234"; }
 
 k() { kubectl --context "$context" "$@"; }
 # The client certificate copy of a namespace's latest run, named <run>-buildkit-client.
-client_secret() { k -n "$1" get secret -o name --sort-by=.metadata.creationTimestamp | sed -n 's|^secret/||; /-buildkit-client$/h; ${x;p;}'; }
+client_secret() {
+  k -n "$1" get secret -o name --sort-by=.metadata.creationTimestamp | sed 's|^secret/||' | grep -- '-buildkit-client$' | tail -n 1
+}
 out=$(mktemp)
 failures=0
 check() {
