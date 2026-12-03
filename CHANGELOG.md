@@ -2,6 +2,26 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.2 (2026-12-03)
+
+### Features
+
+#### A shared cluster can limit the controller to the namespaces that build
+
+The chart splits the controller's ClusterRole in two. Setting `rbac.clusterWide` to `false` binds the Secret and Job rights only in the controller's namespace, and an administrator adds a RoleBinding in each namespace that builds. The default keeps the rights cluster-wide, so an upgrade needs no step.
+
+### Fixes
+
+#### The controller no longer deletes or replaces Secrets
+
+Kubernetes deletes the Secrets a run or a Build owns together with their BuildRun or Build, and the controller keeps only the Secret rights it uses: get, create and patch.
+
+Each run now gets its own copy of the buildkitd client certificates, named after the run.
+
+#### A spec edit of a Build starts one run, and that run is no longer cancelled at once
+
+A second reconcile right after a spec edit, such as a change of `builderRef`, read a cached `Build` without the status the first one wrote and replaced the run it had just started, which then ended as `Cancelled: the Job was deleted`.
+
 ## 0.3.1 (2026-11-27)
 
 ### Features
