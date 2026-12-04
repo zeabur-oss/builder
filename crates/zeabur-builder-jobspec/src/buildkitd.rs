@@ -108,7 +108,7 @@ fi
 exec buildkitd \"$@\"";
 
 /// The capabilities buildkitd gets. In the Pod's user namespace they act only on that namespace.
-pub const CAPABILITIES: [&str; 3] = [
+const CAPABILITIES: [&str; 3] = [
     // overlayfs and the namespaces of `RUN` steps
     "SYS_ADMIN",
     // the bridge CNI of `RUN` steps and the TCP MSS clamp of `START`
