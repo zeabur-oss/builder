@@ -118,7 +118,7 @@ const CAPABILITIES: [&str; 3] = [
 ];
 
 /// buildkitd's security context. `procMount: Unmasked` lets the bridge plugin write
-/// `net.ipv4.ip_forward`; seccomp and AppArmor stay unconfined because runc creates a session
+/// `net.ipv4.ip_forward`; seccomp and `AppArmor` stay unconfined because runc creates a session
 /// keyring for each `RUN` step.
 fn security_context() -> SecurityContext {
     SecurityContext {
