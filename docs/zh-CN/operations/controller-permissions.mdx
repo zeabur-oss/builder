@@ -12,7 +12,7 @@ description: 了解控制器的集群权限与 ValidatingAdmissionPolicy 的限�
 - 在所有 Namespace 创建 Job。
 - 读取所有 Namespace 的 Secret，并能创建和修补（server-side apply）Secret，但不能删除或替换 Secret。
 - 读取所有 Namespace 的 ServiceAccount。
-- 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet，其中的 Pod 可以使用特权模式。
+- 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet，其中的 Pod 有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三个 capability。
 
 拿到控制器或其令牌的人也能执行这些操作。
 
@@ -61,6 +61,7 @@ Helm chart 提供两个 ValidatingAdmissionPolicy，限制控制器的 ServiceAc
 `<release>-zeabur-builder-buildkitd` 只允许在控制器所在的 Namespace 创建 StatefulSet：
 
 - 镜像仅限 `buildkitdImage`。
+- Pod 在 user namespace 中运行（`hostUsers: false`），不允许特权模式，capability 只能有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`。
 - 不允许使用宿主机的 Namespace、端口或路径。
 - 卷只能是 emptyDir、Secret 和 ConfigMap。
 - Pod 只能使用该 Namespace 的 `default` ServiceAccount，且不携带令牌。

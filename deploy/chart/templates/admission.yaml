@@ -80,8 +80,9 @@ spec:
   validationActions: [Deny]
 ---
 # The controller can create StatefulSets in this namespace, which allows privileged Pods. A
-# StatefulSet it creates must be a buildkitd: buildkitdImage only, no host namespace, port or
-# path, the default ServiceAccount without a token.
+# StatefulSet it creates must be a buildkitd: buildkitdImage only, in a user namespace, not
+# privileged and with no capabilities but buildkitd's, no host namespace, port or path, the
+# default ServiceAccount without a token.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -110,6 +111,13 @@ spec:
       message: the controller creates StatefulSets only in its own namespace
     - expression: variables.containers.all(c, c.image == '{{ include "builder.pinnedImage" .Values.buildkitdImage }}')
       message: a buildkitd StatefulSet runs only buildkitdImage
+    - expression: >-
+        has(variables.pod.hostUsers) && !variables.pod.hostUsers &&
+        variables.containers.all(c, !has(c.securityContext) || (
+          !(has(c.securityContext.privileged) && c.securityContext.privileged) &&
+          (!has(c.securityContext.capabilities) || !has(c.securityContext.capabilities.add) ||
+            c.securityContext.capabilities.add.all(a, a in ['SYS_ADMIN', 'NET_ADMIN', 'SYS_PTRACE']))))
+      message: a buildkitd StatefulSet runs in a user namespace, not privileged, with only SYS_ADMIN, NET_ADMIN and SYS_PTRACE
     - expression: >-
         !(has(variables.pod.hostNetwork) && variables.pod.hostNetwork) &&
         !(has(variables.pod.hostPID) && variables.pod.hostPID) &&
