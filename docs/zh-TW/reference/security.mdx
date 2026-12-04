@@ -39,12 +39,12 @@ Zeabur Builder 以 Namespace 為隔離單位。即使多個團隊共用叢集，
 
 ### 控制器權限
 
-控制器具有等同叢集管理員的能力，能在所有 Namespace 建立 Job、寫入 Secret，並在自己的 Namespace 建立具特權的 buildkitd StatefulSet。
+控制器具有等同叢集管理員的能力，能在所有 Namespace 建立 Job、寫入 Secret，並在自己的 Namespace 建立 buildkitd StatefulSet。
 
 Helm chart 附的 ValidatingAdmissionPolicies 只允許控制器的 ServiceAccount 建立這兩種資源：
 
 - 建置 Job：使用 chart 指定的映像檔，以非 root 使用者執行，不具特權、不存取主機，只掛載 emptyDir 和 Secret 磁碟區、自己的建置計畫和給模型供應商的服務帳戶權杖，拿不到 Kubernetes API 的權杖，且不得位於 `kube-*`、控制器自身或 registry 的 Namespace。
-- buildkitd StatefulSet：使用 chart 指定的 buildkitd 映像檔，只能位於控制器的 Namespace，不存取主機，也不掛載 ServiceAccount 權杖。
+- buildkitd StatefulSet：使用 chart 指定的 buildkitd 映像檔，只能位於控制器的 Namespace，在 user namespace 裡執行，不用特權模式，capability 只能有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`，不存取主機，也不掛載 ServiceAccount 權杖。
 
 即使有這些限制，只要攻擊者取得控制器權杖，仍能讀取每個允許執行建置的 Namespace 內的 Secret。詳見[控制器的權限](../operations/controller-permissions.mdx)。
 
@@ -56,7 +56,7 @@ Helm chart 附的 ValidatingAdmissionPolicies 只允許控制器的 ServiceAccou
 
 ### buildkitd 的主機隔離
 
-buildkitd 在 user namespace 內以特權模式執行，設定為 `hostUsers: false`。建置裡的 root 在節點上只是一般使用者，所以團隊之間仍然碰不到彼此。
+buildkitd 在 user namespace 內執行，設定為 `hostUsers: false`，不用特權模式。它只有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三個 capability，而且只在這個 user namespace 裡有效，也不套用 seccomp 和 AppArmor 設定檔。建置裡的 root 在節點上只是一般使用者，所以團隊之間仍然碰不到彼此。
 
 ## 執行不信任的程式碼
 

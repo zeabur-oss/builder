@@ -39,7 +39,7 @@
     "kind": "StatefulSet",
     "metadata": {
       "annotations": {
-        "builder.zeabur.com/spec-hash": "sha256:b3349a56cdca79358d1ecd97254412ce8b9ac733e8e7870adb29412eb7bb9682"
+        "builder.zeabur.com/spec-hash": "sha256:719fae3a23949af8a5f28ba9b80f0417a5685a893e8f4bbb5e88e58edddb2891"
       },
       "labels": {
         "app.kubernetes.io/managed-by": "zeabur-builder",
@@ -143,7 +143,20 @@
                 }
               },
               "securityContext": {
-                "privileged": true
+                "appArmorProfile": {
+                  "type": "Unconfined"
+                },
+                "capabilities": {
+                  "add": [
+                    "SYS_ADMIN",
+                    "NET_ADMIN",
+                    "SYS_PTRACE"
+                  ]
+                },
+                "procMount": "Unmasked",
+                "seccompProfile": {
+                  "type": "Unconfined"
+                }
               },
               "volumeMounts": [
                 {

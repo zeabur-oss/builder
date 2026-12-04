@@ -17,7 +17,7 @@ description: 用 Helm chart 安裝 Zeabur Builder，設定建置器推送映像�
 - 使用會執行 NetworkPolicy 的 CNI。
 - 準備 registry。
 - 在節點上為各 Namespace 預留建置快取的磁碟空間，預設為 20 GiB。
-- buildkitd 以 privileged 模式執行，所在的 Namespace 必須允許 Pod Security 層級 `privileged`。
+- buildkitd 在 user namespace 裡執行，有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三個 capability，不套用 seccomp 和 AppArmor 設定檔。所在的 Namespace 必須允許 Pod Security 層級 `privileged`。
 
 確認叢集版本：
 

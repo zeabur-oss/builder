@@ -12,7 +12,7 @@ The controller's ServiceAccount has the following permissions:
 - Create Jobs in all Namespaces.
 - Read Secrets in all Namespaces, and create them and patch them (server-side apply). It cannot delete or replace a Secret.
 - Read ServiceAccounts in all Namespaces.
-- Create StatefulSets in its own Namespace (`builder-system` in the install guide), whose Pods can run in privileged mode.
+- Create StatefulSets in its own Namespace (`builder-system` in the install guide), whose Pods get the `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` capabilities.
 
 Anyone who gains control of the controller or its token can perform these operations.
 
@@ -61,6 +61,7 @@ The Helm chart provides two ValidatingAdmissionPolicies that restrict which reso
 `<release>-zeabur-builder-buildkitd` only permits StatefulSets in the controller's Namespace:
 
 - Images are limited to `buildkitdImage`.
+- Pods run in a user namespace (`hostUsers: false`). Privileged mode and capabilities other than `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` are prohibited.
 - Use of the host's namespaces, ports, or paths is prohibited.
 - Volumes are limited to emptyDir, Secret, and ConfigMap.
 - Pods must use the Namespace's `default` ServiceAccount without a token.

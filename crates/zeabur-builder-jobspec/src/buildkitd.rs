@@ -17,9 +17,10 @@
 //!   garbage collection deletes the daemon and its cache when the Namespace is deleted.
 //! - **Spec hash.** The `StatefulSet` carries the SHA-256 of its spec ([`annotations::SPEC_HASH`]),
 //!   so the controller sees a changed setting without comparing fields the API server defaults.
-//! - **Isolation.** `hostUsers: false` runs the privileged daemon in a user namespace (Kubernetes
-//!   1.33 or later); `runtimeClassName` can move it into a sandbox such as Kata or gVisor where the
-//!   cluster has one. Neither is a substitute for the other.
+//! - **Isolation.** `hostUsers: false` runs the daemon in a user namespace (Kubernetes 1.33 or
+//!   later), with only what it needs instead of `privileged` ([`security_context`]);
+//!   `runtimeClassName` can move it into a sandbox such as Kata or gVisor where the cluster has
+//!   one. Neither is a substitute for the other.
 //! - **Network.** `RUN` steps get their own network namespace through the config's `networkMode =
 //!   "bridge"`, so they leave through the Pod's address and the cluster-wide egress policy on
 //!   `app.kubernetes.io/name: buildkitd` applies to them; that policy and the config are deployment
@@ -34,10 +35,10 @@ use k8s_openapi::api::apps::v1::{
     StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
 };
 use k8s_openapi::api::core::v1::{
-    ConfigMapVolumeSource, Container, ContainerPort, ExecAction, KeyToPath, PersistentVolumeClaim,
-    PersistentVolumeClaimSpec, PodSpec, PodTemplateSpec, Probe, ResourceRequirements,
-    SecretVolumeSource, SecurityContext, Service, ServicePort, ServiceSpec, Volume, VolumeMount,
-    VolumeResourceRequirements,
+    AppArmorProfile, Capabilities, ConfigMapVolumeSource, Container, ContainerPort, ExecAction,
+    KeyToPath, PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSpec, PodTemplateSpec, Probe,
+    ResourceRequirements, SeccompProfile, SecretVolumeSource, SecurityContext, Service,
+    ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
 };
 use k8s_openapi::api::networking::v1::{
     NetworkPolicy, NetworkPolicyIngressRule, NetworkPolicyPeer, NetworkPolicyPort,
@@ -105,6 +106,38 @@ else
   echo 'warning: cannot clamp the TCP MSS of RUN steps; they may hang where the Pod MTU is under 1500' >&2
 fi
 exec buildkitd \"$@\"";
+
+/// The capabilities buildkitd gets. In the Pod's user namespace they act only on that namespace.
+pub const CAPABILITIES: [&str; 3] = [
+    // overlayfs and the namespaces of `RUN` steps
+    "SYS_ADMIN",
+    // the bridge CNI of `RUN` steps and the TCP MSS clamp of `START`
+    "NET_ADMIN",
+    // runc opening a `RUN` step's mount namespace
+    "SYS_PTRACE",
+];
+
+/// buildkitd's security context. `procMount: Unmasked` lets the bridge plugin write
+/// `net.ipv4.ip_forward`; seccomp and AppArmor stay unconfined because runc creates a session
+/// keyring for each `RUN` step.
+fn security_context() -> SecurityContext {
+    SecurityContext {
+        capabilities: Some(Capabilities {
+            add: Some(CAPABILITIES.map(str::to_owned).to_vec()),
+            drop: None,
+        }),
+        proc_mount: Some("Unmasked".to_owned()),
+        seccomp_profile: Some(SeccompProfile {
+            type_: "Unconfined".to_owned(),
+            localhost_profile: None,
+        }),
+        app_armor_profile: Some(AppArmorProfile {
+            type_: "Unconfined".to_owned(),
+            localhost_profile: None,
+        }),
+        ..SecurityContext::default()
+    }
+}
 
 /// The Secret with a namespace's CA and certificates. buildkitd mounts its `ca.pem`, `cert.pem`
 /// and `key.pem`; the controller copies the client pair into the namespace.
@@ -457,10 +490,7 @@ fn pod(inputs: &DaemonInputs<'_>) -> PodSpec {
             }]),
             readiness_probe: Some(probe(1, 2)),
             liveness_probe: Some(probe(10, 30)),
-            security_context: Some(SecurityContext {
-                privileged: Some(true),
-                ..SecurityContext::default()
-            }),
+            security_context: Some(security_context()),
             resources: Some(requirements(inputs)),
             volume_mounts: Some(vec![
                 mount("config", "/etc/buildkit", true),

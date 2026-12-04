@@ -17,7 +17,7 @@ description: 用 Helm chart 安装 Zeabur Builder，配置构建器推送镜像�
 - 使用支持执行 NetworkPolicy 的 CNI。
 - 准备镜像仓库（registry）。
 - 在节点上为各 Namespace 的构建缓存预留磁盘空间，默认为 20 GiB。
-- buildkitd 以 privileged 模式运行，其所在的 Namespace 必须允许 Pod Security 级别 `privileged`。
+- buildkitd 在 user namespace 中运行，有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三个 capability，不使用 seccomp 和 AppArmor 配置文件。其所在的 Namespace 必须允许 Pod Security 级别 `privileged`。
 
 确认集群版本：
 

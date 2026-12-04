@@ -92,7 +92,13 @@ buildkitd() { # $A's buildkitd StatefulSet under another name
 }
 buildkitd | check pass "a buildkitd StatefulSet"
 buildkitd | jq '.spec.template.spec.containers[0].image = "docker.io/library/busybox:1.38.0"' |
-  check fail "a privileged StatefulSet with another image"
+  check fail "a StatefulSet with another image"
+buildkitd | jq '.spec.template.spec.containers[0].securityContext.privileged = true' |
+  check fail "a privileged buildkitd StatefulSet"
+buildkitd | jq '.spec.template.spec.containers[0].securityContext.capabilities.add += ["SYS_MODULE"]' |
+  check fail "a buildkitd StatefulSet with another capability"
+buildkitd | jq 'del(.spec.template.spec.hostUsers)' |
+  check fail "a buildkitd StatefulSet in the node's user namespace"
 buildkitd | jq '.spec.template.spec.volumes += [{name: "host", hostPath: {path: "/"}}]' |
   check fail "a StatefulSet with a hostPath volume"
 # The API refuses hostNetwork with hostUsers false before the policy sees it.

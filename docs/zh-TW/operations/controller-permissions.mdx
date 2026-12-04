@@ -12,7 +12,7 @@ description: 了解控制器在叢集中能做什麼、ValidatingAdmissionPolicy
 - 在所有 Namespace 建立 Job。
 - 讀取所有 Namespace 的 Secret，並能建立和修補（server-side apply）Secret，但不能刪除或取代 Secret。
 - 讀取所有 Namespace 的 ServiceAccount。
-- 在自己的 Namespace（安裝指南中是 `builder-system`）建立 StatefulSet，其中的 Pod 可使用特權模式。
+- 在自己的 Namespace（安裝指南中是 `builder-system`）建立 StatefulSet，其中的 Pod 有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三個 capability。
 
 取得控制器或其權杖的人，也能執行這些操作。
 
@@ -61,6 +61,7 @@ Helm chart 提供兩個 ValidatingAdmissionPolicy，用來限制控制器的 Ser
 `<release>-zeabur-builder-buildkitd` 只允許在控制器所在的 Namespace 建立 StatefulSet：
 
 - 映像檔只能使用 `buildkitdImage`。
+- Pod 在 user namespace 裡執行（`hostUsers: false`），不允許特權模式，capability 只能有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`。
 - 不允許使用主機的 Namespace、連接埠或路徑。
 - 磁碟區只能是 emptyDir、Secret 和 ConfigMap。
 - Pod 只能使用該 Namespace 的 `default` ServiceAccount，且不帶權杖。
