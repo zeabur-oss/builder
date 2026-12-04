@@ -97,14 +97,14 @@ buildkitd | jq '.spec.template.spec.containers[0].securityContext.privileged = t
   check fail "a privileged buildkitd StatefulSet"
 buildkitd | jq '.spec.template.spec.containers[0].securityContext.capabilities.add += ["SYS_MODULE"]' |
   check fail "a buildkitd StatefulSet with another capability"
-# The API server refuses procMount: Unmasked outside a user namespace before the policy runs.
-buildkitd | jq 'del(.spec.template.spec.hostUsers) |
-  del(.spec.template.spec.containers[0].securityContext.procMount)' |
+# The API server refuses hostNetwork inside a user namespace and procMount: Unmasked outside one,
+# before the policy runs. A probe that leaves the user namespace also drops procMount.
+node_users='.spec.template.spec |= (del(.hostUsers) | del(.containers[0].securityContext.procMount))'
+buildkitd | jq "$node_users" |
   check fail "a buildkitd StatefulSet in the node's user namespace"
 buildkitd | jq '.spec.template.spec.volumes += [{name: "host", hostPath: {path: "/"}}]' |
   check fail "a StatefulSet with a hostPath volume"
-# The API refuses hostNetwork with hostUsers false before the policy sees it.
-buildkitd | jq '.spec.template.spec |= (del(.hostUsers) | .hostNetwork = true)' |
+buildkitd | jq "$node_users | .spec.template.spec.hostNetwork = true" |
   check fail "a StatefulSet on the host network"
 
 if ((failures)); then
