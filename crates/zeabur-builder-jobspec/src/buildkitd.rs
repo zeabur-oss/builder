@@ -18,9 +18,9 @@
 //! - **Spec hash.** The `StatefulSet` carries the SHA-256 of its spec ([`annotations::SPEC_HASH`]),
 //!   so the controller sees a changed setting without comparing fields the API server defaults.
 //! - **Isolation.** `hostUsers: false` runs the daemon in a user namespace (Kubernetes 1.33 or
-//!   later), with only what it needs instead of `privileged` ([`security_context`]);
-//!   `runtimeClassName` can move it into a sandbox such as Kata or gVisor where the cluster has
-//!   one. Neither is a substitute for the other.
+//!   later), with only what it needs instead of `privileged`; `runtimeClassName` can move it into a
+//!   sandbox such as Kata or gVisor where the cluster has one. Neither is a substitute for the
+//!   other.
 //! - **Network.** `RUN` steps get their own network namespace through the config's `networkMode =
 //!   "bridge"`, so they leave through the Pod's address and the cluster-wide egress policy on
 //!   `app.kubernetes.io/name: buildkitd` applies to them; that policy and the config are deployment
