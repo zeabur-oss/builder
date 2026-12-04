@@ -97,7 +97,9 @@ buildkitd | jq '.spec.template.spec.containers[0].securityContext.privileged = t
   check fail "a privileged buildkitd StatefulSet"
 buildkitd | jq '.spec.template.spec.containers[0].securityContext.capabilities.add += ["SYS_MODULE"]' |
   check fail "a buildkitd StatefulSet with another capability"
-buildkitd | jq 'del(.spec.template.spec.hostUsers)' |
+# The API server refuses procMount: Unmasked outside a user namespace before the policy runs.
+buildkitd | jq 'del(.spec.template.spec.hostUsers) |
+  del(.spec.template.spec.containers[0].securityContext.procMount)' |
   check fail "a buildkitd StatefulSet in the node's user namespace"
 buildkitd | jq '.spec.template.spec.volumes += [{name: "host", hostPath: {path: "/"}}]' |
   check fail "a StatefulSet with a hostPath volume"
