@@ -80,7 +80,7 @@ use crate::registry_ca::{self, Current};
 use crate::remote::{self, HttpClient, Resolver};
 use crate::webhook::{self, Lookup, Receiver};
 use crate::write::{self, Created, MANAGER};
-use crate::{daemon, record, tls};
+use crate::{daemon, record, rights, tls};
 
 /// The field manager of `status.lastWebhookAt`, apart from [`MANAGER`] so neither removes the
 /// other's fields.
@@ -142,6 +142,8 @@ pub(crate) struct Settings {
     /// The `ConfigMap` of namespaces allowed to use each installation, in the controller's
     /// namespace.
     pub(crate) github_app_grants: String,
+    /// The `ClusterRole` of the controller's rights in a namespace that builds, when known.
+    pub(crate) namespace_role: Option<String>,
     /// The webhook receiver, when it runs.
     pub(crate) webhook: Option<webhook::Settings>,
 }
@@ -988,7 +990,12 @@ async fn reconcile_run(run: Arc<BuildRun>, ctx: Arc<Context>) -> Result<Action, 
             )
             .await;
         }
-        return Box::pin(start(&ctx, &run, status)).await;
+        return match Box::pin(start(&ctx, &run, status)).await {
+            Err(ControllerError::Kube(kube::Error::Api(e))) if e.code == 403 => {
+                refused_by_rbac(&ctx, &run, &namespace, e).await
+            }
+            started => started,
+        };
     };
 
     // The cached run may not hold what the start that created the Job has just written.
@@ -1300,6 +1307,28 @@ fn run_failed(reason: Reason, message: String) -> BuildRunStatus {
         message: Some(message),
         ..BuildRunStatus::default()
     }
+}
+
+/// A run that kube-apiserver refused in its namespace fails when the controller lacks a right of
+/// its namespace role there, with a message that names the `ClusterRole` to bind. Any other
+/// refusal, such as a `ResourceQuota`, is retried.
+async fn refused_by_rbac(
+    ctx: &Context,
+    run: &BuildRun,
+    namespace: &str,
+    refusal: Box<kube::core::Status>,
+) -> Result<Action, ControllerError> {
+    let missing = rights::missing(&ctx.client, namespace).await?;
+    if missing.is_empty() {
+        return Err(kube::Error::Api(refusal).into());
+    }
+    let message = rights::unbound(
+        namespace,
+        &missing,
+        &refusal.message,
+        ctx.settings.namespace_role.as_deref(),
+    );
+    finish(ctx, run, run_failed(Reason::InfraError, message)).await
 }
 
 /// [`pending`] with the reason and message of a refusal.

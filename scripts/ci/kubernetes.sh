@@ -7,7 +7,9 @@
 # set ZEABUR_CI_KEEP=1 to keep it.
 # K3S_IMAGE picks the k3s release. K3D_REGISTRY_CONFIG passes a registries.yaml to k3d, such as
 # one with pull-through mirrors. ZEABUR_CI_IMAGE_TAG uses the images zeabur-builder/<name>:<tag>
-# already in Docker instead of building them (the release smoke).
+# already in Docker instead of building them (the release smoke). ZEABUR_CI_RBAC=namespaced installs
+# the chart with rbac.clusterWide=false and a RoleBinding in team-a and team-b (deploy-example.sh), and
+# checks that a build in a namespace without one fails with a message that names the binding.
 #
 # It leaves what is worth keeping in CI_ARTIFACTS (default target/ci/artifacts): the log of every
 # Pod, and when it fails the Builds, BuildRuns, events and the network context.
@@ -141,7 +143,33 @@ cluster_failure_context() {
   network_context 2>&1 | tee "$artifacts/network.txt"
 }
 
+# A Build in a namespace that has no RoleBinding of the controller's namespace role fails, and its
+# message names the binding to create.
+unbound_namespace() {
+  local ns=team-unbound run message
+  kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata: {name: whoami, namespace: $ns}
+spec:
+  source: {type: git, git: {url: https://github.com/traefik/whoami}}
+  builderRef: dockerfile
+EOF
+  # The BuildRun does not exist yet: wait for the Build to name it, then for it to fail.
+  kubectl -n "$ns" wait build/whoami --timeout 120s --for 'jsonpath={.status.lastBuildRunRef}' ||
+    return 1
+  run=$(kubectl -n "$ns" get build/whoami -o jsonpath='{.status.lastBuildRunRef}') &&
+    kubectl -n "$ns" wait "buildrun/$run" --timeout 300s --for 'jsonpath={.status.phase}=Failed' &&
+    message=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.message}') ||
+    return 1
+  echo "$ns: $message"
+  [[ $message == *builder-zeabur-builder-namespace* ]] ||
+    { echo "the message does not name the ClusterRole to bind" >&2; return 1; }
+}
+
 tag="${ZEABUR_CI_IMAGE_TAG:-ci}"
+rbac="${ZEABUR_CI_RBAC:-clusterWide}"
 start_cluster
 # The controller's tests that need a real kube-apiserver.
 cargo nextest run -p zeabur-builder --locked --run-ignored only --no-tests=fail
@@ -152,7 +180,7 @@ IMAGE_PREFIX=$(./scripts/push-images.sh zeabur-builder-registry zeabur-builder "
 export IMAGE_PREFIX
 start_collecting
 if ! {
-  TAG="$pushed" ./scripts/deploy-example.sh k3d-zeabur-builder \
+  TAG="$pushed" RBAC="$rbac" ./scripts/deploy-example.sh k3d-zeabur-builder \
     team-a/whoami team-a/hello-python team-b/whoami &&
     kubectl -n team-a wait build/whoami --timeout 60s \
       --for 'jsonpath={.status.exposedPorts[0]}=80/tcp' &&
@@ -165,7 +193,8 @@ if ! {
     TAG="$pushed" ./scripts/example-admission.sh k3d-zeabur-builder &&
     ./scripts/example-archive.sh k3d-zeabur-builder &&
     ./scripts/example-registry-ca.sh k3d-zeabur-builder &&
-    ./scripts/example-cache-size.sh k3d-zeabur-builder
+    ./scripts/example-cache-size.sh k3d-zeabur-builder &&
+    { [[ $rbac != namespaced ]] || unbound_namespace; }
 }; then
   cluster_failure_context
   exit 1

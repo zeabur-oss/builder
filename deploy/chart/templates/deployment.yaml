@@ -79,6 +79,8 @@ spec:
               valueFrom: {fieldRef: {fieldPath: metadata.name}}
             - name: ZEABUR_BUILDER_DEFAULT_REGISTRY
               value: {{ required "registry.host is required" .Values.registry.host | quote }}
+            - name: ZEABUR_BUILDER_NAMESPACE_ROLE
+              value: {{ printf "%s-zeabur-builder-namespace" .Release.Name | quote }}
             - name: ZEABUR_BUILDER_JOB_IMAGE
               value: {{ include "builder.image" (list .Values.jobImage .Chart) | quote }}
             {{- with include "builder.registryCA" . }}

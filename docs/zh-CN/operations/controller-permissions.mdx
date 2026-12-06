@@ -39,7 +39,7 @@ kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-n
   --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
 ```
 
-ClusterRole 的名称是 `<release>-zeabur-builder-namespace`；命令使用安装指南中的 release 名称 `builder` 和 Namespace `builder-system`。没有这个 RoleBinding 的 Namespace，其中的 Build 会失败，错误信息是 kube-apiserver 返回的拒绝信息，例如 `secrets "git-token" is forbidden`。
+ClusterRole 的名称是 `<release>-zeabur-builder-namespace`；命令使用安装指南中的 release 名称 `builder` 和 Namespace `builder-system`。在没有这个 RoleBinding 的 Namespace 里，构建会以 `InfraError` 失败，消息会写出控制器在那里缺少的权限、kube-apiserver 的拒绝信息，以及要绑定的 ClusterRole。如果 Build 指定了 Git 凭据的 Secret，Build 的 `SourceReady` 条件会显示 kube-apiserver 的拒绝信息，例如 `secrets "git-token" is forbidden`。
 
 ## 两个 ValidatingAdmissionPolicy 的限制
 
