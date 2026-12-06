@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
+use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
@@ -29,6 +30,8 @@ use zeabur_builder_core::result::{self, BuildResult, FailureReason, Outcome, Ste
 use zeabur_builder_core::tag::{self, TagError, TagInputs};
 use zeabur_builder_jobspec::JobMemory;
 use zeabur_builder_jobspec::buildkitd::Resources;
+
+use crate::write::MANAGER;
 
 /// Selects the `BuildRun`s that are not finished, by the selectable field `status.phase`.
 pub(crate) const UNFINISHED: &str =
@@ -854,6 +857,41 @@ pub(crate) fn start_cause(pod: &Pod, events: &[Event], since: Timestamp) -> Opti
     let (reason, message) = newest
         .map(|e| (e.reason.as_deref(), e.message.as_deref()))
         .or_else(waiting)?;
+    cause(reason, message)
+}
+
+/// Since when the daemon's `StatefulSet` has had no Pod to wait on: the last time the controller's
+/// apply changed it, such as a scale up from zero, else its creation.
+pub(crate) fn set_waiting_since(set: &StatefulSet) -> Option<Timestamp> {
+    set.metadata
+        .managed_fields
+        .iter()
+        .flatten()
+        .filter(|f| {
+            f.manager.as_deref() == Some(MANAGER) && f.operation.as_deref() == Some("Apply")
+        })
+        .find_map(|f| f.time.as_ref())
+        .or(set.metadata.creation_timestamp.as_ref())
+        .map(|t| t.0)
+}
+
+/// What keeps the daemon's `StatefulSet` from creating its Pod: its newest Warning event, such as
+/// `FailedCreate`.
+pub(crate) fn set_cause(set: &StatefulSet, events: &[Event]) -> Option<String> {
+    let uid = set.metadata.uid.as_deref()?;
+    let newest = events
+        .iter()
+        .filter(|e| {
+            e.type_.as_deref() == Some("Warning")
+                && e.involved_object.kind.as_deref() == Some("StatefulSet")
+                && e.involved_object.uid.as_deref() == Some(uid)
+        })
+        .max_by_key(|e| last_seen(e))?;
+    cause(newest.reason.as_deref(), newest.message.as_deref())
+}
+
+/// `reason: message`, cut to [`CAUSE`] characters.
+fn cause(reason: Option<&str>, message: Option<&str>) -> Option<String> {
     let cause = match (reason, message) {
         (Some(reason), Some(message)) => format!("{reason}: {message}"),
         (Some(text), None) | (None, Some(text)) => text.to_owned(),

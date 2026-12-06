@@ -240,32 +240,46 @@ pub(crate) async fn wake(
         .await?
         .map(Box::new);
     if !pod.as_deref().is_some_and(|p| ready(p, &set)) {
-        if let Some((since, message)) = pod.as_deref().and_then(decide::unschedulable) {
-            return Ok(Wake::Short {
-                pod: pod_name,
-                since,
-                message,
-            });
-        }
-        if let Some(pod) = pod
-            && let Some(since) = decide::not_ready_since(&pod)
-        {
-            let events = Box::pin(warnings(client, &settings.namespace)).await?;
-            return Ok(Wake::NotReady {
-                cause: decide::start_cause(&pod, &events, since),
-                pod: pod_name,
-                since,
-            });
-        }
-        return Ok(Wake::Starting(format!(
-            "waiting for {pod_name} to be ready"
-        )));
+        return Box::pin(not_ready(client, settings, pod.as_deref(), &set, pod_name)).await;
     }
     Ok(Wake::Ready(Woken {
         pod: pod_name,
         address: daemon::address(namespace, &settings.namespace),
         client: client_pems,
     }))
+}
+
+/// Why the daemon's Pod `pod_name`, `pod` when it exists, is not ready, and since when.
+async fn not_ready(
+    client: &Client,
+    settings: &Settings,
+    pod: Option<&Pod>,
+    set: &StatefulSet,
+    pod_name: String,
+) -> Result<Wake, kube::Error> {
+    if let Some((since, message)) = pod.and_then(decide::unschedulable) {
+        return Ok(Wake::Short {
+            pod: pod_name,
+            since,
+            message,
+        });
+    }
+    let since = pod.map_or_else(|| decide::set_waiting_since(set), decide::not_ready_since);
+    let Some(since) = since else {
+        return Ok(Wake::Starting(format!(
+            "waiting for {pod_name} to be ready"
+        )));
+    };
+    let events = warnings(client, &settings.namespace).await?;
+    let cause = pod.map_or_else(
+        || decide::set_cause(set, &events),
+        |pod| decide::start_cause(pod, &events, since),
+    );
+    Ok(Wake::NotReady {
+        pod: pod_name,
+        since,
+        cause,
+    })
 }
 
 /// The Warning events in the daemons' namespace.

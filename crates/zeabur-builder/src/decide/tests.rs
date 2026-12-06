@@ -2109,6 +2109,73 @@ fn a_ready_pod_is_not_waited_on_and_a_new_one_counts_from_its_creation() {
 }
 
 #[test]
+fn a_statefulset_that_cannot_create_its_pod_names_the_cause_from_its_last_apply() {
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ManagedFieldsEntry;
+
+    let applied = ts("2026-10-22T07:00:00Z");
+    let set = StatefulSet {
+        metadata: ObjectMeta {
+            name: Some("buildkitd-team-a".to_owned()),
+            uid: Some("set-1".to_owned()),
+            creation_timestamp: Some(Time(ts("2026-10-01T00:00:00Z"))),
+            managed_fields: Some(vec![
+                ManagedFieldsEntry {
+                    manager: Some("kube-controller-manager".to_owned()),
+                    operation: Some("Update".to_owned()),
+                    time: Some(Time(now())),
+                    ..ManagedFieldsEntry::default()
+                },
+                ManagedFieldsEntry {
+                    manager: Some(MANAGER.to_owned()),
+                    operation: Some("Apply".to_owned()),
+                    time: Some(Time(applied)),
+                    ..ManagedFieldsEntry::default()
+                },
+            ]),
+            ..ObjectMeta::default()
+        },
+        ..StatefulSet::default()
+    };
+    let forbidden = "create Pod buildkitd-team-a-0 in StatefulSet buildkitd-team-a failed error: \
+                     pods \"buildkitd-team-a-0\" is forbidden: exceeded quota";
+    let events = [
+        warning(
+            "StatefulSet",
+            "buildkitd-team-a",
+            "set-1",
+            "FailedCreate",
+            forbidden,
+            now(),
+        ),
+        warning(
+            "StatefulSet",
+            "buildkitd-team-b",
+            "set-2",
+            "FailedCreate",
+            "another",
+            now(),
+        ),
+    ];
+
+    let since = set_waiting_since(&set).expect("applied");
+    let cause = set_cause(&set, &events);
+    let failed = daemon_not_ready(
+        POD_NAME,
+        since,
+        cause.as_deref(),
+        now(),
+        Duration::from_hours(1),
+    );
+
+    assert_eq!(since, applied, "a scale up restarts the wait");
+    let failed = failed.expect_err("fails at the deadline");
+    assert!(
+        failed.contains(&format!("FailedCreate: {forbidden}")),
+        "{failed}"
+    );
+}
+
+#[test]
 fn the_longest_idle_daemon_goes_first() {
     let up = ["team-a", "team-b", "team-c"].map(str::to_owned);
     let a = run("a", A, Some(Phase::Succeeded), "2026-10-22T07:00:00Z");
