@@ -1844,9 +1844,9 @@ dependencies = [
 
 [[package]]
 name = "kube-lease-manager"
-version = "0.13.1"
+version = "0.13.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7d0763a568229d7e0e6adb359bbc898e809898ccda81946a085c7238fc0e6c99"
+checksum = "54bb259d65010ef08bac41c36570f34ed7482c8b4488067807f6a8f6e5568cf0"
 dependencies = [
  "k8s-openapi",
  "kube",
