@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{ContainerStatus, Pod, Secret};
+use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use serde::Serialize;
@@ -774,6 +774,120 @@ pub(crate) fn unschedulable(pod: &Pod) -> Option<(Timestamp, String)> {
         })
 }
 
+/// Since when the daemon's Pod has not been ready: the last transition of its `Ready` condition,
+/// or its creation when it has none yet. `None` when it is ready.
+pub(crate) fn not_ready_since(pod: &Pod) -> Option<Timestamp> {
+    let ready = pod
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.as_ref())
+        .and_then(|c| c.iter().find(|c| c.type_ == "Ready"));
+    match ready {
+        Some(c) if c.status == "True" => None,
+        Some(c) => c
+            .last_transition_time
+            .as_ref()
+            .or(pod.metadata.creation_timestamp.as_ref())
+            .map(|t| t.0),
+        None => pod.metadata.creation_timestamp.as_ref().map(|t| t.0),
+    }
+}
+
+/// When an event was last seen.
+fn last_seen(event: &Event) -> Option<Timestamp> {
+    event
+        .series
+        .as_ref()
+        .and_then(|s| s.last_observed_time.as_ref())
+        .map(|t| t.0)
+        .or(event.last_timestamp.as_ref().map(|t| t.0))
+        .or(event.event_time.as_ref().map(|t| t.0))
+        .or(event.metadata.creation_timestamp.as_ref().map(|t| t.0))
+}
+
+/// The longest cause a run's message quotes.
+const CAUSE: usize = 1024;
+
+/// What keeps the daemon's Pod from starting: the newest of `events` that is a Warning about the
+/// Pod, or about one of its volume claims since `since`, else a container's waiting reason other
+/// than the normal `ContainerCreating` and `PodInitializing`.
+pub(crate) fn start_cause(pod: &Pod, events: &[Event], since: Timestamp) -> Option<String> {
+    let uid = pod.metadata.uid.as_deref();
+    let claims: Vec<&str> = pod
+        .spec
+        .iter()
+        .flat_map(|s| s.volumes.iter().flatten())
+        .filter_map(|v| v.persistent_volume_claim.as_ref())
+        .map(|c| c.claim_name.as_str())
+        .collect();
+    let about = |event: &Event| {
+        let object = &event.involved_object;
+        match object.kind.as_deref() {
+            Some("Pod") => uid.is_some() && object.uid.as_deref() == uid,
+            Some("PersistentVolumeClaim") => {
+                object.name.as_deref().is_some_and(|n| claims.contains(&n))
+                    && last_seen(event).is_some_and(|t| t >= since)
+            }
+            _ => false,
+        }
+    };
+    let newest = events
+        .iter()
+        .filter(|e| e.type_.as_deref() == Some("Warning") && about(e))
+        .max_by_key(|e| last_seen(e));
+    let waiting = || {
+        let status = pod.status.as_ref()?;
+        status
+            .init_container_statuses
+            .iter()
+            .chain(&status.container_statuses)
+            .flatten()
+            .filter_map(|c| c.state.as_ref()?.waiting.as_ref())
+            .find(|w| {
+                !matches!(
+                    w.reason.as_deref(),
+                    None | Some("ContainerCreating" | "PodInitializing")
+                )
+            })
+            .map(|w| (w.reason.as_deref(), w.message.as_deref()))
+    };
+    let (reason, message) = newest
+        .map(|e| (e.reason.as_deref(), e.message.as_deref()))
+        .or_else(waiting)?;
+    let cause = match (reason, message) {
+        (Some(reason), Some(message)) => format!("{reason}: {message}"),
+        (Some(text), None) | (None, Some(text)) => text.to_owned(),
+        (None, None) => return None,
+    };
+    Some(cause.chars().take(CAUSE).collect())
+}
+
+/// What a run does while its daemon's Pod `pod` has not been ready since `since`: `Ok` with the
+/// message it waits with, which names `cause`, or, once `deadline` has passed, `Err` with why it
+/// fails.
+pub(crate) fn daemon_not_ready(
+    pod: &str,
+    since: Timestamp,
+    cause: Option<&str>,
+    now: Timestamp,
+    deadline: Duration,
+) -> Result<String, String> {
+    let cause = cause.map_or_else(String::new, |c| format!(": {c}"));
+    match SignedDuration::try_from(deadline) {
+        Ok(limit) if now.duration_since(since) >= limit => Err(format!(
+            "buildkitd did not start: {pod} has not been ready for {}{cause}",
+            friendly(deadline)
+        )),
+        _ => Ok(format!("waiting for {pod} to be ready{cause}")),
+    }
+}
+
+/// `duration` in jiff's friendly format, such as `1h 30m`.
+fn friendly(duration: Duration) -> String {
+    SignedDuration::try_from(duration)
+        .map_or_else(|_| format!("{}s", duration.as_secs()), |d| format!("{d:#}"))
+}
+
 /// Whether a run whose daemon has been short of resources since `since` gives its slot back:
 /// it has waited `grace`, and another queued run that comes before it once it gives the slot back
 /// has a ready daemon and room under its namespace's limit, so it can start now. `ready` maps the
@@ -896,10 +1010,7 @@ pub(crate) fn daemon_out_of_memory(
     wanted: Option<&str>,
     idle: Duration,
 ) -> String {
-    let idle = SignedDuration::try_from(idle).map_or_else(
-        |_| format!("{}s", idle.as_secs()),
-        |idle| format!("{idle:#}"),
-    );
+    let idle = friendly(idle);
     let applies =
         format!("A new limit applies once buildkitd has been idle for {idle} and is replaced.");
     match (running, wanted) {

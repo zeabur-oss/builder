@@ -329,7 +329,7 @@ pub enum Reason {
     Timeout,
     /// Replaced, cancelled, or its Job was deleted.
     Cancelled,
-    /// The Pod disappeared, or buildkitd could not be reached.
+    /// The Pod disappeared, or buildkitd did not start or could not be reached.
     InfraError,
     /// A reason this version does not know. It encodes as `Unknown`, so a writer must not send
     /// back a status it read.

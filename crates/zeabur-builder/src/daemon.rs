@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use k8s_openapi::api::apps::v1::StatefulSet;
-use k8s_openapi::api::core::v1::{Namespace, Pod, PodSpec};
+use k8s_openapi::api::core::v1::{Event, Namespace, Pod, PodSpec};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, Preconditions};
 use kube::runtime::reflector::Store;
 use kube::{Client, ResourceExt as _};
@@ -144,6 +144,13 @@ pub(crate) enum Wake {
     Ready(Woken),
     /// The daemon is starting or being replaced; why the run waits.
     Starting(String),
+    /// The daemon's Pod has not been ready since the given time, for the cause its Warning events
+    /// or container states give.
+    NotReady {
+        pod: String,
+        since: Timestamp,
+        cause: Option<String>,
+    },
     /// The scheduler finds no node for the daemon's Pod, since the given time, and says why.
     Short {
         pod: String,
@@ -237,6 +244,18 @@ pub(crate) async fn wake(
                 pod: pod_name,
                 since,
                 message,
+            });
+        }
+        if let Some(pod) = pod
+            && let Some(since) = decide::not_ready_since(&pod)
+        {
+            let events = Api::<Event>::namespaced(client.clone(), &settings.namespace)
+                .list(&ListParams::default().fields("type=Warning"))
+                .await?;
+            return Ok(Wake::NotReady {
+                cause: decide::start_cause(&pod, &events.items, since),
+                pod: pod_name,
+                since,
             });
         }
         return Ok(Wake::Starting(format!(

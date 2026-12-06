@@ -107,6 +107,10 @@ rules:
   - apiGroups: [""]
     resources: [services]
     verbs: [get, create, patch]
+  # The Warning events of a buildkitd Pod that does not start, and of its cache claim.
+  - apiGroups: [""]
+    resources: [events]
+    verbs: [list]
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, create, patch]
