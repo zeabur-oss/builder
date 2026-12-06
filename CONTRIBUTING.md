@@ -117,7 +117,9 @@ scripts/deploy-example.sh k3d-zeabur-builder team-a/whoami team-a/hello-python
 Load images into k3d through its registry, never with `k3d image import` or `ctr image import`:
 k3d 5.9.0 can report success for an import that never ran. `scripts/push-images.sh` pushes the
 images to the registry and prints the `IMAGE_PREFIX` the cluster pulls them by. Push each run under
-a new tag, as the chart's pull policy is `IfNotPresent`.
+a new tag, as the chart's pull policy is `IfNotPresent`. It pushes to `127.0.0.1` over plain HTTP,
+so Docker must treat `127.0.0.0/8` as an insecure registry. That is the default, but an
+`insecure-registries` list in `/etc/docker/daemon.json` replaces it: add `"127.0.0.0/8"` to that list.
 
 `scripts/deploy-example.sh` starts the test registry in `deploy/examples/registry.yaml` with a
 new token key, creates the namespaces in `NAMESPACES` (default `team-a team-b`), installs the
