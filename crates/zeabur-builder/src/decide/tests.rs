@@ -2033,10 +2033,13 @@ fn a_daemon_stuck_attaching_its_volume_names_the_cause_then_fails_after_the_dead
         "{waiting}"
     );
     let failed = failed.expect_err("fails at the deadline");
-    assert!(failed.contains("buildkitd did not start"), "{failed}");
+    assert_eq!(failed.phase, Some(Phase::Failed));
+    assert_eq!(failed.reason, Some(Reason::BuildkitdNotStarted));
+    let message = failed.message.unwrap_or_default();
+    assert!(message.contains("buildkitd did not start"), "{message}");
     assert!(
-        failed.contains(&format!("FailedAttachVolume: {ATTACH}")),
-        "{failed}"
+        message.contains(&format!("FailedAttachVolume: {ATTACH}")),
+        "{message}"
     );
 }
 
@@ -2179,7 +2182,9 @@ fn a_missing_pod_counts_from_its_failed_create_or_the_last_apply() {
         Duration::from_hours(1),
     );
     let failed = failed.expect_err("fails at the deadline");
-    assert!(failed.contains("FailedCreate: pods"), "{failed}");
+    assert_eq!(failed.reason, Some(Reason::BuildkitdNotStarted));
+    let message = failed.message.unwrap_or_default();
+    assert!(message.contains("FailedCreate: pods"), "{message}");
 }
 
 #[test]

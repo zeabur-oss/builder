@@ -394,6 +394,7 @@ pub(crate) fn finished_description(build: &str, status: &BuildRunStatus) -> Stri
         (Some(Reason::Cancelled), _) => "Cancelled".to_owned(),
         (Some(Reason::RegistryCredentialsMissing), _) => "Registry credentials missing".to_owned(),
         (Some(Reason::ModelKeyMissing), _) => "Model key missing".to_owned(),
+        (Some(Reason::BuildkitdNotStarted), _) => "buildkitd did not start".to_owned(),
         _ => "Build infrastructure failed".to_owned(),
     }
 }
@@ -928,6 +929,10 @@ mod tests {
             (
                 finished(Phase::Failed, Some(Reason::OutOfMemory), None),
                 "Ran out of memory",
+            ),
+            (
+                finished(Phase::Failed, Some(Reason::BuildkitdNotStarted), None),
+                "buildkitd did not start",
             ),
             (
                 finished(Phase::Failed, Some(Reason::Timeout), None),

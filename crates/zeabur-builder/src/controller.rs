@@ -1573,7 +1573,7 @@ async fn daemon_for(
                 Ok(message) => {
                     pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
                 }
-                Err(message) => finish(ctx, run, run_failed(Reason::InfraError, message)).await?,
+                Err(failed) => finish(ctx, run, *failed).await?,
             }
         }
         Ok(daemon::Wake::Short {

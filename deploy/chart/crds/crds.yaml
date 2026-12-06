@@ -1785,6 +1785,7 @@
                       "PreviousRunRunning",
                       "InsufficientResources",
                       "BuildkitdStarting",
+                      "BuildkitdNotStarted",
                       "RegistryCredentialsMissing",
                       "ModelKeyMissing",
                       "SourceFailed",
