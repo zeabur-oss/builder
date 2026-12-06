@@ -61,7 +61,7 @@ buildkitd 空闲 10 分钟后会缩容到零。
 
 运行中的 buildkitd 会沿用原来的设置。修改缓存大小、存储类、构建节点或 Namespace 的构建资源上限后，等该 Namespace 的 buildkitd 缩容到零，下一次构建会把它连同缓存一起删除，再用新设置重新创建。如果 Kubernetes 拒绝新的 buildkitd，这次构建以 `InfraError` 失败，并附上 Kubernetes 的消息。
 
-构建在等待 buildkitd 启动时，消息会写出卡住的原因，例如存储卷挂载不上或镜像拉取不下来。如果 buildkitd 在一次构建可运行的时间内（默认 1 小时）还没就绪，这次构建以 `InfraError` 失败。
+构建在等待 buildkitd 启动时，消息会写出卡住的原因，例如存储卷挂载不上或镜像拉取不下来。如果 buildkitd 在一次构建可运行的时间内（默认 1 小时）还没就绪，这次构建以 `BuildkitdNotStarted` 失败，消息同样会写出原因。
 
 ## 构建权限与隔离
 

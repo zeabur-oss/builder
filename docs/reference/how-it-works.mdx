@@ -61,7 +61,7 @@ When you delete the Namespace, Kubernetes garbage collection deletes its buildki
 
 A running buildkitd keeps its settings. If you change the cache size, storage class, build nodes or a Namespace's build limits, the first build after the Namespace's buildkitd has scaled to zero deletes it with its cache and creates it again with the new settings. If Kubernetes rejects the new buildkitd, the build fails with `InfraError` and Kubernetes' message.
 
-While a build waits for buildkitd to start, its message gives the cause, such as a volume that cannot attach or an image that cannot be pulled. If buildkitd is not ready within the time a build may run (1 hour by default), the build fails with `InfraError`.
+While a build waits for buildkitd to start, its message gives the cause, such as a volume that cannot attach or an image that cannot be pulled. If buildkitd is not ready within the time a build may run (1 hour by default), the build fails with `BuildkitdNotStarted`, and the message still gives the cause.
 
 ## Build permissions and isolation
 

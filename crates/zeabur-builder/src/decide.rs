@@ -908,21 +908,26 @@ fn cause(reason: Option<&str>, message: Option<&str>) -> Option<String> {
 }
 
 /// What a run does while its daemon's Pod `pod` has not been ready since `since`: `Ok` with the
-/// message it waits with, which names `cause`, or, once `deadline` has passed, `Err` with why it
-/// fails.
+/// message it waits with, which names `cause`, or, once `deadline` has passed, `Err` with the
+/// failed status, [`Reason::BuildkitdNotStarted`].
 pub(crate) fn daemon_not_ready(
     pod: &str,
     since: Timestamp,
     cause: Option<&str>,
     now: Timestamp,
     deadline: Duration,
-) -> Result<String, String> {
+) -> Result<String, Box<BuildRunStatus>> {
     let cause = cause.map_or_else(String::new, |c| format!(": {c}"));
     match SignedDuration::try_from(deadline) {
-        Ok(limit) if now.duration_since(since) >= limit => Err(format!(
-            "buildkitd did not start: {pod} has not been ready for {}{cause}",
-            friendly(deadline)
-        )),
+        Ok(limit) if now.duration_since(since) >= limit => Err(Box::new(BuildRunStatus {
+            phase: Some(Phase::Failed),
+            reason: Some(Reason::BuildkitdNotStarted),
+            message: Some(format!(
+                "buildkitd did not start: {pod} has not been ready for {}{cause}",
+                friendly(deadline)
+            )),
+            ..BuildRunStatus::default()
+        })),
         _ => Ok(format!("waiting for {pod} to be ready{cause}")),
     }
 }
