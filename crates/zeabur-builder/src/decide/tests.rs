@@ -2109,70 +2109,77 @@ fn a_ready_pod_is_not_waited_on_and_a_new_one_counts_from_its_creation() {
 }
 
 #[test]
-fn a_statefulset_that_cannot_create_its_pod_names_the_cause_from_its_last_apply() {
+fn a_missing_pod_counts_from_its_failed_create_or_the_last_apply() {
     use k8s_openapi::apimachinery::pkg::apis::meta::v1::ManagedFieldsEntry;
 
-    let applied = ts("2026-10-22T07:00:00Z");
-    let set = StatefulSet {
+    let set = |applied: &str| StatefulSet {
         metadata: ObjectMeta {
             name: Some("buildkitd-team-a".to_owned()),
             uid: Some("set-1".to_owned()),
             creation_timestamp: Some(Time(ts("2026-10-01T00:00:00Z"))),
-            managed_fields: Some(vec![
-                ManagedFieldsEntry {
-                    manager: Some("kube-controller-manager".to_owned()),
-                    operation: Some("Update".to_owned()),
-                    time: Some(Time(now())),
-                    ..ManagedFieldsEntry::default()
-                },
-                ManagedFieldsEntry {
-                    manager: Some(MANAGER.to_owned()),
-                    operation: Some("Apply".to_owned()),
-                    time: Some(Time(applied)),
-                    ..ManagedFieldsEntry::default()
-                },
-            ]),
+            managed_fields: Some(vec![ManagedFieldsEntry {
+                manager: Some(MANAGER.to_owned()),
+                operation: Some("Apply".to_owned()),
+                time: Some(Time(ts(applied))),
+                ..ManagedFieldsEntry::default()
+            }]),
             ..ObjectMeta::default()
         },
         ..StatefulSet::default()
     };
-    let forbidden = "create Pod buildkitd-team-a-0 in StatefulSet buildkitd-team-a failed error: \
-                     pods \"buildkitd-team-a-0\" is forbidden: exceeded quota";
-    let events = [
-        warning(
+    let forbidden = "pods \"buildkitd-team-a-0\" is forbidden: exceeded quota";
+    let failed_create = |first: &str| Event {
+        first_timestamp: Some(Time(ts(first))),
+        ..warning(
             "StatefulSet",
             "buildkitd-team-a",
             "set-1",
             "FailedCreate",
             forbidden,
             now(),
-        ),
-        warning(
-            "StatefulSet",
-            "buildkitd-team-b",
-            "set-2",
-            "FailedCreate",
-            "another",
-            now(),
-        ),
-    ];
+        )
+    };
+    let other = warning(
+        "StatefulSet",
+        "buildkitd-team-b",
+        "set-2",
+        "FailedCreate",
+        "x",
+        now(),
+    );
+    let cause = format!("FailedCreate: {forbidden}");
 
-    let since = set_waiting_since(&set).expect("applied");
-    let cause = set_cause(&set, &events);
+    assert_eq!(
+        missing_pod(&set("2026-10-01T00:00:00Z"), std::slice::from_ref(&other)),
+        None
+    );
+    assert_eq!(
+        missing_pod(
+            &set("2026-10-01T00:00:00Z"),
+            &[other, failed_create("2026-10-22T07:50:00Z")]
+        ),
+        Some((ts("2026-10-22T07:50:00Z"), cause)),
+        "a Pod that just went missing gets the whole deadline"
+    );
+    let (since, cause) = missing_pod(
+        &set("2026-10-22T07:00:00Z"),
+        &[failed_create("2026-10-21T00:00:00Z")],
+    )
+    .expect("a cause");
+    assert_eq!(
+        since,
+        ts("2026-10-22T07:00:00Z"),
+        "a scale up restarts the wait"
+    );
     let failed = daemon_not_ready(
         POD_NAME,
         since,
-        cause.as_deref(),
+        Some(&cause),
         now(),
         Duration::from_hours(1),
     );
-
-    assert_eq!(since, applied, "a scale up restarts the wait");
     let failed = failed.expect_err("fails at the deadline");
-    assert!(
-        failed.contains(&format!("FailedCreate: {forbidden}")),
-        "{failed}"
-    );
+    assert!(failed.contains("FailedCreate: pods"), "{failed}");
 }
 
 #[test]

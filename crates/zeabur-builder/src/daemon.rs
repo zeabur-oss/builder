@@ -264,21 +264,27 @@ async fn not_ready(
             message,
         });
     }
-    let since = pod.map_or_else(|| decide::set_waiting_since(set), decide::not_ready_since);
-    let Some(since) = since else {
-        return Ok(Wake::Starting(format!(
-            "waiting for {pod_name} to be ready"
-        )));
+    let waiting = || Wake::Starting(format!("waiting for {pod_name} to be ready"));
+    let Some(pod) = pod else {
+        let events = warnings(client, &settings.namespace).await?;
+        return Ok(
+            decide::missing_pod(set, &events).map_or_else(waiting, |(since, cause)| {
+                Wake::NotReady {
+                    pod: pod_name.clone(),
+                    since,
+                    cause: Some(cause),
+                }
+            }),
+        );
+    };
+    let Some(since) = decide::not_ready_since(pod) else {
+        return Ok(waiting());
     };
     let events = warnings(client, &settings.namespace).await?;
-    let cause = pod.map_or_else(
-        || decide::set_cause(set, &events),
-        |pod| decide::start_cause(pod, &events, since),
-    );
     Ok(Wake::NotReady {
+        cause: decide::start_cause(pod, &events, since),
         pod: pod_name,
         since,
-        cause,
     })
 }
 

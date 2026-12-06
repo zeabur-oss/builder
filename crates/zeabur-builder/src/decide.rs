@@ -860,24 +860,11 @@ pub(crate) fn start_cause(pod: &Pod, events: &[Event], since: Timestamp) -> Opti
     cause(reason, message)
 }
 
-/// Since when the daemon's `StatefulSet` has had no Pod to wait on: the last time the controller's
-/// apply changed it, such as a scale up from zero, else its creation.
-pub(crate) fn set_waiting_since(set: &StatefulSet) -> Option<Timestamp> {
-    set.metadata
-        .managed_fields
-        .iter()
-        .flatten()
-        .filter(|f| {
-            f.manager.as_deref() == Some(MANAGER) && f.operation.as_deref() == Some("Apply")
-        })
-        .find_map(|f| f.time.as_ref())
-        .or(set.metadata.creation_timestamp.as_ref())
-        .map(|t| t.0)
-}
-
-/// What keeps the daemon's `StatefulSet` from creating its Pod: its newest Warning event, such as
-/// `FailedCreate`.
-pub(crate) fn set_cause(set: &StatefulSet, events: &[Event]) -> Option<String> {
+/// Why the daemon's `StatefulSet` has no Pod, and since when: its newest Warning event, such as
+/// `FailedCreate`, counted from the first time that event was seen, or from the controller's last
+/// apply of the `StatefulSet` when that is later. `None` without such an event: the Pod is being
+/// created or replaced.
+pub(crate) fn missing_pod(set: &StatefulSet, events: &[Event]) -> Option<(Timestamp, String)> {
     let uid = set.metadata.uid.as_deref()?;
     let newest = events
         .iter()
@@ -887,7 +874,27 @@ pub(crate) fn set_cause(set: &StatefulSet, events: &[Event]) -> Option<String> {
                 && e.involved_object.uid.as_deref() == Some(uid)
         })
         .max_by_key(|e| last_seen(e))?;
-    cause(newest.reason.as_deref(), newest.message.as_deref())
+    let first = newest
+        .first_timestamp
+        .as_ref()
+        .map(|t| t.0)
+        .or_else(|| newest.event_time.as_ref().map(|t| t.0))
+        .or_else(|| newest.metadata.creation_timestamp.as_ref().map(|t| t.0))?;
+    let applied = set
+        .metadata
+        .managed_fields
+        .iter()
+        .flatten()
+        .filter(|f| {
+            f.manager.as_deref() == Some(MANAGER) && f.operation.as_deref() == Some("Apply")
+        })
+        .find_map(|f| f.time.as_ref())
+        .map(|t| t.0);
+    let since = applied.map_or(first, |applied| applied.max(first));
+    Some((
+        since,
+        cause(newest.reason.as_deref(), newest.message.as_deref())?,
+    ))
 }
 
 /// `reason: message`, cut to [`CAUSE`] characters.
