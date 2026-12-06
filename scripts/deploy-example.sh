@@ -7,6 +7,9 @@
 #                         scripts/build-images.sh, or on k3d those that scripts/push-images.sh pushed
 #   IDLE                  time before an idle buildkitd scales to zero (10m)
 #   NAMESPACES            build namespaces to create (team-a team-b)
+#   RBAC                  clusterWide (default) or namespaced: rbac.clusterWide=false, and a
+#                         RoleBinding of the controller's namespace role in each of NAMESPACES, as
+#                         docs/operations/controller-permissions.mdx shows
 #   TIMEOUT               seconds to wait for the Builds (900); the first failed BuildRun stops
 #                         the wait
 set -euo pipefail
@@ -20,6 +23,12 @@ tag="${TAG:-dev}"
 idle="${IDLE:-10m}"
 read -r -a namespaces <<<"${NAMESPACES:-team-a team-b}"
 timeout="${TIMEOUT:-900}"
+rbac="${RBAC:-clusterWide}"
+case $rbac in
+  clusterWide) cluster_wide=true ;;
+  namespaced) cluster_wide=false ;;
+  *) echo "RBAC must be clusterWide or namespaced, not $rbac" >&2; exit 1 ;;
+esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
 manifests="$root/deploy/examples"
 registry=registry.builder-registry.svc.cluster.local:5000
@@ -63,7 +72,14 @@ helm --kube-context "$context" upgrade --install builder "$root/deploy/chart" -n
   --set registry.inCluster.namespace=builder-registry \
   --set registry.inCluster.podLabels.app\\.kubernetes\\.io/name=registry \
   --set registry.tokenSecretRef.namespace=builder-registry --set registry.tokenSecretRef.name=zot-token-signer \
+  --set rbac.clusterWide="$cluster_wide" \
   --set-json "extraArgs=[\"--buildkitd-cache-size=10Gi\",\"--buildkitd-idle=$idle\"]"
+if [[ $rbac == namespaced ]]; then
+  for ns in "${namespaces[@]}"; do
+    k -n "$ns" create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-namespace \
+      --serviceaccount=builder-system:zeabur-builder --dry-run=client -o yaml | k apply -f - >/dev/null
+  done
+fi
 # The controller restarts so that a new image with the same tag is picked up.
 k -n builder-system rollout restart deployment/zeabur-builder
 k -n builder-system rollout status deployment/zeabur-builder --timeout 120s

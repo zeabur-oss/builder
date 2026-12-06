@@ -97,8 +97,11 @@ the k3d cluster `zeabur-builder` with its own kubeconfig (`target/ci/kubeconfig`
 `deploy/chart`, builds the sample Builds from Git (a Dockerfile in `team-a` and `team-b`, Railpack
 in `team-a`), waits for the two samples that fail on purpose, runs `scripts/example-isolation.sh`,
 `scripts/example-admission.sh` and `scripts/example-archive.sh`, and deletes the cluster. Run it on a Linux machine with Docker; `ZEABUR_CI_KEEP=1` keeps the
-cluster. It keeps the log of every Pod, the build Pods included, in `$CI_ARTIFACTS/pods`
-(`target/ci/artifacts` by default; the artifact `kubernetes` in CI). When it fails, it also
+cluster. CI runs it twice: with the chart's default `rbac.clusterWide=true`, and with
+`ZEABUR_CI_RBAC=namespaced`, which installs `rbac.clusterWide=false` with a RoleBinding in `team-a`
+and `team-b` and checks that a build in a namespace without one fails with a message that names
+the ClusterRole to bind. It keeps the log of every Pod, the build Pods included, in `$CI_ARTIFACTS/pods`
+(`target/ci/artifacts` by default; the artifacts `kubernetes-clusterWide` and `kubernetes-namespaced` in CI). When it fails, it also
 keeps the Builds, BuildRuns and events there, and prints each buildkitd's network and the result of
 a one-step build that fetches from a `RUN` step.
 

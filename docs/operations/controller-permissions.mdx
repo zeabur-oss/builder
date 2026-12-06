@@ -39,7 +39,7 @@ kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-n
   --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
 ```
 
-The ClusterRole is named `<release>-zeabur-builder-namespace`; the command uses the release name `builder` and the Namespace `builder-system` of the install guide. A Build in a Namespace without the RoleBinding fails with the refusal that kube-apiserver returns, such as `secrets "git-token" is forbidden`.
+The ClusterRole is named `<release>-zeabur-builder-namespace`; the command uses the release name `builder` and the Namespace `builder-system` of the install guide. In a Namespace without the RoleBinding, a build fails with `InfraError`. Its message names the rights the controller lacks there, kube-apiserver's refusal and the ClusterRole to bind. If the Build names a Git credentials Secret, the Build's `SourceReady` condition shows kube-apiserver's refusal, such as `secrets "git-token" is forbidden`.
 
 ## Limits of the two ValidatingAdmissionPolicies
 

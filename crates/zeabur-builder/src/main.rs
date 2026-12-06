@@ -13,6 +13,7 @@ mod record;
 mod registry;
 mod registry_ca;
 mod remote;
+mod rights;
 mod ssh;
 mod tls;
 mod webhook;
@@ -296,6 +297,10 @@ struct ControllerArgs {
     /// namespaces allowed to use it, such as `"12345": "team-a, team-b"`.
     #[arg(long, default_value = "github-app-installations")]
     github_app_grants: String,
+    /// The `ClusterRole` that holds the controller's rights in a namespace that builds, such as
+    /// `builder-zeabur-builder-namespace`. A run refused in a namespace without it names it.
+    #[arg(long, env = "ZEABUR_BUILDER_NAMESPACE_ROLE")]
+    namespace_role: Option<String>,
     /// Where the webhook receiver listens, such as `0.0.0.0:8080`. Unset: no receiver.
     #[arg(long, env = "ZEABUR_BUILDER_WEBHOOK_ADDR")]
     webhook_addr: Option<SocketAddr>,
@@ -366,6 +371,7 @@ impl ControllerArgs {
             job_ttl_seconds: i32::try_from(self.job_ttl.as_secs()).unwrap_or(i32::MAX),
             github_app_secret: self.github_app_secret,
             github_app_grants: self.github_app_grants,
+            namespace_role: self.namespace_role,
             webhook: self.webhook_addr.map(|addr| webhook::Settings {
                 addr,
                 prefix: self.webhook_path,

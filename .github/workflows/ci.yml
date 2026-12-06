@@ -58,6 +58,11 @@ jobs:
     if: github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref_type == 'branch')
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        # The chart's rbac.clusterWide=true, and false with a RoleBinding per namespace.
+        rbac: [clusterWide, namespaced]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,12 +75,14 @@ jobs:
             run: nix develop -c scripts/ci/kubernetes.sh
             env:
               CI_ARTIFACTS: ${{ runner.temp }}/ci-artifacts
+              ZEABUR_CI_RBAC: ${{ matrix.rbac }}
           - name: Trial builds on buildkitd
+            if: matrix.rbac == 'clusterWide'
             run: nix develop -c scripts/ci/trial-builds.sh
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kubernetes
+          name: kubernetes-${{ matrix.rbac }}
           path: ${{ runner.temp }}/ci-artifacts/
           if-no-files-found: ignore
           retention-days: 14

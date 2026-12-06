@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Checks the chart's admission policy: the controller's ServiceAccount may create a build Job and
-# a buildkitd StatefulSet, and no other Job or StatefulSet:
+# a buildkitd StatefulSet, and no other Job or StatefulSet. With rbac.clusterWide=false, RBAC
+# refuses a Job outside the namespaces that build before the policy sees it; that counts as a
+# refusal too, and each line says which layer refused:
 #   scripts/deploy-example.sh <context>
 #   scripts/example-admission.sh <context>
 # A must have built once, so its buildkitd StatefulSet exists. Every request is a server-side dry
@@ -22,10 +24,19 @@ check() { # $1 = pass or fail, $2 = what, $3 = "admin" for the context's own use
   local want=$1 what=$2 as=(--as "$controller") out got line
   [[ ${3:-} == admin ]] && as=()
   if out=$(k "${as[@]}" create --dry-run=server -f - 2>&1); then got=pass; else got=fail; fi
-  # A refusal counts only when the policy made it, not schema validation or RBAC.
-  if [[ $got == fail ]] && ! rg -q 'denied request' <<<"$out"; then got="fail outside the policy"; fi
+  # A refusal counts only when the policy or RBAC made it, not schema validation.
+  local layer=""
+  if [[ $got == fail ]]; then
+    if rg -q 'denied request' <<<"$out"; then
+      layer=" (refused by the policy)"
+    elif rg -q 'is forbidden: User ".*" cannot' <<<"$out"; then
+      layer=" (refused by RBAC)"
+    else
+      got="fail outside the policy and RBAC"
+    fi
+  fi
   if [[ $got == "$want" ]]; then
-    echo "ok    $what"
+    echo "ok    $what$layer"
   else
     echo "WRONG $what (expected $want, got $got)"
     failures=$((failures + 1))
