@@ -261,6 +261,11 @@ fn now() -> Timestamp {
     Timestamp::now()
 }
 
+/// How long a build may run: the Job's `activeDeadlineSeconds`.
+fn job_deadline(settings: &Settings) -> Duration {
+    Duration::from_secs(u64::try_from(settings.job_deadline_seconds).unwrap_or(0))
+}
+
 /// A server-side apply of the `status` of a resource, and no other field.
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1562,6 +1567,15 @@ async fn daemon_for(
         Ok(daemon::Wake::Starting(message)) => {
             pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
         }
+        Ok(daemon::Wake::NotReady { pod, since, cause }) => {
+            let deadline = job_deadline(&ctx.settings);
+            match decide::daemon_not_ready(&pod, since, cause.as_deref(), now(), deadline) {
+                Ok(message) => {
+                    pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
+                }
+                Err(message) => finish(ctx, run, run_failed(Reason::InfraError, message)).await?,
+            }
+        }
         Ok(daemon::Wake::Short {
             pod,
             since,
@@ -1722,7 +1736,7 @@ async fn registry_auth(
         Ok(signer) => signer,
         Err(e) => return Ok(Err(registry_missing(e.to_string()))),
     };
-    let deadline = Duration::from_secs(u64::try_from(settings.job_deadline_seconds).unwrap_or(0));
+    let deadline = job_deadline(settings);
     let at = now();
     if let Some(image) = &owned.image {
         let until = at.checked_add(deadline + TOKEN_MARGIN)?;

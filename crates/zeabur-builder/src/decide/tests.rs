@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use k8s_openapi::api::batch::v1::{JobCondition, JobStatus};
 use k8s_openapi::api::core::v1::{
-    ContainerState, ContainerStateRunning, ContainerStateTerminated, PodCondition, PodStatus,
+    ContainerState, ContainerStateRunning, ContainerStateTerminated, ContainerStateWaiting,
+    ObjectReference, PersistentVolumeClaimVolumeSource, PodCondition, PodSpec, PodStatus, Volume,
 };
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{OwnerReference, Time};
 use kube::ResourceExt;
@@ -1915,6 +1916,270 @@ fn a_pod_is_unschedulable_when_the_scheduler_says_so() {
         Some((now(), memory.to_owned()))
     );
     assert_eq!(unschedulable(&Pod::default()), None);
+}
+
+const POD_NAME: &str = "buildkitd-team-a-0";
+const ATTACH: &str = "AttachVolume.Attach failed for volume \"pvc-a2507f2e\" : rpc error: \
+                      code = Aborted desc = volume pvc-a2507f2e is not ready for workloads";
+
+/// A daemon Pod in `ContainerCreating` since `since`, whose cache claim is
+/// `cache-buildkitd-team-a-0`.
+fn creating_pod(since: Timestamp) -> Pod {
+    Pod {
+        metadata: ObjectMeta {
+            name: Some("buildkitd-team-a-0".to_owned()),
+            uid: Some("pod-2".to_owned()),
+            creation_timestamp: Some(Time(since)),
+            ..ObjectMeta::default()
+        },
+        spec: Some(PodSpec {
+            volumes: Some(vec![Volume {
+                name: "cache".to_owned(),
+                persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                    claim_name: "cache-buildkitd-team-a-0".to_owned(),
+                    read_only: None,
+                }),
+                ..Volume::default()
+            }]),
+            ..PodSpec::default()
+        }),
+        status: Some(PodStatus {
+            conditions: Some(vec![PodCondition {
+                type_: "Ready".to_owned(),
+                status: "False".to_owned(),
+                reason: Some("ContainersNotReady".to_owned()),
+                last_transition_time: Some(Time(since)),
+                ..PodCondition::default()
+            }]),
+            container_statuses: Some(vec![ContainerStatus {
+                name: "buildkitd".to_owned(),
+                state: Some(ContainerState {
+                    waiting: Some(ContainerStateWaiting {
+                        reason: Some("ContainerCreating".to_owned()),
+                        message: None,
+                    }),
+                    ..ContainerState::default()
+                }),
+                ..ContainerStatus::default()
+            }]),
+            ..PodStatus::default()
+        }),
+    }
+}
+
+fn warning(kind: &str, name: &str, uid: &str, reason: &str, message: &str, at: Timestamp) -> Event {
+    Event {
+        type_: Some("Warning".to_owned()),
+        reason: Some(reason.to_owned()),
+        message: Some(message.to_owned()),
+        involved_object: ObjectReference {
+            kind: Some(kind.to_owned()),
+            name: Some(name.to_owned()),
+            uid: Some(uid.to_owned()),
+            ..ObjectReference::default()
+        },
+        last_timestamp: Some(Time(at)),
+        ..Event::default()
+    }
+}
+
+#[test]
+fn a_daemon_stuck_attaching_its_volume_names_the_cause_then_fails_after_the_deadline() {
+    let since = ts("2026-10-22T07:00:00Z");
+    let pod = creating_pod(since);
+    let events = [
+        warning(
+            "Pod",
+            POD_NAME,
+            "pod-1",
+            "FailedMount",
+            "an earlier Pod",
+            ts("2026-10-22T06:00:00Z"),
+        ),
+        warning(
+            "Pod",
+            POD_NAME,
+            "pod-2",
+            "FailedAttachVolume",
+            ATTACH,
+            ts("2026-10-22T07:58:00Z"),
+        ),
+        warning(
+            "Pod",
+            "buildkitd-team-b-0",
+            "pod-9",
+            "FailedMount",
+            "another daemon",
+            now(),
+        ),
+    ];
+    let deadline = Duration::from_hours(1);
+
+    let since_found = not_ready_since(&pod).expect("not ready");
+    let cause = start_cause(&pod, &events, since_found);
+    let waiting = daemon_not_ready(
+        POD_NAME,
+        since_found,
+        cause.as_deref(),
+        ts("2026-10-22T07:30:00Z"),
+        deadline,
+    );
+    let failed = daemon_not_ready(POD_NAME, since_found, cause.as_deref(), now(), deadline);
+
+    let waiting = waiting.expect("waits before the deadline");
+    assert!(waiting.contains(POD_NAME), "{waiting}");
+    assert!(
+        waiting.contains(&format!("FailedAttachVolume: {ATTACH}")),
+        "{waiting}"
+    );
+    let failed = failed.expect_err("fails at the deadline");
+    assert!(failed.contains("buildkitd did not start"), "{failed}");
+    assert!(
+        failed.contains(&format!("FailedAttachVolume: {ATTACH}")),
+        "{failed}"
+    );
+}
+
+#[test]
+fn a_warning_about_the_cache_claim_counts_only_while_the_pod_is_not_ready() {
+    let since = ts("2026-10-22T07:00:00Z");
+    let pod = creating_pod(since);
+    let claim = "cache-buildkitd-team-a-0";
+    let stale = warning(
+        "PersistentVolumeClaim",
+        claim,
+        "pvc",
+        "ProvisioningFailed",
+        "old",
+        ts("2026-10-22T06:00:00Z"),
+    );
+    let fresh = warning(
+        "PersistentVolumeClaim",
+        claim,
+        "pvc",
+        "ProvisioningFailed",
+        "storage full",
+        now(),
+    );
+
+    assert_eq!(start_cause(&pod, std::slice::from_ref(&stale), since), None);
+    assert_eq!(
+        start_cause(&pod, &[stale, fresh], since).as_deref(),
+        Some("ProvisioningFailed: storage full")
+    );
+}
+
+#[test]
+fn without_a_warning_the_container_waiting_reason_is_the_cause() {
+    let mut pod = creating_pod(ts("2026-10-22T07:00:00Z"));
+    assert_eq!(
+        start_cause(&pod, &[], now()),
+        None,
+        "ContainerCreating is normal"
+    );
+
+    let waiting = pod
+        .status
+        .as_mut()
+        .and_then(|s| s.container_statuses.as_mut())
+        .and_then(|c| c.first_mut())
+        .and_then(|c| c.state.as_mut())
+        .and_then(|s| s.waiting.as_mut())
+        .expect("waiting");
+    waiting.reason = Some("ImagePullBackOff".to_owned());
+    waiting.message = Some("Back-off pulling image \"moby/buildkit\"".to_owned());
+
+    assert_eq!(
+        start_cause(&pod, &[], now()).as_deref(),
+        Some("ImagePullBackOff: Back-off pulling image \"moby/buildkit\"")
+    );
+}
+
+#[test]
+fn a_ready_pod_is_not_waited_on_and_a_new_one_counts_from_its_creation() {
+    let since = ts("2026-10-22T07:00:00Z");
+    let mut pod = creating_pod(since);
+    if let Some(c) = pod.status.as_mut().and_then(|s| s.conditions.as_mut()) {
+        c[0].status = "True".to_owned();
+    }
+    assert_eq!(not_ready_since(&pod), None);
+
+    pod.status = None;
+    assert_eq!(not_ready_since(&pod), Some(since));
+}
+
+#[test]
+fn a_missing_pod_counts_from_its_failed_create_or_the_last_apply() {
+    use k8s_openapi::apimachinery::pkg::apis::meta::v1::ManagedFieldsEntry;
+
+    let set = |applied: &str| StatefulSet {
+        metadata: ObjectMeta {
+            name: Some("buildkitd-team-a".to_owned()),
+            uid: Some("set-1".to_owned()),
+            creation_timestamp: Some(Time(ts("2026-10-01T00:00:00Z"))),
+            managed_fields: Some(vec![ManagedFieldsEntry {
+                manager: Some(MANAGER.to_owned()),
+                operation: Some("Apply".to_owned()),
+                time: Some(Time(ts(applied))),
+                ..ManagedFieldsEntry::default()
+            }]),
+            ..ObjectMeta::default()
+        },
+        ..StatefulSet::default()
+    };
+    let forbidden = "pods \"buildkitd-team-a-0\" is forbidden: exceeded quota";
+    let failed_create = |first: &str| Event {
+        first_timestamp: Some(Time(ts(first))),
+        ..warning(
+            "StatefulSet",
+            "buildkitd-team-a",
+            "set-1",
+            "FailedCreate",
+            forbidden,
+            now(),
+        )
+    };
+    let other = warning(
+        "StatefulSet",
+        "buildkitd-team-b",
+        "set-2",
+        "FailedCreate",
+        "x",
+        now(),
+    );
+    let cause = format!("FailedCreate: {forbidden}");
+
+    assert_eq!(
+        missing_pod(&set("2026-10-01T00:00:00Z"), std::slice::from_ref(&other)),
+        None
+    );
+    assert_eq!(
+        missing_pod(
+            &set("2026-10-01T00:00:00Z"),
+            &[other, failed_create("2026-10-22T07:50:00Z")]
+        ),
+        Some((ts("2026-10-22T07:50:00Z"), cause)),
+        "a Pod that just went missing gets the whole deadline"
+    );
+    let (since, cause) = missing_pod(
+        &set("2026-10-22T07:00:00Z"),
+        &[failed_create("2026-10-21T00:00:00Z")],
+    )
+    .expect("a cause");
+    assert_eq!(
+        since,
+        ts("2026-10-22T07:00:00Z"),
+        "a scale up restarts the wait"
+    );
+    let failed = daemon_not_ready(
+        POD_NAME,
+        since,
+        Some(&cause),
+        now(),
+        Duration::from_hours(1),
+    );
+    let failed = failed.expect_err("fails at the deadline");
+    assert!(failed.contains("FailedCreate: pods"), "{failed}");
 }
 
 #[test]

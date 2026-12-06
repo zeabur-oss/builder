@@ -15,7 +15,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use k8s_openapi::api::apps::v1::StatefulSet;
-use k8s_openapi::api::core::v1::{Namespace, Pod, PodSpec};
+use k8s_openapi::api::core::v1::{Event, Namespace, Pod, PodSpec};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, Preconditions};
 use kube::runtime::reflector::Store;
 use kube::{Client, ResourceExt as _};
@@ -144,6 +144,13 @@ pub(crate) enum Wake {
     Ready(Woken),
     /// The daemon is starting or being replaced; why the run waits.
     Starting(String),
+    /// The daemon's Pod has not been ready since the given time, for the cause its Warning events
+    /// or container states give.
+    NotReady {
+        pod: String,
+        since: Timestamp,
+        cause: Option<String>,
+    },
     /// The scheduler finds no node for the daemon's Pod, since the given time, and says why.
     Short {
         pod: String,
@@ -230,24 +237,63 @@ pub(crate) async fn wake(
     let pod_name = daemon::pod(namespace);
     let pod = Api::<Pod>::namespaced(client.clone(), &settings.namespace)
         .get_opt(&pod_name)
-        .await?;
-    if !pod.as_ref().is_some_and(|p| ready(p, &set)) {
-        if let Some((since, message)) = pod.as_ref().and_then(decide::unschedulable) {
-            return Ok(Wake::Short {
-                pod: pod_name,
-                since,
-                message,
-            });
-        }
-        return Ok(Wake::Starting(format!(
-            "waiting for {pod_name} to be ready"
-        )));
+        .await?
+        .map(Box::new);
+    if !pod.as_deref().is_some_and(|p| ready(p, &set)) {
+        return Box::pin(not_ready(client, settings, pod.as_deref(), &set, pod_name)).await;
     }
     Ok(Wake::Ready(Woken {
         pod: pod_name,
         address: daemon::address(namespace, &settings.namespace),
         client: client_pems,
     }))
+}
+
+/// Why the daemon's Pod `pod_name`, `pod` when it exists, is not ready, and since when.
+async fn not_ready(
+    client: &Client,
+    settings: &Settings,
+    pod: Option<&Pod>,
+    set: &StatefulSet,
+    pod_name: String,
+) -> Result<Wake, kube::Error> {
+    if let Some((since, message)) = pod.and_then(decide::unschedulable) {
+        return Ok(Wake::Short {
+            pod: pod_name,
+            since,
+            message,
+        });
+    }
+    let waiting = || Wake::Starting(format!("waiting for {pod_name} to be ready"));
+    let Some(pod) = pod else {
+        let events = warnings(client, &settings.namespace).await?;
+        return Ok(
+            decide::missing_pod(set, &events).map_or_else(waiting, |(since, cause)| {
+                Wake::NotReady {
+                    pod: pod_name.clone(),
+                    since,
+                    cause: Some(cause),
+                }
+            }),
+        );
+    };
+    let Some(since) = decide::not_ready_since(pod) else {
+        return Ok(waiting());
+    };
+    let events = warnings(client, &settings.namespace).await?;
+    Ok(Wake::NotReady {
+        cause: decide::start_cause(pod, &events, since),
+        pod: pod_name,
+        since,
+    })
+}
+
+/// The Warning events in the daemons' namespace.
+async fn warnings(client: &Client, namespace: &str) -> Result<Vec<Event>, kube::Error> {
+    let events = Api::<Event>::namespaced(client.clone(), namespace)
+        .list(&ListParams::default().fields("type=Warning"))
+        .await?;
+    Ok(events.items)
 }
 
 /// Whether `pod` is ready, belongs to `set` and not to a `StatefulSet` of the same name that was

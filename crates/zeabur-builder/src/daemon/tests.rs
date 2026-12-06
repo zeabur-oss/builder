@@ -8,7 +8,9 @@ use http::{Method, Request, Response};
 use http_body_util::{BodyExt as _, Full};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec, StatefulSetStatus};
-use k8s_openapi::api::core::v1::{Namespace, Pod, PodCondition, PodStatus, Secret, Service};
+use k8s_openapi::api::core::v1::{
+    Event, Namespace, ObjectReference, Pod, PodCondition, PodStatus, Secret, Service,
+};
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{
     DeleteOptions, ObjectMeta, OwnerReference, Status, Time,
@@ -92,6 +94,8 @@ struct Cluster {
     apply: Option<(u16, &'static str, &'static str)>,
     /// Another wake scales the `StatefulSet` up just before the next delete reaches it.
     scale_up_before_delete: bool,
+    /// The Warning events a list of events returns.
+    warnings: Vec<Event>,
     calls: Vec<Call>,
 }
 
@@ -269,6 +273,18 @@ fn client(cluster: &Shared) -> Client {
                     method: method.clone(),
                     body: body.clone(),
                 });
+                if method == Method::GET && path.ends_with("/events") {
+                    let list = k8s_openapi::List::<Event> {
+                        items: cluster.warnings.clone(),
+                        ..k8s_openapi::List::default()
+                    };
+                    let response = Response::builder()
+                        .status(200)
+                        .header("content-type", "application/json")
+                        .body(Full::new(Bytes::from(serde_json::to_vec(&list).unwrap())))
+                        .unwrap_or_default();
+                    return Ok::<_, Infallible>(response);
+                }
                 cluster.answer(&method, &path, &body)
             };
             let (code, answer) = match answer {
@@ -744,5 +760,35 @@ fn only_a_ready_pod_of_the_current_statefulset_is_ready() {
     assert!(
         !ready(&pod("new", false, "True", "r2"), &unseen),
         "the update is not observed yet"
+    );
+}
+
+#[tokio::test]
+async fn a_statefulset_that_cannot_create_its_pod_names_the_cause() {
+    let cluster = with_namespace("ns-1");
+    assert!(matches!(
+        wake_namespace(&cluster).await,
+        Ok(Wake::Starting(_))
+    ));
+    let uid = lock(&cluster).uid(&set_key());
+    lock(&cluster).warnings = vec![Event {
+        type_: Some("Warning".to_owned()),
+        reason: Some("FailedCreate".to_owned()),
+        message: Some("pods \"buildkitd-team-a-0\" is forbidden: exceeded quota".to_owned()),
+        involved_object: ObjectReference {
+            kind: Some("StatefulSet".to_owned()),
+            name: Some(NAME.to_owned()),
+            uid,
+            ..ObjectReference::default()
+        },
+        first_timestamp: Some(deleted_at()),
+        ..Event::default()
+    }];
+
+    let woken = wake_namespace(&cluster).await;
+
+    assert!(
+        matches!(&woken, Ok(Wake::NotReady { cause: Some(c), .. }) if c.starts_with("FailedCreate: ")),
+        "{woken:?}"
     );
 }
