@@ -2,6 +2,28 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.3 (2026-12-06)
+
+### Features
+
+#### A build whose buildkitd does not start fails with `BuildkitdNotStarted`
+
+A build whose buildkitd Pod is not ready within the build deadline now fails with the new reason `BuildkitdNotStarted` instead of `InfraError`, so a client can tell a daemon that never started from a build that was interrupted. The message still names the cause. A client built on an older `zeabur-builder-api` reads it as `Unknown`.
+
+### Fixes
+
+#### buildkitd no longer runs in privileged mode
+
+buildkitd gets only the `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` capabilities in its user namespace, and the admission policy rejects a buildkitd StatefulSet that is privileged, outside a user namespace, or adds other capabilities. The controller recreates each buildkitd on upgrade.
+
+#### A build no longer waits forever for a buildkitd that cannot start
+
+While a build waits for its buildkitd Pod, its message names the cause: the newest Warning event of the Pod or its cache claim, such as `FailedAttachVolume`, the container's waiting reason, or, when the Pod is never created, the StatefulSet's `FailedCreate` event. If the Pod is not ready within the build deadline (`--job-deadline`, 1 hour by default), the build fails. The controller now lists events in its own Namespace.
+
+#### A build in a Namespace without the controller's RoleBinding fails and names the binding
+
+With `rbac.clusterWide=false`, a build in a Namespace where the controller's namespace ClusterRole is not bound used to wait without an end, retried every 30 seconds. It now fails with `InfraError`, and its message names the rights the controller lacks there and the ClusterRole to bind. The controller asks kube-apiserver with a SelfSubjectAccessReview, so a refusal for another cause, such as a ResourceQuota, is still retried. The chart passes the ClusterRole's name in `ZEABUR_BUILDER_NAMESPACE_ROLE`.
+
 ## 0.3.2 (2026-12-03)
 
 ### Features
