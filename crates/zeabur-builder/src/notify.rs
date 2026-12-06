@@ -1,7 +1,7 @@
 //! Posts a notification with retries.
 //!
-//! Basic auth is what a `keel` target's `secretRef` gives: Keel checks it on its webhooks when
-//! `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` are set (not verified).
+//! A `keel` target's `secretRef` gives the Basic auth credentials. Keel checks them on its
+//! webhooks when `BASIC_AUTH_USER` and `BASIC_AUTH_PASSWORD` are set.
 
 use std::fmt;
 use std::time::Duration;

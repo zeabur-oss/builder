@@ -2,9 +2,9 @@ name: CI
 
 # Each job runs scripts/ci/<job>.sh in the Nix dev shell, the same as locally, except docs, which
 # runs the website's check of docs/ (locally: bun scripts/docs-check.ts <this checkout> in the
-# website). Pull requests and pushes run lint, test and docs. The merge queue runs every job on the commit about to land, and the
-# nightly run keeps main's caches for the merge queue's jobs. Only main saves the kache cache;
-# every other ref restores it.
+# website). Pull requests and pushes run lint, test and docs. The merge queue runs every job on the
+# commit about to land. The nightly run keeps main's caches for the merge queue's jobs. Only main
+# saves the kache cache. Every other ref restores it.
 on:
   push:
     branches: [main]

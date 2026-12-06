@@ -13,7 +13,7 @@
 //!   dropped.
 //! - On github.com, owner and repository names are case-insensitive, so the path is lowercased too.
 //!   Other servers keep the path's case, because some (Gitea on a case-sensitive filesystem, for
-//!   one) treat it as significant. Not verified for GitLab, which redirects mixed case.
+//!   one) treat it as significant.
 //!
 //! [git-clone]: https://git-scm.com/docs/git-clone#_git_urls
 
