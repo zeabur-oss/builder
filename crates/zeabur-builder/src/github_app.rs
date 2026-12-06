@@ -5,8 +5,8 @@
 //!    (or `/organizations/<org>/settings/apps/new`) with an unguessable `state`.
 //! 2. GitHub sends the browser back to `redirect_url` with a `code` and the same `state`.
 //! 3. `POST /app-manifests/{code}/conversions`, within an hour, returns the App's id, client id,
-//!    private key and webhook secret ([conversion]). The example sends no token, and neither does
-//!    this; GitHub's page does not say whether one is needed (not verified).
+//!    private key and webhook secret ([conversion]). The request carries no token, as in the GitHub
+//!    example.
 //!
 //! `create` serves steps 1 and 2 on `127.0.0.1` and writes the Secret to stdout, for
 //! `kubectl apply -f -`; nothing else keeps the key. `manifest` prints only the manifest, for
