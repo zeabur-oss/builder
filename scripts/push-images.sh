@@ -12,14 +12,15 @@ tag="${3:?usage: push-images.sh <k3d registry> <prefix> <tag> <pushed tag>}"
 pushed="${4:?usage: push-images.sh <k3d registry> <prefix> <tag> <pushed tag>}"
 
 # The registry listens on port 5000 in the cluster and on a port of the host's loopback.
-# `docker port` prints 0.0.0.0:<port>, one line per address.
+# `docker port` prints 0.0.0.0:<port>, one line per address. Push to 127.0.0.1, not localhost:
+# Docker speaks plain HTTP only to registries in 127.0.0.0/8, and localhost can resolve to ::1.
 ports=$(docker port "$registry" 5000/tcp)
 host_port="${ports%%$'\n'*}"
 host_port="${host_port##*:}"
 [[ -n $host_port ]] || { echo "$registry has no host port" >&2; exit 1; }
 for name in builder builder-job builder-railpack; do
   target="$prefix/$name:$pushed"
-  docker tag "$prefix/$name:$tag" "localhost:$host_port/$target" >&2
-  docker push --quiet "localhost:$host_port/$target" >&2
+  docker tag "$prefix/$name:$tag" "127.0.0.1:$host_port/$target" >&2
+  docker push --quiet "127.0.0.1:$host_port/$target" >&2
 done
 echo "$registry:5000/$prefix"
