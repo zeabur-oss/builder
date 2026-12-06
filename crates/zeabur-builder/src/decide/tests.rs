@@ -2062,7 +2062,7 @@ fn a_warning_about_the_cache_claim_counts_only_while_the_pod_is_not_ready() {
         now(),
     );
 
-    assert_eq!(start_cause(&pod, &[stale.clone()], since), None);
+    assert_eq!(start_cause(&pod, std::slice::from_ref(&stale), since), None);
     assert_eq!(
         start_cause(&pod, &[stale, fresh], since).as_deref(),
         Some("ProvisioningFailed: storage full")

@@ -237,9 +237,10 @@ pub(crate) async fn wake(
     let pod_name = daemon::pod(namespace);
     let pod = Api::<Pod>::namespaced(client.clone(), &settings.namespace)
         .get_opt(&pod_name)
-        .await?;
-    if !pod.as_ref().is_some_and(|p| ready(p, &set)) {
-        if let Some((since, message)) = pod.as_ref().and_then(decide::unschedulable) {
+        .await?
+        .map(Box::new);
+    if !pod.as_deref().is_some_and(|p| ready(p, &set)) {
+        if let Some((since, message)) = pod.as_deref().and_then(decide::unschedulable) {
             return Ok(Wake::Short {
                 pod: pod_name,
                 since,
@@ -249,11 +250,9 @@ pub(crate) async fn wake(
         if let Some(pod) = pod
             && let Some(since) = decide::not_ready_since(&pod)
         {
-            let events = Api::<Event>::namespaced(client.clone(), &settings.namespace)
-                .list(&ListParams::default().fields("type=Warning"))
-                .await?;
+            let events = Box::pin(warnings(client, &settings.namespace)).await?;
             return Ok(Wake::NotReady {
-                cause: decide::start_cause(&pod, &events.items, since),
+                cause: decide::start_cause(&pod, &events, since),
                 pod: pod_name,
                 since,
             });
@@ -267,6 +266,14 @@ pub(crate) async fn wake(
         address: daemon::address(namespace, &settings.namespace),
         client: client_pems,
     }))
+}
+
+/// The Warning events in the daemons' namespace.
+async fn warnings(client: &Client, namespace: &str) -> Result<Vec<Event>, kube::Error> {
+    let events = Api::<Event>::namespaced(client.clone(), namespace)
+        .list(&ListParams::default().fields("type=Warning"))
+        .await?;
+    Ok(events.items)
 }
 
 /// Whether `pod` is ready, belongs to `set` and not to a `StatefulSet` of the same name that was

@@ -800,9 +800,9 @@ fn last_seen(event: &Event) -> Option<Timestamp> {
         .as_ref()
         .and_then(|s| s.last_observed_time.as_ref())
         .map(|t| t.0)
-        .or(event.last_timestamp.as_ref().map(|t| t.0))
-        .or(event.event_time.as_ref().map(|t| t.0))
-        .or(event.metadata.creation_timestamp.as_ref().map(|t| t.0))
+        .or_else(|| event.last_timestamp.as_ref().map(|t| t.0))
+        .or_else(|| event.event_time.as_ref().map(|t| t.0))
+        .or_else(|| event.metadata.creation_timestamp.as_ref().map(|t| t.0))
 }
 
 /// The longest cause a run's message quotes.
