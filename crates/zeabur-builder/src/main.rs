@@ -4,6 +4,7 @@ mod controller;
 mod credentials;
 mod daemon;
 mod decide;
+mod error_chain;
 mod github;
 mod github_app;
 mod leader;

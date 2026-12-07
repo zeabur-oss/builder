@@ -61,6 +61,7 @@ use zeabur_builder_api::build_run::{BuildRunStatus, Phase, Reason};
 use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::repo::RepoKey;
 
+use crate::error_chain::error_chain;
 use crate::remote::HttpClient;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
@@ -615,8 +616,11 @@ impl GitHub {
         bearer: &str,
         body: &(impl Serialize + Sync),
     ) -> Result<(StatusCode, Bytes), Refusal<ConditionReason>> {
-        let failed = |e: &dyn fmt::Display| {
-            Refusal::new(ConditionReason::ResolveFailed, format!("{url}: {e}"))
+        let failed = |e: &(dyn std::error::Error + 'static)| {
+            Refusal::new(
+                ConditionReason::ResolveFailed,
+                format!("{url}: {}", error_chain(e)),
+            )
         };
         let mut auth =
             header::HeaderValue::try_from(format!("Bearer {bearer}")).map_err(|e| failed(&e))?;

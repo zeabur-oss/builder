@@ -23,6 +23,7 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use zeabur_builder_api::labels;
 
+use crate::error_chain::error_chain;
 use crate::remote::HttpClient;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -99,7 +100,7 @@ pub(crate) enum RegistryError {
     #[error("{method} {url}: timed out")]
     TimedOut { method: Method, url: String },
     /// The registry could not be reached.
-    #[error("{method} {url}: {source}")]
+    #[error("{method} {url}: {}", error_chain(.source))]
     Transport {
         method: Method,
         url: String,
@@ -107,7 +108,7 @@ pub(crate) enum RegistryError {
         source: hyper_util::client::legacy::Error,
     },
     /// The answer's body could not be read.
-    #[error("{method} {url}: {source}")]
+    #[error("{method} {url}: {}", error_chain(.source.as_ref()))]
     Body {
         method: Method,
         url: String,
