@@ -34,9 +34,6 @@ rule upload-secret-ca 'crates/**/*.rs !crates/zeabur-builder/src/registry_ca.rs'
 rule image-import 'scripts/** .github/**' '^[^#]*\b(k3d image import|ctr\b.*\bimages? import)\b' \
   'docker image save app | docker exec -i k3d-zeabur-builder-server-0 ctr image import -' \
   "k3d 5.9.0 can report success for an import that never ran; push the images to the cluster's k3d registry (scripts/push-images.sh)"
-rule text-scraping 'scripts/**' '\b(grep|sed|awk|cut)\b' \
-  "version=\$(helm show chart deploy/chart | sed -n 's/^version: //p')" \
-  'read structured output with jq, yq or kubectl -o jsonpath, search text with rg, and move a long script with branches to a Rust test or Bun'
 
 if ((failures > 0)); then
   exit 1

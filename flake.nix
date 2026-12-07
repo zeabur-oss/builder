@@ -51,6 +51,9 @@
         {
           default = pkgs.mkShell {
             inputsFrom = [ inputs.oss.devShells.${system}.base ];
+            shellHook = ''
+              git rev-parse --git-dir >/dev/null 2>&1 && git config core.hooksPath scripts/hooks
+            '';
             packages = with pkgs; [
               rustToolchain
 

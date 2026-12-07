@@ -15,7 +15,8 @@ messages follow [Conventional Commits](https://www.conventionalcommits.org/).
 ## Before you open a pull request
 
 Each job in `.github/workflows/ci.yml` runs `nix develop -c scripts/ci/<job>.sh`, so
-`nix develop -c scripts/ci/lint.sh` runs a job exactly as CI does. A pull request runs `lint` and
+`nix develop -c scripts/ci/lint.sh` runs a job exactly as CI does. The dev shell installs a git
+pre-commit hook (`scripts/hooks/pre-commit`) that checks formatting before each commit. A pull request runs `lint` and
 `test`; the merge queue also runs `kubernetes` on the commit that is about to land. Or run what CI runs, inside `nix develop`:
 
 ```sh
