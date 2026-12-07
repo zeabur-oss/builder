@@ -6,9 +6,13 @@ set -euo pipefail
 cd "$(dirname "$0")/../.."
 source scripts/lib.sh
 
-static() {
+fmt() {
   cargo fmt --all --check
   nixfmt --check flake.nix
+}
+
+static() {
+  fmt
   shellcheck scripts/*.sh scripts/ci/*.sh
   ./scripts/ci/patterns.sh
   jactionlint
@@ -31,8 +35,9 @@ cargo_checks() {
 }
 
 case "${1:-all}" in
+  fmt) fmt ;;
   static) static ;;
   cargo) cargo_checks ;;
   all) static; cargo_checks ;;
-  *) echo "usage: lint.sh [static|cargo]" >&2; exit 2 ;;
+  *) echo "usage: lint.sh [fmt|static|cargo]" >&2; exit 2 ;;
 esac
