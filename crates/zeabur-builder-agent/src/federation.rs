@@ -223,10 +223,6 @@ struct Renewing {
 
 impl Renewing {
     /// `req` with the current access token as its bearer token.
-    #[expect(
-        clippy::result_large_err,
-        reason = "Rig's HTTP error type is what the trait returns"
-    )]
     async fn authorize<B>(&self, mut req: Request<B>) -> Result<Request<B>, Error> {
         let token = {
             let mut access = self.access.lock().await;
