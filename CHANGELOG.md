@@ -2,6 +2,14 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.4 (2026-12-09)
+
+### Fixes
+
+#### A build that cannot connect shows why
+
+When Builder cannot reach a Git host, the GitHub API or a registry, the condition message now names the cause after `client error (Connect)`, such as the failed DNS lookup. The condition reasons are the same.
+
 ## 0.3.3 (2026-12-06)
 
 ### Features
