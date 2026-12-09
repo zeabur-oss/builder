@@ -15,6 +15,7 @@ use russh::{ChannelMsg, Disconnect, Preferred};
 use zeabur_builder_core::git;
 use zeabur_builder_core::ssh::{SshRemote, known_keys};
 
+use crate::error_chain::error_chain;
 use crate::remote::ResolveError;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
@@ -96,8 +97,9 @@ pub(crate) async fn advertisement(
     known_hosts: &str,
 ) -> Result<Vec<u8>, ResolveError> {
     let label = host_label(remote);
-    let transport =
-        |e: &dyn std::fmt::Display| ResolveError::Transport(label.clone(), e.to_string());
+    let transport = |e: &(dyn std::error::Error + 'static)| {
+        ResolveError::Transport(label.clone(), error_chain(e))
+    };
     let (keys, algorithms) = trusted(remote, known_hosts)?;
     let key = russh::keys::decode_secret_key(private_key, None).map_err(|e| {
         ResolveError::Credentials(format!(
@@ -168,8 +170,9 @@ async fn read_advertisement(
     session: &Handle<KnownHosts>,
     remote: &SshRemote,
 ) -> Result<Vec<u8>, ResolveError> {
-    let transport =
-        |e: &dyn std::fmt::Display| ResolveError::Transport(host_label(remote), e.to_string());
+    let transport = |e: &(dyn std::error::Error + 'static)| {
+        ResolveError::Transport(host_label(remote), error_chain(e))
+    };
     let mut channel = session
         .channel_open_session()
         .await
@@ -229,9 +232,9 @@ async fn read_advertisement(
             }
         )));
     }
-    Err(transport(
-        &"the connection closed before the ref list ended",
-    ))
+    Err(transport(&std::io::Error::other(
+        "the connection closed before the ref list ended",
+    )))
 }
 
 #[cfg(test)]

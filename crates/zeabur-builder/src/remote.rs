@@ -24,6 +24,7 @@ use zeabur_builder_core::git::{self, Advertisement, GitError, MAX_RESPONSE_BYTES
 use zeabur_builder_core::ssh::SshRemote;
 
 use crate::credentials::GitCredentials;
+use crate::error_chain::error_chain;
 use crate::ssh;
 
 const TIMEOUT: Duration = Duration::from_secs(30);
@@ -159,8 +160,9 @@ impl Resolver {
         body: Vec<u8>,
         basic: Option<(&str, &str)>,
     ) -> Result<Bytes, ResolveError> {
-        let transport =
-            |e: &dyn std::fmt::Display| ResolveError::Transport(url.to_owned(), e.to_string());
+        let transport = |e: &(dyn std::error::Error + 'static)| {
+            ResolveError::Transport(url.to_owned(), error_chain(e))
+        };
         let request =
             git_request(method, url, content_type, body, basic).map_err(|e| transport(&e))?;
         let response = tokio::time::timeout(TIMEOUT, self.client.request(request))
@@ -359,6 +361,21 @@ mod tests {
 
         let anonymous = git_request(Method::GET, "https://github.com/x", None, Vec::new(), None);
         assert!(anonymous.is_ok_and(|r| !r.headers().contains_key(header::AUTHORIZATION)));
+    }
+
+    #[tokio::test]
+    async fn a_failed_lookup_is_named_in_the_transport_error() {
+        let Ok(client) = http_client() else {
+            return;
+        };
+        let error = Resolver::new(client)
+            .resolve("https://git.example.invalid/acme/api.git", "main", None)
+            .await
+            .expect_err("the host does not exist");
+        let ResolveError::Transport(_, text) = &error else {
+            panic!("expected a transport error, got {error:?}");
+        };
+        assert!(text.starts_with("client error (Connect): "), "{text}");
     }
 
     #[tokio::test]
