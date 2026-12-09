@@ -2,11 +2,6 @@
 //! system's CA bundle, as the rest of Builder uses. Rig's bundled client would add reqwest and
 //! `webpki-root-certs`, which the dependency policy bans.
 
-#![expect(
-    clippy::result_large_err,
-    reason = "Rig's HTTP error type is what the trait returns"
-)]
-
 use std::sync::Arc;
 
 use bytes::Bytes;
