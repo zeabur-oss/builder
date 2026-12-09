@@ -4250,7 +4250,7 @@ dependencies = [
 
 [[package]]
 name = "zeabur-builder"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "aws-lc-rs",
  "backon",
@@ -4286,7 +4286,7 @@ dependencies = [
 
 [[package]]
 name = "zeabur-builder-agent"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -4312,7 +4312,7 @@ dependencies = [
 
 [[package]]
 name = "zeabur-builder-api"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "jiff",
  "k8s-openapi",
@@ -4325,7 +4325,7 @@ dependencies = [
 
 [[package]]
 name = "zeabur-builder-core"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "pretty_assertions",
  "serde",
@@ -4336,7 +4336,7 @@ dependencies = [
 
 [[package]]
 name = "zeabur-builder-job"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "backon",
  "base64 0.23.1",
@@ -4361,7 +4361,7 @@ dependencies = [
 
 [[package]]
 name = "zeabur-builder-jobspec"
-version = "0.3.3"
+version = "0.3.4"
 dependencies = [
  "k8s-openapi",
  "kube_quantity",
