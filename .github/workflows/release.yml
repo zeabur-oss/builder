@@ -37,7 +37,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -65,7 +65,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Build the three images
@@ -114,7 +114,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -192,7 +192,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -205,7 +205,7 @@ jobs:
         run: |
           mkdir assets
           cp "published/zeabur-builder-${VERSION#v}.tgz" published/digests.txt assets/
-      - uses: zeabur-oss/.github/actions/release-draft@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/release-draft@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           version: ${{ env.VERSION }}
           name: Zeabur Builder
@@ -220,7 +220,7 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - uses: zeabur-oss/.github/actions/release-verify@d0a0da9d56dee86beba7b02f933b47f80def9555 # main
+      - uses: zeabur-oss/.github/actions/release-verify@ec95bf3a8bea0839b4d90d03aafc8c1023e9fee8 # main
         with:
           version: ${{ env.VERSION }}
       - name: Verify the images and the chart

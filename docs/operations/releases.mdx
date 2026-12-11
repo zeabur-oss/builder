@@ -26,7 +26,7 @@ builder index  ghcr.io/zeabur-oss/builder@sha256:...
 chart  ghcr.io/zeabur-oss/charts/zeabur-builder@sha256:...
 ```
 
-`SHA256SUMS` covers `digests.txt` and the chart, and `SHA256SUMS.sigstore.json` is its signature. Verify it with the same identity as the images:
+`SHA256SUMS` covers `digests.txt` and the chart, and `SHA256SUMS.sigstore.json` is its signature. Verify it with the same identity as the images. You need cosign 3.0.5 or later:
 
 ```sh
 cosign verify-blob SHA256SUMS --bundle SHA256SUMS.sigstore.json \
