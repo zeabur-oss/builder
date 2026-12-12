@@ -2,6 +2,18 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.5 (2026-12-12)
+
+### Fixes
+
+#### A full namespace leaves free build slots for other namespaces
+
+When several builds can run at once, the oldest waiting builds that fit their namespace limits go first. A build keeps its slot while its buildkitd starts.
+
+#### Release signatures go to Rekor v2
+
+The signatures of Zeabur Builder's release files, images and chart are now recorded in Sigstore's Rekor v2 log, with a timestamp from Sigstore's timestamp authority. To verify them, use cosign 3.0.5 or later. The verification commands do not change, and earlier releases still verify.
+
 ## 0.3.4 (2026-12-09)
 
 ### Fixes
