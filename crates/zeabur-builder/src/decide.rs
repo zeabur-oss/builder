@@ -697,7 +697,13 @@ fn released_at(run: &BuildRun) -> Option<Timestamp> {
     run.status.as_ref().and_then(|s| s.slot_released_at)
 }
 
-type QueueKey<'a> = (bool, Option<Timestamp>, Option<Timestamp>, Option<&'a str>);
+type QueueKey<'a> = (
+    bool,
+    Option<Timestamp>,
+    Option<Timestamp>,
+    Option<&'a str>,
+    Option<&'a str>,
+);
 
 /// The order in which queued runs get a slot: oldest first, but a run that gave its slot back
 /// comes after every run that did not, and after every run that gave its slot back earlier. So
@@ -708,46 +714,80 @@ fn queue_key(run: &BuildRun) -> QueueKey<'_> {
         released_at(run),
         run.metadata.creation_timestamp.as_ref().map(|t| t.0),
         run.metadata.name.as_deref(),
+        run.metadata.namespace.as_deref(),
     )
+}
+
+/// Count current reservations and older waiters together. A namespace with just one
+/// contender always has room for its first run, so it needs no annotation lookup.
+pub(crate) fn contenders<'a>(
+    runs: &'a [BuildRun],
+    run: &BuildRun,
+) -> BTreeMap<&'a str, (usize, usize)> {
+    let mut counts = BTreeMap::new();
+    // Reconciliation while buildkitd starts must not queue an existing reservation again.
+    let reserved = holds_slot(run);
+    for other in runs {
+        let Some(ns) = other.metadata.namespace.as_deref() else {
+            continue;
+        };
+        if other.metadata.namespace == run.metadata.namespace
+            && other.metadata.name == run.metadata.name
+        {
+            continue;
+        }
+        let (running, waiting) = counts.entry(ns).or_insert((0, 0));
+        if holds_slot(other) {
+            *running += 1;
+        } else if !reserved && queued(other) && queue_key(other) < queue_key(run) {
+            *waiting += 1;
+        }
+    }
+    counts
 }
 
 /// Whether `run` may start, given every unfinished run in the cluster, or why it waits.
 ///
 /// A run holds a slot from the moment it is admitted until it finishes, through its daemon's
-/// start and its Job's creation. The cluster's slots go to queued runs in [`queue_key`] order: a
-/// run starts only when the free slots outnumber the runs waiting ahead of it.
+/// start and its Job's creation. The cluster's slots go to eligible queued runs in [`queue_key`]
+/// order: a run starts only when the free slots outnumber the runs waiting ahead of it.
 ///
 /// This queue stays in the controller: a `ResourceQuota` on Jobs limits one namespace but cannot
 /// share a cluster's slots fairly across namespaces, and Pod priority does not scale a buildkitd
 /// down.
 pub(crate) fn admission(
-    runs: &[BuildRun],
-    run: &BuildRun,
+    counts: &BTreeMap<&str, (usize, usize)>,
+    namespace: &str,
     namespace_limit: u32,
     cluster_limit: u32,
+    limits: &BTreeMap<&str, u32>,
 ) -> Result<(), Refusal<Reason>> {
-    let me = (
-        run.metadata.namespace.as_deref(),
-        run.metadata.name.as_deref(),
-    );
-    let others = || {
-        runs.iter()
-            .filter(move |r| (r.metadata.namespace.as_deref(), r.metadata.name.as_deref()) != me)
-    };
-    let in_namespace = others()
-        .filter(|r| r.metadata.namespace == run.metadata.namespace)
-        .filter(|r| holds_slot(r))
-        .count();
+    let in_namespace = counts.get(namespace).map_or(0, |c| c.0);
     if in_namespace >= usize::try_from(namespace_limit).unwrap_or(usize::MAX) {
         return Err(Refusal::new(
             Reason::QuotaExceeded,
             format!("{in_namespace} of the namespace's {namespace_limit} builds are running"),
         ));
     }
-    let running = others().filter(|r| holds_slot(r)).count();
-    let ahead = others()
-        .filter(|r| queued(r) && queue_key(r) < queue_key(run))
-        .count();
+    let running: usize = counts.values().map(|c| c.0).sum();
+    let mut ahead = 0;
+    for (&ns, &(held, waiting)) in counts {
+        let limit = if ns == namespace {
+            namespace_limit
+        } else {
+            limits.get(ns).copied().unwrap_or(1)
+        };
+        let available = usize::try_from(limit)
+            .unwrap_or(usize::MAX)
+            .saturating_sub(held);
+        if ns == namespace && waiting >= available {
+            return Err(Refusal::new(
+                Reason::QuotaExceeded,
+                format!("{waiting} earlier builds are waiting in this namespace"),
+            ));
+        }
+        ahead += waiting.min(available);
+    }
     if running + ahead >= usize::try_from(cluster_limit).unwrap_or(usize::MAX) {
         return Err(Refusal::new(
             Reason::QuotaExceeded,
@@ -957,8 +997,8 @@ pub(crate) fn release_slot(
         run.metadata.namespace.as_deref(),
         run.metadata.name.as_deref(),
     );
-    let (_, _, created, name) = queue_key(run);
-    let given_back: QueueKey<'_> = (true, Some(now), created, name);
+    let (_, _, created, name, namespace) = queue_key(run);
+    let given_back: QueueKey<'_> = (true, Some(now), created, name, namespace);
     runs.iter().any(|other| {
         let namespace = other.metadata.namespace.as_deref();
         if (namespace, other.metadata.name.as_deref()) == me

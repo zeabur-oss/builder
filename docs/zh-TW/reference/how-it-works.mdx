@@ -79,6 +79,8 @@ Zeabur Builder 使用 `Build`、`BuildRun` 與 `ClusterBuilder` 三種自訂資�
 
 每個 `ClusterBuilder` 的狀態會列出控制器給每次建置的設定，所有建置器都一樣：`buildDefaults` 是一次建置的 `requests` 和 `limits`，各有 `cpu` 與 `memory`；`buildCeiling` 是一次建置最多能拿到的 CPU 與記憶體，不管命名空間的註解要多少都不會超過，沒有這個值就代表沒有上限；`defaultConcurrentBuilds` 是命名空間沒用註解另外設定時，同時能跑幾個建置。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。
 
+控制器會優先讓等待最久、且所在 Namespace 還有名額的建置開始執行。某個 Namespace 用完名額時，其他 Namespace 仍可使用叢集的剩餘名額。
+
 ```sh
 kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'
 ```

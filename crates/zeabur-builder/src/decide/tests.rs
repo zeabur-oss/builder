@@ -576,6 +576,39 @@ fn waiting(namespace: &str, name: &str, at: &str) -> BuildRun {
     run
 }
 
+fn admission(
+    runs: &[BuildRun],
+    run: &BuildRun,
+    limit: u32,
+    cluster: u32,
+) -> Result<(), Refusal<Reason>> {
+    super::admission(
+        &contenders(runs, run),
+        run.metadata.namespace.as_deref().unwrap_or_default(),
+        limit,
+        cluster,
+        &BTreeMap::new(),
+    )
+}
+
+#[test]
+fn a_full_namespace_cannot_reserve_the_last_cluster_slot() {
+    let first = started("a", "one", "2026-10-22T07:00:00Z");
+    let mut second = waiting("a", "two", "2026-10-22T07:01:00Z");
+    second.status.as_mut().unwrap().reason = Some(Reason::QuotaExceeded);
+    let next = waiting("b", "two", "2026-10-22T07:01:00Z");
+    let last = waiting("a", "three", "2026-10-22T07:02:00Z");
+    let reserved = started("a", "reserved", "2026-10-22T07:02:00Z");
+    assert!(admission(std::slice::from_ref(&second), &reserved, 1, 1).is_ok());
+    let runs = [first, second.clone()];
+    let counts = contenders(&runs, &next);
+    assert!(super::admission(&counts, "b", 1, 2, &BTreeMap::from([("a", 1)])).is_ok());
+    assert!(super::admission(&counts, "b", 1, 2, &BTreeMap::from([("a", 2)])).is_err());
+    assert!(admission(&runs, &next, 1, 1).is_err());
+    assert!(admission(&runs[1..], &last, 1, 3).is_err());
+    assert!(admission(&[last], &second, 1, 3).is_ok());
+}
+
 #[test]
 fn a_namespace_and_the_cluster_each_cap_running_builds() {
     let mine = waiting("team-a", "api-b", "2026-10-22T07:59:00Z");

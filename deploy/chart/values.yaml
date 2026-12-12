@@ -135,7 +135,7 @@ jobResources:
   requests: {memory: 128Mi}
   limits: {memory: 512Mi}
 
-# Builds that run at once. A run over either limit waits, oldest first. Each build gets
+# Builds that run at once. A run over either limit waits, oldest eligible first. Each build gets
 # buildkitd.resources.limits, so a namespace's buildkitd gets those times its limit; a Namespace
 # annotation overrides them (builder.zeabur.com/max-concurrent-builds, build-cpu, build-memory).
 maxConcurrentBuilds:

@@ -1409,11 +1409,28 @@ async fn admit(
             _ => break,
         }
     }
+    let counts = decide::contenders(&unfinished, run);
+    let mut overrides = BTreeMap::new();
+    let capacity = usize::try_from(ctx.settings.max_cluster_builds).unwrap_or(usize::MAX);
+    if counts.values().map(|c| c.0).sum::<usize>() < capacity
+        && counts
+            .get(namespace.as_str())
+            .is_none_or(|&(held, waiting)| {
+                held + waiting < usize::try_from(limits.concurrent).unwrap_or(usize::MAX)
+            })
+    {
+        for (&ns, &(held, waiting)) in &counts {
+            if ns != namespace && waiting > 0 && held + waiting > 1 {
+                overrides.insert(ns, namespace_limits(ctx, ns).await?.concurrent);
+            }
+        }
+    }
     if let Err(full) = decide::admission(
-        &unfinished,
-        run,
+        &counts,
+        &namespace,
         limits.concurrent,
         ctx.settings.max_cluster_builds,
+        &overrides,
     ) {
         return Ok(Err(full));
     }
