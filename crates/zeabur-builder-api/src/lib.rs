@@ -27,6 +27,7 @@ pub mod build;
 pub mod build_run;
 pub mod cluster_builder;
 pub mod common;
+pub mod progress;
 #[cfg(feature = "schema")]
 mod union;
 
