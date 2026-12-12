@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 
 use base64::Engine as _;
 use jiff::Timestamp;
-use serde::Serialize;
+use zeabur_builder_api::progress::ProgressEvent;
 use zeabur_builder_core::progress::SolveStatus;
 
 #[derive(Debug, Default)]
@@ -21,29 +21,8 @@ struct Step {
     started_printed: bool,
 }
 
-#[derive(Debug, Default, Serialize)]
-struct Record<'a> {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    vertex: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    name: Option<&'a str>,
-    event: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    time: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    stream: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    text: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    seconds: Option<f64>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    message: Option<&'a str>,
-}
-
-impl Record<'_> {
-    fn json(&self) -> String {
-        serde_json::to_string(self).unwrap_or_default()
-    }
+fn json(event: &ProgressEvent<&str>) -> String {
+    serde_json::to_string(event).unwrap_or_default()
 }
 
 /// Renders the stream and remembers the last error, for the termination message.
@@ -68,12 +47,7 @@ impl Renderer {
             if let Some(error) = line.strip_prefix("error: ") {
                 self.last_error = Some(error.to_owned());
             }
-            let event = Record {
-                event: "message",
-                text: Some(line),
-                ..Record::default()
-            };
-            return vec![event.json()];
+            return vec![json(&ProgressEvent::Message { text: line })];
         };
         let mut out = Vec::new();
         for vertex in status.vertexes {
@@ -87,55 +61,39 @@ impl Renderer {
             if step.start.is_none() {
                 step.start = vertex.started.as_deref().and_then(|t| t.parse().ok());
             }
-            let base = Record {
-                vertex: Some(step.number),
-                name: Some(&step.name),
-                ..Record::default()
-            };
+            let number = step.number;
             if !step.started_printed
                 && let Some(time) = &vertex.started
             {
                 step.started_printed = true;
-                out.push(
-                    Record {
-                        event: "started",
-                        time: Some(time),
-                        ..base
-                    }
-                    .json(),
-                );
+                out.push(json(&ProgressEvent::Started {
+                    vertex: number,
+                    name: &step.name,
+                    time,
+                }));
             }
             let seconds = elapsed(step.start, vertex.completed.as_deref());
             if let Some(error) = &vertex.error {
-                out.push(
-                    Record {
-                        event: "error",
-                        seconds,
-                        message: Some(error),
-                        ..base
-                    }
-                    .json(),
-                );
+                out.push(json(&ProgressEvent::Error {
+                    vertex: number,
+                    name: &step.name,
+                    seconds,
+                    message: error,
+                }));
                 self.last_error = Some(format!("{}: {error}", step.name));
                 step.done = true;
             } else if vertex.cached {
-                out.push(
-                    Record {
-                        event: "cached",
-                        ..base
-                    }
-                    .json(),
-                );
+                out.push(json(&ProgressEvent::Cached {
+                    vertex: number,
+                    name: &step.name,
+                }));
                 step.done = true;
             } else if vertex.completed.is_some() {
-                out.push(
-                    Record {
-                        event: "done",
-                        seconds,
-                        ..base
-                    }
-                    .json(),
-                );
+                out.push(json(&ProgressEvent::Done {
+                    vertex: number,
+                    name: &step.name,
+                    seconds,
+                }));
                 step.done = true;
             }
         }
@@ -146,15 +104,12 @@ impl Renderer {
             let step = step(&mut self.steps, &mut self.numbered, &log.vertex);
             let stream = if log.stream == 2 { "stderr" } else { "stdout" };
             for text in String::from_utf8_lossy(&data).lines() {
-                let event = Record {
-                    vertex: Some(step.number),
-                    name: Some(&step.name),
-                    event: "log",
-                    stream: Some(stream),
-                    text: Some(text),
-                    ..Record::default()
-                };
-                out.push(event.json());
+                out.push(json(&ProgressEvent::Log {
+                    vertex: step.number,
+                    name: &step.name,
+                    stream,
+                    text,
+                }));
             }
         }
         out

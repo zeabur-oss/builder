@@ -15,6 +15,7 @@ categories = ["development-tools::build-utils", "command-line-utilities"]
 workspace = true
 
 [dependencies]
+zeabur-builder-api.workspace = true
 zeabur-builder-core.workspace = true
 backon.workspace = true
 base64.workspace = true
