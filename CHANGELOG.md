@@ -2,6 +2,16 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.6 (2026-12-12)
+
+### Features
+
+- The builder API exports ProgressEvent for reading build pod logs
+
+### Fixes
+
+- Build errors explain how to remove a stale GitHub App grant when GitHub returns 404
+
 ## 0.3.5 (2026-12-12)
 
 ### Fixes
