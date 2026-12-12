@@ -543,6 +543,14 @@ impl GitHub {
             permissions: access.permissions(),
         };
         let (status, answer) = self.call(Method::POST, &url, &jwt, &body).await?;
+        if status == StatusCode::NOT_FOUND {
+            return Err(Refusal::new(
+                ConditionReason::AuthFailed,
+                format!(
+                    "GitHub could not find installation {installation} for {key} ({status}). If the App was uninstalled, remove its old grant and grant the current installation."
+                ),
+            ));
+        }
         if status != StatusCode::CREATED {
             let reason = if status.is_server_error() {
                 ConditionReason::ResolveFailed
