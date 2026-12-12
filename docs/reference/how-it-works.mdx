@@ -79,6 +79,8 @@ Zeabur Builder uses three custom resources: `Build`, `BuildRun`, and `ClusterBui
 
 The status of each `ClusterBuilder` shows the controller's per-build settings, which are the same for every builder: `buildDefaults` (the `requests` and `limits` of one build, each with `cpu` and `memory`), `buildCeiling` (the most CPU and memory one build may get, whatever a Namespace annotation asks; a missing value means no ceiling) and `defaultConcurrentBuilds` (builds a Namespace runs at once unless its annotation sets another number). buildkitd's container asks for the per-build values times the Namespace's concurrent builds.
 
+The controller gives free slots to the oldest waiting builds that fit their namespace limits. A full namespace does not reserve capacity in another namespace.
+
 ```sh
 kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'
 ```
