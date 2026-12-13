@@ -32,7 +32,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     concurrency:
       group: zeabur-ghcr-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: true
@@ -40,7 +40,7 @@ jobs:
     outputs:
       image: ${{ steps.build.outputs.image }}
     env:
-      JOB: ghcr.io/zeabur-oss/builder-job:0.3.6@sha256:db7c982857b0f4990d3b757c976052025f3ad5d3865c9e00f09c606cfc74589f
+      BUILDER_VERSION: 0.3.6
       SOCKET_DIR: /tmp/zb-buildkit
     steps:
       - name: Check the release source
@@ -54,6 +54,29 @@ jobs:
             echo "::error::Run this workflow from the default branch."
             exit 1
           fi
+
+      - name: Resolve Builder images from the immutable release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd "$RUNNER_TEMP"
+          repo=zeabur-oss/builder
+          version="v$BUILDER_VERSION"
+          gh release download "$version" --repo "$repo" --pattern digests.txt
+          gh release verify-asset "$version" digests.txt --repo "$repo"
+          image() {
+            local ref
+            ref=$(awk -v name="$1" '$1 == name && $2 == "index" { print $3 }' digests.txt)
+            if [[ ! "$ref" =~ ^ghcr\.io/zeabur-oss/$1@sha256:[a-f0-9]{64}$ ]]; then
+              echo "::error::Missing or invalid $1 index for $version" >&2
+              return 1
+            fi
+            echo "$ref"
+          }
+          job=$(image builder-job)
+          planner=$(image builder-railpack)
+          echo "JOB=$job" >> "$GITHUB_ENV"
+          echo "PLANNER=$planner" >> "$GITHUB_ENV"
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -106,7 +129,6 @@ jobs:
       - name: Prepare the Builder job
         env:
           kind: ${{ steps.select.outputs.kind }}
-          PLANNER: ghcr.io/zeabur-oss/builder-railpack:0.3.6@sha256:d157b49b4e69df1bf399db5efd2a7e8a02bcdb16f9f9a4e6a7391af819b4f6b5
         run: |
           if [[ "$kind" == railpack ]]; then
             docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
