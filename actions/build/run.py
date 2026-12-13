@@ -1,0 +1,231 @@
+"""Run the controller's Job on a GitHub-hosted Linux runner rather than a kubelet."""
+import datetime
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+ROOT = Path(__file__).resolve().parents[2]
+API = "builder.zeabur.com/v1alpha1"
+JOB = "ghcr.io/zeabur-oss/builder-job:0.3.6@sha256:db7c982857b0f4990d3b757c976052025f3ad5d3865c9e00f09c606cfc74589f"
+RAILPACK = "ghcr.io/zeabur-oss/builder-railpack:0.3.6@sha256:d157b49b4e69df1bf399db5efd2a7e8a02bcdb16f9f9a4e6a7391af819b4f6b5"
+FRONTEND = "ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc"
+BUILDKIT = "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
+
+
+def check(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def validate(value, schema, path="spec"):
+    """Use the generated CRD's field names, limits and path patterns before mounting anything."""
+    if value is None and schema.get("nullable"):
+        return
+    if isinstance(value, dict):
+        fields = schema["properties"]
+        for key, child in value.items():
+            check(key in fields, f"Unknown field {path}.{key}")
+            validate(child, fields[key], f"{path}.{key}")
+    elif isinstance(value, list):
+        check(len(value) <= schema.get("maxItems", len(value)), f"Too many entries in {path}")
+        for item in value:
+            validate(item, schema["items"], path)
+    elif isinstance(value, str):
+        check(schema.get("minLength", 0) <= len(value) <= schema.get("maxLength", len(value)),
+              f"Invalid length at {path}")
+        if "pattern" in schema:
+            check(re.fullmatch(schema["pattern"], value), f"Invalid value at {path}")
+
+
+def builder(name, env):
+    spec = {"type": name, "frontend": {"type": "dockerfile.v0"}}
+    if name == "railpack":
+        spec.update(railpack={"image": RAILPACK}, frontend={"type": "gateway.v0", "source": FRONTEND})
+    elif name == "agent":
+        spec["agent"] = {"image": JOB, "model": {
+            "provider": env["PROVIDER"], "model": env["MODEL"],
+            "auth": {"type": "apiKey", "apiKey": {"name": "model", "key": "key"}},
+        }}
+    else:
+        check(name == "dockerfile", "Only the three chart ClusterBuilders are available")
+    return spec
+
+
+def render(build, env, created):
+    check(build["apiVersion"] == API and build["kind"] == "Build", f"Expected {API} Build")
+    spec = build["spec"]
+    schema = json.loads(subprocess.check_output([
+        "yq", "-o=json", 'select(.spec.names.kind == "Build") | .spec.versions[0].schema.openAPIV3Schema.properties.spec',
+        ROOT / "deploy/chart/crds/crds.yaml"]))
+    validate(spec, schema)
+    for field in ("triggers", "notify", "historyLimit", "concurrency", "suspend"):
+        check(field not in spec, f"Configure {field} on the caller workflow, not this one-run Build")
+    owner = env["GITHUB_REPOSITORY_OWNER"].lower()
+    meta = build["metadata"]
+    name = meta["name"]
+    check(re.fullmatch("[a-z0-9]+(?:[._-][a-z0-9]+)*", name), "Invalid Build name")
+    ns = meta.setdefault("namespace", owner)
+    check(re.fullmatch("[a-z0-9]+(?:-[a-z0-9]+)*", ns), "Invalid namespace")
+    meta["uid"] = hashlib.sha256(f"{env['GITHUB_REPOSITORY']}/{ns}/{name}".encode()).hexdigest()[:32]
+    output = spec.get("output") or {}
+    check(not output.get("pushSecretRef"), "GHCR uses github.token, remove output.pushSecretRef")
+    image = output.get("image") or f"ghcr.io/{owner}/{name}"
+    check(re.fullmatch(f"ghcr.io/{re.escape(owner)}/[a-z0-9]+(?:[._/-][a-z0-9]+)*", image),
+          "output.image must be an untagged GHCR repository of the caller's owner")
+    source = spec["source"]
+    run = {"buildRef": name}
+    if source["type"] == "git":
+        check("archive" not in source, "Git source cannot contain archive")
+        git = source["git"]
+        check(not git.get("credentialsRef") and not git.get("githubApp"), "Use actions/checkout for credentials")
+        ref = git.get("ref", "HEAD")
+        if ref == "HEAD":
+            ref = "refs/heads/" + env["DEFAULT_BRANCH"]
+        check(ref in (env["GITHUB_REF"], env["GITHUB_REF_NAME"]), "Git ref differs from this event")
+        run.update(revision=env["GITHUB_SHA"], ref=env["GITHUB_REF"])
+    else:
+        check(source["type"] == "archive" and "git" not in source, "Expected git or archive source")
+        check(ns == owner, "Archive namespace must match the GHCR owner")
+        run.update(revision=source["archive"]["digest"])
+    names = set()
+    for var in spec.get("env", []):
+        check(var["name"] not in names, "Duplicate build variable")
+        names.add(var["name"])
+        check(("value" in var) != ("valueFrom" in var), "Choose exactly one of value or valueFrom")
+    if env.get("PREVIOUS_PLAN"):
+        build["status"] = {"plan": json.loads(env["PREVIOUS_PLAN"])}
+    resource = {"apiVersion": API, "kind": "BuildRun", "spec": run, "metadata": {
+        "name": f"{name[:38]}-{env['GITHUB_RUN_ID']}", "namespace": ns,
+        "uid": env["GITHUB_RUN_ID"], "creationTimestamp": created,
+    }}
+    payload = [build, resource, builder(spec["builderRef"], env), image, JOB,
+               f"https://github.com/{env['GITHUB_REPOSITORY']}"]
+    return json.loads(subprocess.check_output([ROOT / "target/debug/examples/actions"],
+                                             input=json.dumps(payload).encode()))
+
+
+def local(command):
+    # The shared Unix socket replaces the cluster's mTLS transport.
+    if "--tlsdir" in command:
+        index = command.index("--tlsdir")
+        del command[index:index + 2]
+    return command
+
+
+def variables(container, secrets, key):
+    values = {}
+    for item in container["env"]:
+        name = item["name"]
+        if name == "ZB_MODEL_API_KEY":
+            check(key, "Set model-key to run the agent")
+            values[name] = key
+        elif "value" in item:
+            values[name] = item["value"]
+        else:
+            ref = item["valueFrom"]["secretKeyRef"]
+            values[name] = secrets[ref["name"]][ref["key"]]
+        check(isinstance(values[name], str), "Expected a string for each secret")
+    return values
+
+
+def execute(container, work, secrets, key, archive=False):
+    values = variables(container, secrets, key)
+    command = container["command"].copy()
+    mounts = ["-v", f"{work}/workspace:/workspace", "-v", f"{work}/termination:/dev/termination-log"]
+    if not archive:
+        mounts += ["-v", f"{Path.cwd()}:/workspace/src:ro"]
+    if "DOCKER_CONFIG" in values:
+        mounts += ["-v", f"{work}/auth:{values['DOCKER_CONFIG']}:ro"]
+    if container["name"] == "build":
+        mounts += ["-v", f"{work}/plan.json:{command[2]}:ro"]
+    if container["name"] == "build" or "ZB_MODEL_API_KEY" in values:
+        mounts += ["-v", f"{work}/socket:/run/buildkit"]
+    args = local(container.get("args", []).copy())
+    if args and args[0] == "railpack":
+        # Expand Kubernetes $(VAR) references inside the container, never in the Docker CLI.
+        args = args[:7]
+        for name in values:
+            if name.startswith("ZB_SECRET_"):
+                command[2] = command[2].replace('"$@"\n', f'set -- "$@" --env "{name[10:]}=${name}"\n"$@"\n')
+    flags = [arg for name in values for arg in ("-e", name)]
+    subprocess.run(["docker", "run", "--rm", "--user", f"{os.getuid()}:{os.getgid()}",
+                    "--entrypoint", command[0], *flags, *mounts, container["image"],
+                    *command[1:], *args], env={**os.environ, **values}, check=True)
+
+
+def build_job(job, work, secrets, key, token, archive):
+    pod = job["spec"]["template"]
+    annotations = pod["metadata"]["annotations"]
+    plan = json.loads(annotations["builder.zeabur.com/build-plan"])
+    for step in plan["builds"]:
+        local(step["command"])
+    (work / "plan.json").write_text(json.dumps(plan))
+    (work / "termination").touch()
+    (work / "workspace/out").mkdir(parents=True)
+    (work / "workspace/plan").mkdir()
+    (work / "socket").mkdir()
+    (work / "auth").mkdir()
+    subprocess.run(["docker", "--config", work / "auth", "login", "ghcr.io", "-u",
+                    os.environ["GITHUB_ACTOR"], "--password-stdin"], input=token.encode(), check=True)
+    daemon = subprocess.check_output([
+        "docker", "run", "-d", "--privileged", "-v", f"{work}/socket:/run/buildkit",
+        BUILDKIT, "--group", str(os.getgid())], text=True).strip()
+    try:
+        for _ in range(30):
+            if not subprocess.run(["docker", "exec", daemon, "buildctl", "debug", "workers"],
+                                  stderr=subprocess.DEVNULL).returncode:
+                break
+            time.sleep(1)
+        else:
+            raise ValueError("BuildKit failed to start")
+        for container in pod["spec"]["initContainers"]:
+            if container["name"] == "fetch" and not archive:
+                continue
+            execute(container, work, secrets, key, archive)
+        execute(pod["spec"]["containers"][0], work, secrets, "", archive)
+        return json.loads((work / "termination").read_text())
+    finally:
+        subprocess.run(["docker", "rm", "-f", daemon], check=True)
+
+
+def main():
+    env = os.environ
+    token = env.pop("GHCR_TOKEN")
+    key = env.pop("MODEL_KEY", "")
+    secrets = json.loads(env.pop("BUILD_SECRETS", "{}"))
+    check(env["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch"), "Run on a trusted push or manual event")
+    manifest = Path(env["MANIFEST"]).resolve()
+    check(manifest.is_relative_to(Path.cwd()), "Build manifest must be inside the checkout")
+    build = json.loads(subprocess.check_output(["yq", "-o=json", ".", manifest]))
+    archive = build["spec"]["source"]["type"] == "archive"
+    if not archive:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+        check(sha == env["GITHUB_SHA"], "Check out the exact event commit")
+    created = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    job = render(build, env, created)
+    with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as folder:
+        result = build_job(job, Path(folder), secrets, key, token, archive)
+    digest = result["digest"]
+    check(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid image digest")
+    annotations = job["metadata"]["annotations"]
+    image = annotations["builder.zeabur.com/image"]
+    plan = result.get("planDigest") or annotations.get("builder.zeabur.com/saved-plan")
+    with open(env["GITHUB_OUTPUT"], "a") as output:
+        print(f"image={image}@{digest}", file=output)
+        print("result=" + json.dumps(result, separators=(",", ":")), file=output)
+        if plan:
+            saved = {"image": f"{image}@{plan}", "builder": build["spec"]["builderRef"]}
+            print("plan=" + json.dumps(saved, separators=(",", ":")), file=output)
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except (KeyError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(str(error))

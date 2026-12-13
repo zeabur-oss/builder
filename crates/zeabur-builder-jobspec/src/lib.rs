@@ -34,6 +34,7 @@
 //! `plan` container of a planner that sets `resources` gets those instead.
 
 pub mod buildkitd;
+pub mod run;
 
 use std::collections::BTreeMap;
 

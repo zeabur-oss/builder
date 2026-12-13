@@ -1,0 +1,51 @@
+name: Run a Zeabur Build
+description: Build a checked-out app or an OCI source archive using the Builder Job specification.
+inputs:
+  manifest:
+    description: Path to a builder.zeabur.com/v1alpha1 Build YAML file
+    required: true
+  secrets-json:
+    description: JSON mapping secret names to key/value pairs for spec.env
+    default: '{}'
+  provider:
+    description: Model provider for the agent builder
+    default: openai
+  model:
+    description: Tool-capable model ID for the agent builder
+  model-key:
+    description: Provider credential for the agent builder
+  plan:
+    description: Previous Build.status.plan JSON from the plan output
+outputs:
+  image:
+    description: Repository and immutable image digest
+    value: ${{ steps.run.outputs.image }}
+  plan:
+    description: Build.status.plan JSON, or empty when there is no saved plan
+    value: ${{ steps.run.outputs.plan }}
+  result:
+    description: BuildResult JSON from the job
+    value: ${{ steps.run.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - name: Compile the Builder Job renderer
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH/../.."
+        toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+        rustup toolchain install "$toolchain" --profile minimal --no-self-update
+        rustup run "$toolchain" cargo build --locked -p zeabur-builder-jobspec --example actions
+    - name: Run the Build
+      id: run
+      shell: bash
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        BUILD_SECRETS: ${{ inputs.secrets-json }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        MODEL_KEY: ${{ inputs.model-key }}
+        PREVIOUS_PLAN: ${{ inputs.plan }}
+        GHCR_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: python3 -I "$GITHUB_ACTION_PATH/run.py"

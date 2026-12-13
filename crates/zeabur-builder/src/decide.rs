@@ -27,9 +27,9 @@ use zeabur_builder_api::{annotations, labels};
 use zeabur_builder_core::plan::{self, Info};
 use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::result::{self, BuildResult, FailureReason, Outcome, Step};
-use zeabur_builder_core::tag::{self, TagError, TagInputs};
 use zeabur_builder_jobspec::JobMemory;
 use zeabur_builder_jobspec::buildkitd::Resources;
+pub(crate) use zeabur_builder_jobspec::run::{reused_plan, short_ref, tags};
 
 use crate::write::MANAGER;
 
@@ -1231,14 +1231,6 @@ pub(crate) fn owned(build: &Build, default_registry: &str) -> Result<Owned, Refu
     })
 }
 
-/// A ref without its `refs/heads/` or `refs/tags/` prefix.
-pub(crate) fn short_ref(git_ref: &str) -> &str {
-    git_ref
-        .strip_prefix("refs/heads/")
-        .or_else(|| git_ref.strip_prefix("refs/tags/"))
-        .unwrap_or(git_ref)
-}
-
 /// The `SourceReady` message: `main is <sha>`, or `HEAD (master) is <sha>` for the default
 /// branch.
 pub(crate) fn resolved_message(git_ref: &str, resolved: Option<&str>, sha: &str) -> String {
@@ -1248,64 +1240,6 @@ pub(crate) fn resolved_message(git_ref: &str, resolved: Option<&str>, sha: &str)
         }
         _ => format!("{git_ref} is {sha}"),
     }
-}
-
-/// The `.Branch` of an archive source's tags.
-pub(crate) const ARCHIVE_BRANCH: &str = "archive";
-
-/// The tags of a run: the template's, then the extra ones. For an archive source, `.Branch` is
-/// [`ARCHIVE_BRANCH`] and `.SHA` the digest's hexadecimal part.
-pub(crate) fn tags(build: &Build, run: &BuildRun) -> Result<Vec<String>, TagError> {
-    let output = build.spec.output.as_ref();
-    let template = output
-        .and_then(|o| o.tag_template.as_deref())
-        .unwrap_or(tag::DEFAULT_TEMPLATE);
-    let branch = build.spec.source.git().map_or(ARCHIVE_BRANCH, |git| {
-        short_ref(run.spec.git_ref.as_deref().unwrap_or(&git.git_ref))
-    });
-    let sha = run
-        .spec
-        .revision
-        .strip_prefix("sha256:")
-        .unwrap_or(&run.spec.revision);
-    let unix_time = run
-        .metadata
-        .creation_timestamp
-        .as_ref()
-        .map_or(0, |t| t.0.as_second());
-    let first = tag::render(
-        template,
-        &TagInputs {
-            branch,
-            sha,
-            unix_time,
-            build_run: run.metadata.name.as_deref().unwrap_or_default(),
-        },
-    )?;
-    let mut tags = vec![first];
-    tags.extend(output.iter().flat_map(|o| o.extra_tags.iter().cloned()));
-    Ok(tags)
-}
-
-/// The digest of the saved plan a new run of `build` builds with: when the plan comes from the
-/// builder the `Build` names now and sits in `image`, the repository the run pushes to, unless
-/// the `Build` asks to plan again.
-pub(crate) fn reused_plan(build: &Build, image: &str) -> Option<String> {
-    let fresh = build
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get(annotations::PLAN))
-        .is_some_and(|v| v == annotations::PLAN_FRESH);
-    if fresh {
-        return None;
-    }
-    let saved = build.status.as_ref()?.plan.as_ref()?;
-    if saved.builder != build.spec.builder_ref {
-        return None;
-    }
-    let (repository, digest) = saved.image.rsplit_once('@')?;
-    (repository == image && result::is_digest(digest)).then(|| digest.to_owned())
 }
 
 /// The finished `status` with what its Job records: the builder (label), the repository it
