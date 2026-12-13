@@ -97,6 +97,98 @@ class BuildTests(unittest.TestCase):
         self.spec["builderRef"] = "agent"
         self.assertIn("savePlan", self.render()[1])
 
+    def test_automatic_mode_on_event_branch(self):
+        self.env.update(GITHUB_REF="refs/heads/feature/a", GITHUB_REF_NAME="feature/a")
+        for present, expected in ((True, "dockerfile"), (False, "railpack")):
+            with patch("run.Path.is_file", return_value=present):
+                self.build = run.default_build(self.env)
+            self.assertEqual(self.build["spec"]["builderRef"], expected)
+            output = self.render()[1]["builds"][-1]["output"]
+            self.assertEqual(output["repository"], "ghcr.io/acme/app")
+            self.assertEqual(output["tags"], [self.env["GITHUB_SHA"], "latest"])
+
+    def test_staging_redirects_intermediate_image_and_plan(self):
+        self.spec["builderRef"] = "railpack"
+        plan = self.render()[1]
+        staged = run.stage_plan(plan)
+        self.assertTrue(staged["plainHttp"])
+        self.assertNotIn("ghcr.io/acme/web", json.dumps(staged))
+        self.assertEqual(staged["savePlan"]["repository"], run.LOCAL)
+        self.assertEqual(plan["savePlan"]["repository"], "ghcr.io/acme/web")
+        self.assertIn(f"context:app=docker-image://{run.LOCAL}@{{digest}}",
+                      staged["builds"][1]["command"])
+
+    @patch("run.output")
+    @patch("run.login")
+    @patch("run.promote")
+    def test_publish_same_image_twice(self, promote, login, output):
+        self.spec["builderRef"] = "railpack"
+        plan = self.render()[1]
+        digest = "sha256:" + "a" * 64
+        saved = "sha256:" + "b" * 64
+        state = dict(phase="built", staging="127.0.0.1:4021/app", image="ghcr.io/acme/web",
+                     result=dict(digest=digest, planDigest=saved), plan=plan, builder="railpack")
+        with run.tempfile.TemporaryDirectory() as folder:
+            self.env.update(PUBLISH_AUTH="", PUBLISH_IMAGE="")
+            run.publish(folder, state, self.env, "test-token")
+            login.assert_called_once()
+            self.assertEqual(promote.call_count, 2)
+            self.assertEqual(promote.call_args.args[2:], (saved, state["image"], [plan["savePlan"]["tag"]]))
+            self.assertEqual(output.call_args.kwargs["plan"]["image"], state["image"] + "@" + saved)
+
+            target = "registry.example.com:5050/team/api"
+            self.env.update(PUBLISH_IMAGE=target, DOCKER_CONFIG=folder)
+            (run.Path(folder) / "config.json").write_text("{}")
+            run.publish(folder, state, self.env, "test-token")
+            login.assert_called_once()
+            self.assertEqual(promote.call_count, 3)
+            self.assertEqual(output.call_args.kwargs["image"], target + "@" + digest)
+            self.assertEqual(output.call_args.kwargs["plan"], "")
+            self.assertNotIn("planDigest", output.call_args.kwargs["result"])
+
+            self.env.update(PUBLISH_AUTH="github")
+            with self.assertRaisesRegex(ValueError, "GitHub token"):
+                run.publish(folder, state, self.env, "test-token")
+            login.assert_called_once()
+
+    def test_promotion_rejects_digest_change_and_invalid_destinations(self):
+        for target in ("owner/repo", "foo.com/app:tag", "foo.com/app@digest", "-.com/app"):
+            with self.assertRaises(ValueError):
+                run.destination(target)
+        with patch("run.subprocess.run") as copy, patch("run.subprocess.check_output", return_value="other"):
+            digest = "sha256:" + "a" * 64
+            with self.assertRaisesRegex(ValueError, "changed the digest"):
+                run.promote("/auth", "127.0.0.1:5432/app", digest, "ghcr.io/acme/web", ["one", "two"])
+            copy.assert_called_once()
+            self.assertIn("127.0.0.1:5432/app@" + digest, copy.call_args.args[0])
+
+    @patch("run.verify_checkout")
+    @patch("run.download_images", return_value={"builder-job": "job", "builder-railpack": "railpack"})
+    @patch("run.daemon")
+    @patch("run.execute")
+    @patch("run.output")
+    def test_stage_state_never_serializes_credentials(self, output, execute, daemon, images, verify):
+        self.env["MODE"] = "agent"
+        secrets = {"npm": {"token": "sample-build-secret"}}
+        with run.tempfile.TemporaryDirectory() as directory:
+            work = run.Path(directory)
+            run.prepare(work, self.env, secrets, "sample-api-key", "sample-token")
+            state = (work / "state.json").read_text()
+            self.assertNotIn("sample-", state)
+            state = json.loads(state)
+            self.assertEqual(state["phase"], "planned")
+            self.assertEqual(execute.call_args.args[3], "sample-api-key")
+            result = {"digest": "sha256:" + "a" * 64}
+            (work / "termination").write_text(json.dumps(result))
+            with patch("run.subprocess.check_output", side_effect=["registry", "127.0.0.1:5001"]):
+                run.compile_image(work, state, secrets)
+            self.assertEqual(execute.call_args.args[3], "")
+            self.assertEqual(execute.call_args.kwargs["registry"], "registry")
+            self.assertEqual(output.call_args.kwargs["image"], "127.0.0.1:5001/app@" + result["digest"])
+            self.assertNotIn("sample-", (work / "state.json").read_text())
+            with self.assertRaisesRegex(ValueError, "Run plan first"):
+                run.compile_image(work, state, secrets)
+
     def test_archive(self):
         digest = "sha256:" + "f" * 64
         self.spec["source"] = {"type": "archive", "archive": {"digest": digest}}
