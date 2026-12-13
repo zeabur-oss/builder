@@ -40,7 +40,7 @@ jobs:
     uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
 ```
 
-工作流首次发布后，官网示例会使用类似 `@0.3` 的标签，自动跟进 0.3 系列最新的稳定补丁版。升级到另一个系列时再改标签。如需固定版本，或组织要求固定版本，请使用完整的提交 SHA。Builder 另外验证发布镜像。
+官网示例使用与文档相同的 Builder 发布标签。首次发布前，示例会固定在已测试的提交。升级时把 `@` 后的内容换成目标版本的标签。工作流会先验证该版本的 `digests.txt`，再运行 Builder 镜像。
 
 推送到默认分支后，打开 **Actions → Publish app** 查看结果。也可以点击 **Run workflow**，选择默认分支重新运行。只构建可信的版本，并从构建上下文中排除密钥和本地配置文件。
 
@@ -77,3 +77,28 @@ on:
 在 Zeabur 开源版选择**新建** → **Docker 镜像**。GHCR 新建的软件包默认为私有，即使源代码公开也一样。在**更多设置** → **私有 registry** 中填写 `ghcr.io`、有权读取软件包的 GitHub 用户名，以及该账号具有 `read:packages` 权限的[个人访问令牌（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公开镜像可跳过这一步。
 
 确认端口并应用后，在服务概览检查副本是否就绪。工作流只负责发布镜像。现有 Git 服务仍会按原来的配置构建。确认新服务可用后，再[暂停旧 Build 的自动构建](./triggers.mdx)。
+
+## 用 Renovate 审核 Builder 升级
+
+正式文档中的示例固定到完整的发布标签，格式为 `@vX.Y.Z`。Builder 仓库的规则禁止修改或删除 `v*` 标签。如果组织要求固定提交，请使用完整的提交 SHA，并在行尾用注释标明发布标签。
+
+1. 在**应用仓库**[安装 Renovate](https://docs.renovatebot.com/getting-started/installing-onboarding/)，审核它创建的初始化 PR。
+2. 在仓库根目录创建 `renovate.json`，填入以下配置。如果已有配置，只需把规则加入 `packageRules` 数组。如果设置了 `enabledManagers`，记得加入 `github-actions`。
+3. 在 `.github/workflows/` 中直接写出 `uses` 的版本。Renovate 的 [GitHub Actions 管理器](https://docs.renovatebot.com/modules/manager/github-actions/)会识别版本标签。收到升级 PR 后，先查看[发布说明](https://github.com/zeabur-oss/builder/releases)和 CI 结果，再决定是否合并。
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["zeabur-oss/builder", "zeabur-oss/builder/**"],
+      "groupName": "Zeabur Builder",
+      "automerge": false
+    }
+  ]
+}
+```
+
+这条规则将 Builder 更新集中在同一个 PR，保留手动合并。如果推送到默认分支会触发发布，合并后就可能生成新镜像。如果只启用手动运行，请手动运行一次并核对镜像 digest。

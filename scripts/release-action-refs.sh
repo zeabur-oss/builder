@@ -3,10 +3,6 @@
 set -euo pipefail
 version=${1:?pass the Builder release tag}
 [[ $version =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[a-zA-Z0-9.-]+)?$ ]] || exit 1
-if [[ $version != *-* ]]; then
-  version=${version%.*}
-  version=${version#v}
-fi
 files=(docs/{,zh-TW/,zh-CN/}builds/github-actions*.mdx)
 pattern='(uses: zeabur-oss/builder/(\.github/workflows/build-and-push\.yml|actions/(plan|build|publish))@)[^[:space:]]+'
 for file in "${files[@]}"; do
