@@ -22,6 +22,9 @@ pub(crate) mod images {
     pub(crate) const REGISTRY: &str = "docker.io/library/registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2";
     /// Copies an image between registries by digest.
     pub(crate) const CRANE: &str = "gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1";
+    /// GNU tar, which packs and unpacks buildkitd's kept state with its extended attributes
+    /// (`security.capability` among them). The job image's `BusyBox` tar drops them.
+    pub(crate) const TAR: &str = "docker.io/library/debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0";
 }
 
 /// Secret values by secret name and key, as `Build.spec.env[].valueFrom` names them.

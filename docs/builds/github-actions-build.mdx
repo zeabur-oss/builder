@@ -81,6 +81,12 @@ The build step stages an image locally. Add tests before publish. A failing step
 
 For another registry, sign in with Docker before publish. Add `image: registry.example.com/team/web` and `auth: docker` beside the publish step’s `state`. Omit the tag. Use an isolated Docker configuration with inline credentials. The publishing container cannot invoke host credential helpers.
 
+## Reuse the build cache
+
+Each runner starts with an empty cache. With plan's `cache` input, on by default, the runner keeps buildkitd's state between runs in the Actions cache, as each namespace's buildkitd keeps it on a volume in the cluster. The state holds the image layers and the cache mounts, Railpack's package caches among them.
+
+Only builds of the default branch save the state. Builds on other branches restore it but never save it, so a branch cannot change what the default branch reuses. buildkitd keeps up to 2 GB and removes the oldest records first. Set `cache: false` on plan, or on the reusable workflow, to build without it.
+
 ## Pass secrets
 
 Each job plans again. The runner directory in `state` exists only in this job. Do not pass it to another.

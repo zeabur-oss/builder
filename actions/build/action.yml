@@ -26,3 +26,10 @@ runs:
         # Private GHCR base images are pulled with the workflow token.
         ZB_GITHUB_TOKEN: ${{ github.token }}
       run: '"$RUNNER_TEMP/zeabur-builder-actions" build --state "$STATE"'
+    # Only a build of the default branch packs the state. Plan restored it under the same key.
+    - name: Save buildkitd's state
+      if: steps.build.outputs.cache != ''
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.build.outputs.cache }}
+        key: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}

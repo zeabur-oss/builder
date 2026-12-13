@@ -81,6 +81,12 @@ build 會先把映像檔存放在 runner 上。你可以在 publish 前插入測
 
 改用其他 registry 時，在 publish 前用 Docker 登入。在 publish 的 `state` 同一層加上 `image: registry.example.com/team/web` 和 `auth: docker`。不要附上標籤。請用獨立的 Docker 設定檔儲存登入資訊，發佈容器無法呼叫主機上的憑證輔助程式。
 
+## 重用建置快取
+
+每台 runner 啟動時都沒有快取。plan 的 `cache` 輸入預設開啟，會把 buildkitd 的狀態存在 Actions 快取裡，跨次執行重用，就像叢集中每個命名空間的 buildkitd 把狀態存在磁碟區上。狀態包含映像層和快取掛載，Railpack 的套件快取也在其中。
+
+只有預設分支的建置會儲存狀態。其他分支的建置只還原、不儲存，所以分支無法改動預設分支重用的內容。buildkitd 最多保留 2 GB，超過時先移除最舊的紀錄。要停用快取，在 plan 或可重用工作流程設定 `cache: false`。
+
 ## 傳入密鑰
 
 每個 job 都會重新規劃。`state` 目錄只存在於這個 job 的 runner，不要傳給其他 job。

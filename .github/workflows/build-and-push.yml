@@ -24,6 +24,10 @@ on:
         description: Native Linux target (amd64 or arm64)
         type: string
         default: amd64
+      cache:
+        description: Keep buildkitd's state in the Actions cache, saved only by the default branch
+        type: boolean
+        default: true
     secrets:
       model_key:
         required: false
@@ -91,6 +95,7 @@ jobs:
           provider: ${{ inputs.provider }}
           model: ${{ inputs.model }}
           model-key: ${{ secrets.model_key }}
+          cache: ${{ inputs.cache }}
 
       - name: Build
         uses: ./.zeabur-builder/actions/build
