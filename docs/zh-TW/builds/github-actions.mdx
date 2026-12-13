@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@de9ece6778e6b87de199097640481700b298f255
 ```
 
 官網範例使用與文件相同的 Builder 發行標籤。首次發行前，範例會固定在已測試的提交。升級時把 `@` 後的內容換成要使用的發行標籤。工作流程會先驗證該版本的 `digests.txt`，再執行 Builder 映像檔。
