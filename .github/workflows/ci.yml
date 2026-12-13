@@ -79,6 +79,9 @@ jobs:
           - name: Trial builds on buildkitd
             if: matrix.rbac == 'clusterWide'
             run: nix develop -c scripts/ci/trial-builds.sh
+      - name: GitHub Actions stages with the job image
+        if: matrix.rbac == 'clusterWide'
+        run: nix develop -c scripts/ci/actions-smoke.sh ci
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

@@ -47,6 +47,7 @@ jobs:
           crate=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "zeabur-builder") | .version')
           chart=$(sed -n 's/^version: *//p' deploy/chart/Chart.yaml)
+          bash scripts/release-action-refs.sh "$VERSION" --check
           bun x zeabur-oss-release check-tag "$VERSION" --changelog CHANGELOG.md \
             --version "$crate" --version "$chart" ${{ github.event_name != 'push' && '--rehearsal' || '' }}
 
@@ -85,6 +86,10 @@ jobs:
           ZEABUR_CI_IMAGE_TAG: release-${{ matrix.arch }}
           CI_ARTIFACTS: ${{ runner.temp }}/ci-artifacts
         run: scripts/ci/kubernetes.sh
+      - name: Smoke the GitHub Actions stages with the job image
+        env:
+          ARCH: ${{ matrix.arch }}
+        run: scripts/ci/actions-smoke.sh "release-$ARCH"
       - if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

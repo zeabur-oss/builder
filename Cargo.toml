@@ -17,6 +17,7 @@ zeabur-builder-jobspec = 2
 zeabur-builder = 3
 zeabur-builder-job = 3
 zeabur-builder-agent = 3
+zeabur-builder-actions = 3
 
 [workspace.metadata.pure]
 # No I/O, no clock, no randomness: the controller's decisions are functions of their inputs.

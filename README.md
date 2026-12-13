@@ -11,6 +11,10 @@
 that turns a Git repository into an app that can run: it finds the language your code is in, builds
 it, and builds again when the branch changes.
 
+## Build on GitHub Actions
+
+If your server is short on memory, [build on a GitHub-hosted runner](docs/builds/github-actions.mdx) and deploy the GHCR image. You can skip installing the Zeabur Builder component in your cluster.
+
 ## Using Zeabur OSS?
 
 You don't need to install anything from this repository.

@@ -1,0 +1,123 @@
+name: Build and push to GHCR
+
+# Reusable: builds the calling repository's default branch on a GitHub-hosted runner and publishes
+# ghcr.io/<owner>/<repo> with the controller's default tag, <branch>-<unix time>-<short SHA>, and
+# `latest`. The plan, build and publish actions of
+# this workflow's own revision do the work (actions/*), with the Builder release images of that
+# revision's chart version.
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: auto (Dockerfile, else Railpack), dockerfile, railpack or agent
+        type: string
+        default: auto
+      provider:
+        description: The agent's model provider
+        type: string
+        default: ''
+      model:
+        description: The agent's model, with tool support
+        type: string
+        default: ''
+      architecture:
+        description: Native Linux target (amd64 or arm64)
+        type: string
+        default: amd64
+    secrets:
+      model_key:
+        required: false
+    outputs:
+      image:
+        description: Published image pinned by digest
+        value: ${{ jobs.publish.outputs.image }}
+      digest:
+        description: Image manifest digest, for attestations
+        value: ${{ jobs.publish.outputs.digest }}
+      tag:
+        description: Published image with its <branch>-<unix time>-<short SHA> tag, which sorts by time
+        value: ${{ jobs.publish.outputs.tag }}
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    concurrency:
+      group: zeabur-ghcr-${{ github.repository }}-${{ github.workflow }}-${{ inputs.architecture }}-${{ github.ref }}
+      cancel-in-progress: true
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+      digest: ${{ steps.publish.outputs.digest }}
+      tag: ${{ steps.publish.outputs.tag }}
+    steps:
+      - name: Check the release source
+        env:
+          ARCH: ${{ inputs.architecture }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$ARCH" in amd64|arm64) ;; *) echo "::error::Expected amd64 or arm64"; exit 1 ;; esac
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow from the default branch."
+            exit 1
+          fi
+
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          # As the cluster's fetch step does: submodules at the commits the tree records.
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the actions at this workflow's revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .zeabur-builder
+          persist-credentials: false
+
+      - name: Plan
+        id: plan
+        uses: ./.zeabur-builder/actions/plan
+        with:
+          path: app
+          mode: ${{ inputs.mode }}
+          provider: ${{ inputs.provider }}
+          model: ${{ inputs.model }}
+          model-key: ${{ secrets.model_key }}
+
+      - name: Build
+        uses: ./.zeabur-builder/actions/build
+        with:
+          state: ${{ steps.plan.outputs.state }}
+
+      - name: Publish
+        id: publish
+        uses: ./.zeabur-builder/actions/publish
+        with:
+          state: ${{ steps.plan.outputs.state }}
+
+      - name: Show the published image
+        env:
+          BUILDER: ${{ steps.plan.outputs.builder }}
+          ARCH: ${{ inputs.architecture }}
+          IMAGE: ${{ steps.publish.outputs.image }}
+          TAG: ${{ steps.publish.outputs.tag }}
+        run: |
+          repo=${IMAGE%@*}
+          {
+            echo '## Published to GHCR'
+            printf '%s · linux/%s · %s\n\n' "$BUILDER" "$ARCH" "$GITHUB_REPOSITORY"
+            # Backticks format literal image references in Markdown.
+            # shellcheck disable=SC2016
+            printf 'Automatic updates: `%s:latest`\n\nPinned release: `%s`\n\nThis build, sortable by time: `%s`\n\n' \
+              "$repo" "$IMAGE" "$TAG"
+            echo 'Check package visibility. Private images require read access on the server.'
+            echo 'In Zeabur OSS, choose **New → Docker image** and paste the image reference.'
+          } >>"$GITHUB_STEP_SUMMARY"

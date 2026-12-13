@@ -1170,6 +1170,8 @@ fn steps_on_a_buildkitd_without_tls() {
             assert!(!step.mounts.contains(&Mount::BuildkitTls));
             assert!(!step.mounts.contains(&Mount::GitCredentials));
         }
+        assert!(steps.build.mounts.contains(&Mount::BuildkitSocket));
+        assert!(!steps.fetch.mounts.contains(&Mount::BuildkitSocket));
         assert!(!plan.args.contains(&Arg::Raw("--tlsdir".to_owned())));
         for build in &steps.build_plan.builds {
             assert_eq!(build.command[..4], ["buildctl", "--addr", socket, "build"]);

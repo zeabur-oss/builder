@@ -1,0 +1,107 @@
+---
+title: 用 GitHub Actions 建置
+description: 讓 GitHub 的 Linux runner 建置應用程式，將映像檔發佈到 GHCR，主機只需下載並執行。
+---
+
+如果編譯時主機記憶體不夠，可以把建置交給 GitHub Actions。你不需要在叢集安裝 Zeabur Builder 元件，也不用把主機的登入資訊交給 GitHub。公開儲存庫可免費使用標準 runner，私有儲存庫則共用帳號或組織的[每月運算額度](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。
+
+## 請 Agent 初始化 CI/CD
+
+把以下內容貼給能讀取專案的 Agent。Agent 只負責設定工作流程，之後建置時不用呼叫模型。
+
+```text
+請用 Zeabur Builder 幫這個儲存庫初始化 GitHub CI/CD。先閱讀現有工作流程、預設分支、應用程式進入點、相依套件、鎖定檔、Dockerfile、.dockerignore 和測試。保留原本的檢查。若有多個服務，請先問我要發佈哪一個。無法判斷主機架構或連接埠時再問我。
+
+閱讀 https://oss.zeabur.com/zh-TW/docs/builder/builds/github-actions/ ，核對 zeabur-oss/builder 的實作，固定到已審閱的完整 vX.Y.Z 發行標籤。在 .github/workflows/ 建立最小可用的工作流程。先跑專案測試，通過才發佈。優先用現有 Dockerfile，否則用 Railpack。不要啟用模型。支援手動執行和預設分支推送，監看應用程式、共用套件、鎖定檔與建置設定。分別說明哪些變更會觸發建置、哪些檔案能進入建置目錄。不要把 paths 當成建置目錄。若 monorepo 需要改用子目錄，請參考 github-actions-build 教學設定 contextDir。
+
+只有發佈工作使用內建 GITHUB_TOKEN 的 contents: read 和 packages: write。不要顯示密鑰、從 PR 發佈或授予叢集權限。檢查套件和標籤是否撞名，驗證 YAML 並跑 actionlint。推送或發佈前，讓我看 diff、預期的 GHCR 映像檔名稱和還需要設定的項目。
+
+我同意後，驗證真實執行結果，依 digest 拉回映像檔、啟動並測試服務。說明私有套件權限和如何在 Zeabur 開源版用 Docker 映像檔部署。只有我要求時才設定自動更新。分別回報測試、發佈和上線狀態。
+```
+
+## 加入工作流程
+
+在應用程式儲存庫啟用 Actions，確認允許發佈套件。把以下內容存成 `.github/workflows/publish.yml`。如果預設分支不是 `main`，請替換分支名稱。只想手動執行時，移除 `push` 和下方的 `branches`。
+
+```yaml
+name: Publish app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+```
+
+請使用 Builder 的發行標籤，不要用提交：工作流程會執行它的版本所對應發行的映像檔。升級時把 `@` 後的內容換成要使用的發行標籤。工作流程會先驗證該版本的 `digests.txt`，再執行 Builder 映像檔。
+
+推送到預設分支後，到 **Actions → Publish app** 查看結果。也可按 **Run workflow**，選預設分支重新執行。請只建置可信任的版本，並從建置內容排除金鑰和本機設定檔。
+
+Builder 先找儲存庫根目錄的 `Dockerfile`，找不到就用 Railpack。兩者都不會呼叫模型。需要 AI 協助撰寫 Dockerfile 時，請看[用 GitHub Actions 執行 AI 建置器](./github-actions-agent.mdx)。
+
+預設建置 Linux x86-64 映像檔。主機是 ARM64 時，在 `uses` 下方以相同縮排加入 `with: { architecture: arm64 }`。同一個套件請選一種架構，後一次發佈會覆寫相同的標籤。
+
+## 只在指定檔案變更時建置
+
+例如網站的程式碼在 `src/`，你希望修改說明文件時略過建置。把上面的 `on` 改成以下內容，並依專案調整相依套件、鎖定檔和建置設定的路徑。
+
+```yaml
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'Dockerfile'
+      - '.github/workflows/publish.yml'
+```
+
+推送要同時符合分支和[路徑條件](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore)才會觸發。手動執行不受路徑限制。`paths` 只決定何時執行，這份工作流程仍以儲存庫根目錄建置。
+
+要改用子目錄或其他 registry，請參閱 [分步執行 Build](./github-actions-build.mdx)。
+
+## 部署映像檔
+
+執行成功後，摘要會列出 GitHub Container Registry（GHCR）的映像檔名稱。以 `acme/web` 為例：
+
+- 想讓服務追蹤新版，複製 `ghcr.io/acme/web:latest`。在 Zeabur 開源版開啟[自動更新映像檔](https://oss.zeabur.com/zh-TW/docs/zeabur/configure/image-updates/)，選**同一個標籤的新映像檔**。
+- 想固定版本，複製含 `@sha256:` 的完整名稱。後續工作也可讀取 `needs.publish.outputs.image`。
+- 每次建置還會有自己的標籤 `<分支>-<Unix 時間>-<短 SHA>`，例如 `main-1765643000-3e1a9c2`，和叢集上的格式相同。這個標籤不會移動，而且依時間排序，Keel、Flux 映像檔自動更新和 Argo CD Image Updater 都能據此挑出最新的建置。後續工作可讀取 `needs.publish.outputs.tag`。
+
+在 Zeabur 開源版選**新增** → **Docker 映像檔**。新 GHCR 套件預設為私有，即使原始碼公開也一樣。到**更多設定** → **私有 registry**，填入 `ghcr.io`、有權讀取套件的 GitHub 使用者名稱，以及該帳號具備 `read:packages` 的[個人存取權杖（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公開映像檔可省略這一步。
+
+確認連接埠並套用後，到服務概覽檢查副本是否就緒。工作流程只負責發佈映像檔。既有的 Git 服務仍會照原設定建置。切換前請先確認新服務可用，再[暫停舊 Build 的自動建置](./triggers.mdx)。
+
+## 用 Renovate 審閱 Builder 升版
+
+正式文件中的範例會固定到完整的發行標籤，格式為 `@vX.Y.Z`。Builder 的儲存庫規則禁止修改或刪除 `v*` 標籤。若組織規定必須固定提交，請改用完整的 commit SHA，並在行尾以註解標示發行標籤。
+
+1. 在**應用程式儲存庫**[安裝 Renovate](https://docs.renovatebot.com/getting-started/installing-onboarding/)，審閱它建立的初始化 PR。
+2. 將以下設定存成儲存庫根目錄的 `renovate.json`。已有設定時，只把規則加到 `packageRules` 陣列。若有設定 `enabledManagers`，記得加入 `github-actions`。
+3. 在 `.github/workflows/` 直接寫出 `uses` 的版本。Renovate 的 [GitHub Actions 管理器](https://docs.renovatebot.com/modules/manager/github-actions/)會辨識版本標籤。收到升版 PR 後，先看[發行說明](https://github.com/zeabur-oss/builder/releases)和 CI 結果，再決定是否合併。
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["zeabur-oss/builder", "zeabur-oss/builder/**"],
+      "groupName": "Zeabur Builder",
+      "automerge": false
+    }
+  ]
+}
+```
+
+這條規則將 Builder 更新集中在同一個 PR，保留手動合併。若預設分支的推送會觸發發佈，合併後就可能產生新映像檔。只啟用手動執行時，請自行執行一次並核對映像檔 digest。

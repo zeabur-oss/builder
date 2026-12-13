@@ -12,6 +12,10 @@
 
 **代码推到 GitHub，Zeabur 开源版就会部署，和在 Zeabur 上一样**。Zeabur Builder 是 Zeabur 开源版中把 Git 仓库变成可运行应用的部分：它识别代码使用的语言，构建出镜像，之后分支一有更新就会重新构建。
 
+## 用 GitHub Actions 构建
+
+服务器内存有限时，可以[在 GitHub 托管的 runner 上构建](docs/zh-CN/builds/github-actions.mdx)，再部署 GHCR 镜像。集群无需安装 Zeabur Builder 组件。
+
 ## 在用 Zeabur 开源版？
 
 不需要另外安装这个仓库里的任何东西。

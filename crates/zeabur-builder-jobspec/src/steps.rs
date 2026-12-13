@@ -9,6 +9,7 @@
 //! [`crate::job`] renders a `Steps` as a Pod. A backend that runs containers directly reads the
 //! same values.
 
+use serde::{Deserialize, Serialize};
 use zeabur_builder_api::build::{Build, EnvVar as BuildEnvVar, SourceKind};
 use zeabur_builder_api::build_run::BuildRun;
 use zeabur_builder_api::cluster_builder::{
@@ -32,6 +33,7 @@ const OUT: &str = "/workspace/out";
 const NON_ROOT: &str = "/workspace/out/non-root";
 const GIT_CREDENTIALS: &str = "/etc/zeabur-builder/git";
 const BUILDKIT_TLS: &str = "/etc/zeabur-builder/buildkit";
+const BUILDKIT_SOCKET: &str = "/run/buildkit";
 const REGISTRY_AUTH: &str = "/etc/zeabur-builder/registry";
 /// The directory of the build plan file.
 pub(crate) const BUILD_PLAN_DIR: &str = "/etc/zeabur-builder/build-plan";
@@ -56,9 +58,9 @@ pub enum Buildkit<'a> {
         /// `tcp://…`.
         addr: &'a str,
     },
-    /// An address that needs no client certificate, such as a Unix socket shared with the step.
+    /// A Unix socket in [`Mount::BuildkitSocket`], which needs no client certificate.
     Plain {
-        /// `unix://…`.
+        /// `unix:///run/buildkit/…`.
         addr: &'a str,
     },
 }
@@ -105,7 +107,7 @@ pub struct RunInputs<'a> {
 }
 
 /// The steps of one run, in order.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Steps {
     /// Fetches the source into `/workspace/src`.
     pub fetch: Step,
@@ -126,7 +128,7 @@ pub struct Steps {
 }
 
 /// One container.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
     /// The image.
     pub image: String,
@@ -145,7 +147,7 @@ pub struct Step {
 }
 
 /// One argument.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Arg {
     /// Text written here, such as a script, passed unchanged.
     Raw(String),
@@ -162,7 +164,7 @@ pub enum Arg {
 }
 
 /// One environment variable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Env {
     /// The name.
     pub name: String,
@@ -171,7 +173,7 @@ pub struct Env {
 }
 
 /// An environment variable's value.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnvValue {
     /// Text written here or a value passed as the user wrote it.
     Raw(String),
@@ -187,12 +189,14 @@ pub enum EnvValue {
 }
 
 /// What a step reads besides its workspace.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mount {
     /// Git credentials: `username` and `password`, or `ssh-privatekey` and `known_hosts`.
     GitCredentials,
     /// The buildkitd client certificate: `ca.pem`, `cert.pem` and `key.pem`.
     BuildkitTls,
+    /// The directory of buildkitd's Unix socket, for [`Buildkit::Plain`].
+    BuildkitSocket,
     /// A Docker `config.json` with the registry credentials.
     RegistryAuth,
     /// The [`BuildPlan`] as `plan.json`.
@@ -208,6 +212,7 @@ impl Mount {
         match self {
             Self::GitCredentials => GIT_CREDENTIALS,
             Self::BuildkitTls => BUILDKIT_TLS,
+            Self::BuildkitSocket => BUILDKIT_SOCKET,
             Self::RegistryAuth => REGISTRY_AUTH,
             Self::BuildPlan => BUILD_PLAN_DIR,
             Self::ModelToken => MODEL_TOKEN_DIR,
@@ -216,7 +221,7 @@ impl Mount {
 }
 
 /// Where a step's result is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum StepResult {
     /// The last lines of its output, if it fails.
     Logs,
@@ -225,7 +230,7 @@ pub enum StepResult {
 }
 
 /// A service account token for a model provider's audience.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelToken {
     /// The service account.
     pub service_account: String,
@@ -556,10 +561,9 @@ fn agent_step(inputs: &RunInputs<'_>, agent: &AgentPlanner, context: &str) -> St
         Arg::Raw("--buildkit".to_owned()),
         Arg::Raw(inputs.buildkit.addr().to_owned()),
     ];
-    let mut mounts = Vec::new();
+    let mut mounts = vec![buildkit_mount(inputs.buildkit)];
     if inputs.buildkit.tls() {
         args.extend(raw(&["--tlsdir", BUILDKIT_TLS]));
-        mounts.push(Mount::BuildkitTls);
     }
     args.extend([
         Arg::Raw("--out".to_owned()),
@@ -695,11 +699,11 @@ fn model_token(plan: &Plan<'_>) -> Option<ModelToken> {
 fn build_step(inputs: &RunInputs<'_>) -> Step {
     let mut env = registry_env(inputs);
     env.extend(inputs.build.spec.env.iter().map(secret_env));
-    let mut mounts = Vec::new();
-    if inputs.buildkit.tls() {
-        mounts.push(Mount::BuildkitTls);
-    }
-    mounts.extend([Mount::RegistryAuth, Mount::BuildPlan]);
+    let mounts = vec![
+        buildkit_mount(inputs.buildkit),
+        Mount::RegistryAuth,
+        Mount::BuildPlan,
+    ];
     Step {
         image: inputs.job_image.to_owned(),
         command: vec![
@@ -923,6 +927,14 @@ fn context_path(inputs: &RunInputs<'_>) -> String {
     {
         None | Some("" | ".") => SRC.to_owned(),
         Some(dir) => format!("{SRC}/{dir}"),
+    }
+}
+
+/// What a step that talks to buildkitd mounts.
+const fn buildkit_mount(buildkit: Buildkit<'_>) -> Mount {
+    match buildkit {
+        Buildkit::Tls { .. } => Mount::BuildkitTls,
+        Buildkit::Plain { .. } => Mount::BuildkitSocket,
     }
 }
 

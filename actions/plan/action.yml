@@ -1,0 +1,98 @@
+name: Plan a Zeabur build
+description: Check the Build, verify the Builder release and run the planner on this runner.
+inputs:
+  manifest:
+    description: Build manifest (YAML or JSON) relative to path. Omit to build the repository root.
+    default: ''
+  mode:
+    description: Without a manifest, auto (Dockerfile, else Railpack), dockerfile, railpack or agent.
+    default: auto
+  path:
+    description: The checkout of the event's commit, relative to the workspace.
+    default: '.'
+  secrets-json:
+    description: Values of the Build's secretKeyRefs, as {"secret":{"key":"value"}}.
+    default: '{}'
+  provider:
+    description: The agent's model provider.
+    default: ''
+  model:
+    description: The agent's model, with tool support.
+    default: ''
+  model-key:
+    description: The agent's provider key.
+    default: ''
+outputs:
+  state:
+    description: State directory for build and publish in this job.
+    value: ${{ steps.plan.outputs.state }}
+  builder:
+    description: dockerfile, railpack or agent.
+    value: ${{ steps.plan.outputs.builder }}
+runs:
+  using: composite
+  steps:
+    - name: Verify the Builder release of this action
+      shell: bash
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: |
+        version=v$(sed -n 's/^version: *//p' "$GITHUB_ACTION_PATH/../../deploy/chart/Chart.yaml")
+        dir=$(mktemp -d)
+        gh release download "$version" --repo zeabur-oss/builder --pattern digests.txt --dir "$dir"
+        gh release verify-asset "$version" "$dir/digests.txt" --repo zeabur-oss/builder
+        index() {
+          local ref
+          ref=$(awk -v name="$1" '$1 == name && $2 == "index" { print $3 }' "$dir/digests.txt")
+          if [[ ! $ref =~ ^ghcr\.io/zeabur-oss/$1@sha256:[0-9a-f]{64}$ ]]; then
+            echo "::error::$version has no single $1 index" >&2
+            return 1
+          fi
+          echo "$ref"
+        }
+        job=$(index builder-job)
+        railpack=$(index builder-railpack)
+        # The chart of this action's release names the frontend that matches its railpack.
+        values=$GITHUB_ACTION_PATH/../../deploy/chart/values.yaml
+        frontend=$(yq -r '.railpackFrontend.repository + ":" + .railpackFrontend.tag' "$values")
+        digest=$(yq -r '.railpackFrontend.digest // ""' "$values")
+        if [[ -n $digest ]]; then frontend+="@$digest"; fi
+        if [[ ! $frontend =~ ^[a-z0-9.-]+(/[a-z0-9._-]+)+:[A-Za-z0-9._-]+(@sha256:[0-9a-f]{64})?$ ]]; then
+          echo "::error::$version has no valid railpackFrontend" >&2
+          exit 1
+        fi
+        id=$(docker create "$job")
+        docker cp "$id:/usr/bin/zeabur-builder-actions" "$RUNNER_TEMP/zeabur-builder-actions"
+        docker rm "$id" >/dev/null
+        {
+          echo "ZEABUR_BUILDER_JOB=$job"
+          echo "ZEABUR_BUILDER_RAILPACK=$railpack"
+          echo "ZEABUR_BUILDER_RAILPACK_FRONTEND=$frontend"
+        } >>"$GITHUB_ENV"
+    - name: Plan a Zeabur build
+      id: plan
+      shell: bash
+      working-directory: ${{ inputs.path }}
+      env:
+        MANIFEST: ${{ inputs.manifest }}
+        MODE: ${{ inputs.mode }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        ZB_MODEL_KEY: ${{ inputs.model-key }}
+        ZB_BUILD_SECRETS: ${{ inputs.secrets-json }}
+        ZB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: |
+        args=(--mode "$MODE" --job-image "$ZEABUR_BUILDER_JOB" --railpack-image "$ZEABUR_BUILDER_RAILPACK"
+          --railpack-frontend "$ZEABUR_BUILDER_RAILPACK_FRONTEND"
+          --provider "$PROVIDER" --model "$MODEL")
+        if [[ -n $MANIFEST ]]; then
+          manifest=$(realpath -e -- "$MANIFEST")
+          if [[ $manifest != "$(pwd -P)"/* ]]; then
+            echo "::error::The manifest must be inside the checkout" >&2
+            exit 1
+          fi
+          json=$(mktemp)
+          yq -o=json . -- "$manifest" >"$json"
+          args+=(--manifest "$json")
+        fi
+        "$RUNNER_TEMP/zeabur-builder-actions" plan "${args[@]}"
