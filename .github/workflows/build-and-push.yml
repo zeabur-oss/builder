@@ -1,4 +1,4 @@
-name: Publish an app to GHCR
+name: Build and push to GHCR
 
 on:
   workflow_call:
