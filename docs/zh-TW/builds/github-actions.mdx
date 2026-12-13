@@ -77,3 +77,28 @@ on:
 在 Zeabur 開源版選**新增** → **Docker 映像檔**。新 GHCR 套件預設為私有，即使原始碼公開也一樣。到**更多設定** → **私有 registry**，填入 `ghcr.io`、有權讀取套件的 GitHub 使用者名稱，以及該帳號具備 `read:packages` 的[個人存取權杖（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公開映像檔可省略這一步。
 
 確認連接埠並套用後，到服務概覽檢查副本是否就緒。工作流程只負責發佈映像檔。既有的 Git 服務仍會照原設定建置。切換前請先確認新服務可用，再[暫停舊 Build 的自動建置](./triggers.mdx)。
+
+## 用 Renovate 審閱 Builder 升版
+
+正式文件中的範例會固定到完整的發行標籤，格式為 `@vX.Y.Z`。Builder 的儲存庫規則禁止修改或刪除 `v*` 標籤。若組織規定必須固定提交，請改用完整的 commit SHA，並在行尾以註解標示發行標籤。
+
+1. 在**應用程式儲存庫**[安裝 Renovate](https://docs.renovatebot.com/getting-started/installing-onboarding/)，審閱它建立的初始化 PR。
+2. 將以下設定存成儲存庫根目錄的 `renovate.json`。已有設定時，只把規則加到 `packageRules` 陣列。若有設定 `enabledManagers`，記得加入 `github-actions`。
+3. 在 `.github/workflows/` 直接寫出 `uses` 的版本。Renovate 的 [GitHub Actions 管理器](https://docs.renovatebot.com/modules/manager/github-actions/)會辨識版本標籤。收到升版 PR 後，先看[發行說明](https://github.com/zeabur-oss/builder/releases)和 CI 結果，再決定是否合併。
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["zeabur-oss/builder", "zeabur-oss/builder/**"],
+      "groupName": "Zeabur Builder",
+      "automerge": false
+    }
+  ]
+}
+```
+
+這條規則將 Builder 更新集中在同一個 PR，保留手動合併。若預設分支的推送會觸發發佈，合併後就可能產生新映像檔。只啟用手動執行時，請自行執行一次並核對映像檔 digest。

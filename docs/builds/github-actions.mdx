@@ -77,3 +77,28 @@ After publication, copy a GitHub Container Registry (GHCR) reference from the su
 In Zeabur OSS select **New** → **Docker image**. New GHCR packages start private even when the source is public. Under **More settings** → **Private registry**, enter `ghcr.io`, a GitHub username with package read access and that user’s [personal access token (classic)](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) with `read:packages`. Skip credentials for public images.
 
 Check the port and apply. Confirm ready replicas on the service overview. The workflow ends at publication. Existing Git services continue to build independently. Verify the new service before [suspending automatic builds](./triggers.mdx) on the old Build.
+
+## Review Builder upgrades with Renovate
+
+Published examples use a complete release tag, such as `@vX.Y.Z`. Builder protects its `v*` tags from updates and deletion. If your organization requires commit pinning, use the full commit SHA followed by a comment with the release tag.
+
+1. [Install Renovate](https://docs.renovatebot.com/getting-started/installing-onboarding/) for the **app repository** and review its onboarding PR.
+2. Use this `renovate.json` at the repository root. If you already have a configuration, append just the rule to `packageRules`. If you restrict `enabledManagers`, include `github-actions`.
+3. Keep the literal `uses` reference in `.github/workflows/`. Renovate’s [GitHub Actions manager](https://docs.renovatebot.com/modules/manager/github-actions/) detects version tags. Review the [release notes](https://github.com/zeabur-oss/builder/releases) and CI results before merging the update PR.
+
+```json
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "packageRules": [
+    {
+      "matchManagers": ["github-actions"],
+      "matchPackageNames": ["zeabur-oss/builder", "zeabur-oss/builder/**"],
+      "groupName": "Zeabur Builder",
+      "automerge": false
+    }
+  ]
+}
+```
+
+The rule groups Builder updates and leaves the merge decision to you. A push to the default branch can publish a new image after you merge. For a manual-only workflow, run it yourself and check the image digest.
