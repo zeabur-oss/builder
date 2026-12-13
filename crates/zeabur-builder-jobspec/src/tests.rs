@@ -6,8 +6,8 @@ use std::collections::BTreeMap;
 
 use pretty_assertions::assert_eq;
 use zeabur_builder_api::build::{
-    ArchiveSource, BuildSpec, Concurrency, EnvVarSource, GitSource, MAX_ENV, MAX_EXTRA_TAGS,
-    MAX_PATH, MAX_URL, SourceKind, SourceSpec, TriggerSpec,
+    ArchiveSource, BuildSpec, Concurrency, EnvVar as BuildEnvVar, EnvVarSource, GitSource, MAX_ENV,
+    MAX_EXTRA_TAGS, MAX_PATH, MAX_URL, SourceKind, SourceSpec, TriggerSpec,
 };
 use zeabur_builder_api::build_run::{BuildRunSpec, Trigger};
 use zeabur_builder_api::cluster_builder::{
@@ -16,8 +16,10 @@ use zeabur_builder_api::cluster_builder::{
     TokenExchange,
 };
 use zeabur_builder_api::common::SecretKeyRef;
+use zeabur_builder_core::build_plan::{BuildPlan, Image};
 
 use super::*;
+use crate::steps::{FETCH_SCRIPT, MODEL_TOKEN};
 
 const SHA: &str = "3e1a9c2d4f0b5a6c7d8e9f0a1b2c3d4e5f6a7b8c";
 /// The `Build`'s uid, which names its saved plan.
@@ -1132,4 +1134,67 @@ fn fetch_sends_basic_auth_only_to_the_repository_s_host() {
         let answer = String::from_utf8_lossy(&out.stdout);
         assert_eq!(answer.contains("password=secret"), sent, "{host}: {answer}");
     }
+}
+
+/// On a buildkitd that needs no client certificate, no step reads one, and Railpack reads a
+/// build variable by reference, so its value is in no argument.
+#[test]
+fn steps_on_a_buildkitd_without_tls() {
+    let run = build_run();
+    let env = vec![BuildEnvVar {
+        name: "NPM_TOKEN".to_owned(),
+        value: Some("sample-$(HOME)".to_owned()),
+        value_from: None,
+    }];
+    let build = build("https://github.com/acme/web", None, env);
+    let tags = tags();
+    let socket = "unix:///run/buildkit/buildkitd.sock";
+    for builder in [railpack(), agent()] {
+        let steps = steps::steps(&RunInputs {
+            build_run: &run,
+            build: &build,
+            builder: &builder,
+            image: "ghcr.io/acme/web",
+            registry: "ghcr.io",
+            registry_ca: None,
+            registry_http: true,
+            tags: &tags,
+            buildkit: Buildkit::Plain { addr: socket },
+            job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+            git_credentials: false,
+            saved_plan: None,
+        })
+        .unwrap();
+        let plan = steps.plan.as_ref().unwrap();
+        for step in [&steps.fetch, plan, &steps.build] {
+            assert!(!step.mounts.contains(&Mount::BuildkitTls));
+            assert!(!step.mounts.contains(&Mount::GitCredentials));
+        }
+        assert!(!plan.args.contains(&Arg::Raw("--tlsdir".to_owned())));
+        for build in &steps.build_plan.builds {
+            assert_eq!(build.command[..4], ["buildctl", "--addr", socket, "build"]);
+        }
+        assert!(steps.build_plan.plain_http);
+        assert!(!format!("{:?}{:?}", plan.args, steps.build_plan).contains("sample-"));
+    }
+    let builder = railpack();
+    let steps = steps::steps(&RunInputs {
+        build_run: &run,
+        build: &build,
+        builder: &builder,
+        image: "ghcr.io/acme/web",
+        registry: "ghcr.io",
+        registry_ca: None,
+        registry_http: false,
+        tags: &tags,
+        buildkit: Buildkit::Plain { addr: socket },
+        job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+        git_credentials: false,
+        saved_plan: None,
+    })
+    .unwrap();
+    assert!(steps.plan.unwrap().args.contains(&Arg::Env {
+        prefix: "NPM_TOKEN=".to_owned(),
+        var: "ZB_SECRET_NPM_TOKEN".to_owned(),
+    }));
 }
