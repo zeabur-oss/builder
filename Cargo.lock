@@ -4285,6 +4285,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeabur-builder-actions"
+version = "0.3.6"
+dependencies = [
+ "clap",
+ "jiff",
+ "k8s-openapi",
+ "pretty_assertions",
+ "regex",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "zeabur-builder-api",
+ "zeabur-builder-core",
+ "zeabur-builder-jobspec",
+]
+
+[[package]]
 name = "zeabur-builder-agent"
 version = "0.3.6"
 dependencies = [
@@ -4367,6 +4384,7 @@ dependencies = [
  "k8s-openapi",
  "kube_quantity",
  "pretty_assertions",
+ "serde",
  "serde_json",
  "thiserror",
  "zeabur-builder-api",

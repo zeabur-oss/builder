@@ -1,6 +1,6 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
-  "description": "The shared preset of zeabur-oss, plus Cargo crates, Nix and the release scripts' package.json, and the k3s test image of scripts/ci/kubernetes.sh, which follows K3s's stable channel (the k3s preset). Lock file maintenance updates flake.lock; the Rust nightly date in rust-toolchain.toml moves with the rust-toolchain manager, after the preset's seven-day wait.",
+  "description": "The shared preset of zeabur-oss, plus Cargo crates, Nix and the release scripts' package.json, and the k3s test image of scripts/ci/kubernetes.sh, which follows K3s's stable channel (the k3s preset). Lock file maintenance updates flake.lock; the Rust nightly date in rust-toolchain.toml moves with the rust-toolchain manager, after the preset's seven-day wait. Images pinned by digest in the Containerfiles, the Actions executor, the controller's default buildkitd and the chart's buildkitdImage update through custom.regex. The BuildKit pins move together.",
   "extends": [
     "github>zeabur-oss/.github",
     "github>zeabur-oss/.github:k3s"
@@ -12,5 +12,43 @@
     "github-actions",
     "nix",
     "rust-toolchain"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Images pinned as <registry>/<repository>:<tag>@sha256:<digest>: the Containerfiles' base images, the loopback registry and crane of zeabur-builder-actions, and the controller's default buildkitd.",
+      "managerFilePatterns": [
+        "/^images/.+/Containerfile$/",
+        "/^crates/zeabur-builder-actions/src/docker\\.rs$/",
+        "/^crates/zeabur-builder/src/main\\.rs$/"
+      ],
+      "matchStrings": [
+        "(?<depName>(?:docker\\.io|gcr\\.io|ghcr\\.io|quay\\.io)/[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    },
+    {
+      "customType": "regex",
+      "description": "The chart's buildkitdImage, split into repository, tag and digest.",
+      "managerFilePatterns": [
+        "/^deploy/chart/values\\.yaml$/"
+      ],
+      "matchStrings": [
+        "buildkitdImage:\\n  repository: (?<depName>\\S+)\\n  tag: (?<currentValue>\\S+)\\n  digest: (?<currentDigest>sha256:[0-9a-f]{64})"
+      ],
+      "datasourceTemplate": "docker"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "The job image's BuildKit, the controller's default buildkitd and the chart's buildkitdImage stay on one version, so buildctl and buildkitd never drift apart.",
+      "matchDatasources": [
+        "docker"
+      ],
+      "matchPackageNames": [
+        "docker.io/moby/buildkit"
+      ],
+      "groupName": "buildkit"
+    }
   ]
 }

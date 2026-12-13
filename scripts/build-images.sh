@@ -24,7 +24,7 @@ out="$root/target/image"
 unset RUSTC_WRAPPER
 
 if [[ $(uname -s) == Linux ]]; then
-  cargo auditable build --profile "$profile" --locked --target "$target" -p zeabur-builder -p zeabur-builder-job -p zeabur-builder-agent \
+  cargo auditable build --profile "$profile" --locked --target "$target" -p zeabur-builder -p zeabur-builder-job -p zeabur-builder-agent -p zeabur-builder-actions \
     --manifest-path "$root/Cargo.toml"
   bin="$root/target/$target/$dir"
 else
@@ -36,17 +36,18 @@ else
     nix --extra-experimental-features 'nix-command flakes' develop --command bash -c "
       set -euo pipefail
       unset RUSTC_WRAPPER
-      cargo auditable build --profile $profile --locked --target $target -p zeabur-builder -p zeabur-builder-job -p zeabur-builder-agent
+      cargo auditable build --profile $profile --locked --target $target -p zeabur-builder -p zeabur-builder-job -p zeabur-builder-agent -p zeabur-builder-actions
       mkdir -p /src/target/linux
       cp /target/$target/$dir/zeabur-builder /target/$target/$dir/zeabur-builder-job \
-        /target/$target/$dir/zeabur-builder-agent /src/target/linux/"
+        /target/$target/$dir/zeabur-builder-agent /target/$target/$dir/zeabur-builder-actions \
+        /src/target/linux/"
   bin="$root/target/linux"
 fi
 
 rm -rf "$out"
 mkdir -p "$out/controller" "$out/job"
 cp "$bin/zeabur-builder" "$out/controller/"
-cp "$bin/zeabur-builder-job" "$bin/zeabur-builder-agent" "$out/job/"
+cp "$bin/zeabur-builder-job" "$bin/zeabur-builder-agent" "$bin/zeabur-builder-actions" "$out/job/"
 # Staged with explicit modes: a 0444 /etc could not be traversed by the non-root user.
 install -d -m 0755 "$out/controller/etc" "$out/controller/etc/ssl" "$out/controller/etc/ssl/certs"
 install -m 0444 "${ZEABUR_BUILDER_CA_BUNDLE:?run inside nix develop}" \

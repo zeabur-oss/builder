@@ -1,0 +1,43 @@
+---
+title: Run the AI builder in GitHub Actions
+description: Generate a Dockerfile with a model, test it with BuildKit and publish the image to GHCR.
+---
+
+Start with [Dockerfile or Railpack](./github-actions.mdx). Neither calls a model. Try the agent if your app needs a custom build and you want help writing the Dockerfile.
+
+If the root Dockerfile exists, Builder uses it and skips the model. Otherwise the agent reads files, generates a Dockerfile and tries it with BuildKit. A failed trial stops publication. Review the Dockerfile in the log and commit it to avoid future model calls.
+
+## Set up your model
+
+In the **app repository**, open **Settings → Secrets and variables → Actions**. Under **Variables**, set `BUILDER_PROVIDER` to `anthropic`, `openai`, `gcp.gemini` or `openrouter` and `BUILDER_MODEL` to a model ID that supports tool calls. Under **Secrets**, add the provider key as `BUILDER_MODEL_KEY`. The provider may receive source code and build logs and charge for usage. Run only trusted revisions.
+
+## Run once
+
+Save the following as `.github/workflows/publish-agent.yml` on the default branch.
+
+```yaml
+name: Try the AI builder
+on:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+    with:
+      mode: agent
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}
+```
+
+Open **Actions → Try the AI builder → Run workflow**. A successful run updates the same `latest` tag as the standard workflow. Services that track this tag may update.
+
+## Ask a coding agent to adapt the workflow
+
+> Keep the default Dockerfile and Railpack workflow unchanged. Add the manual agent workflow. Check my server architecture and use a tool-capable model. Ask before sending source to an external provider. Reference secrets by name only. Show me the diff and explain which tag it updates before running it.

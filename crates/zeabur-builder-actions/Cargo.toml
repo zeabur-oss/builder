@@ -1,0 +1,30 @@
+[package]
+name = "zeabur-builder-actions"
+description = "Zeabur Builder: runs a Build's steps on a GitHub Actions runner with Docker"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository = "https://github.com/zeabur-oss/builder"
+readme = false
+keywords = ["github-actions", "buildkit"]
+categories = ["development-tools::build-utils", "command-line-utilities"]
+
+[lints]
+workspace = true
+
+[dependencies]
+zeabur-builder-api.workspace = true
+zeabur-builder-core.workspace = true
+zeabur-builder-jobspec.workspace = true
+clap.workspace = true
+jiff.workspace = true
+k8s-openapi.workspace = true
+regex.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+pretty_assertions.workspace = true

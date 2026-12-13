@@ -1,0 +1,15 @@
+name: Publish app
+on:
+  workflow_dispatch:
+  # To publish on each push, uncomment the next two lines and use your default branch.
+  # push:
+  #   branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0

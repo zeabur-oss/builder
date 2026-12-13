@@ -5,9 +5,11 @@ description: Push your code to GitHub and it is built and deployed. Use Zeabur B
 
 Zeabur Builder turns a Git repository into an image that can run. It finds the language your code is in with [Railpack](https://railpack.com) (Node.js, Python, Go, PHP, Ruby, Java, Rust, Elixir, Deno, .NET, Gleam, C++, Zig, static sites and shell scripts), builds your Dockerfile, or has a model write one with the [AI builder](builds/ai-builder.mdx), and builds again when the branch changes.
 
+For a small server, [build on GitHub Actions](builds/github-actions.mdx) and deploy the resulting image. You can skip the cluster installation.
+
 ## I use Zeabur OSS
 
-Zeabur OSS installs and runs Zeabur Builder for you. You don't need to install or configure it yourself.
+To build from Git on your own server, install the Builder component in Zeabur OSS.
 
 - Zeabur Builder is a component from the Zeabur Catalog. If your cluster doesn't have it, open **Cluster** → **Components**, find Zeabur Builder and click **Install**. See [View and install cluster components](https://oss.zeabur.com/docs/zeabur/cluster/components/).
 - To deploy from Git, open a project and select **Add** → **Deploy from Git**. See [Build and deploy a service from Git](https://oss.zeabur.com/docs/zeabur/deploy/git/).

@@ -12,6 +12,10 @@
 
 **程式碼推上 GitHub，Zeabur 開源版就會部署，跟在 Zeabur 上一樣**。Zeabur Builder 是 Zeabur 開源版裡負責把 Git 儲存庫變成可執行應用程式的部分：它會判斷程式碼用的語言、建置出映像檔，之後分支一有更新就會重新建置。
 
+## 用 GitHub Actions 建置
+
+主機記憶體有限時，可以[在 GitHub 的 runner 上建置](docs/zh-TW/builds/github-actions.mdx)，再部署 GHCR 映像檔。叢集可以略過安裝 Zeabur Builder 元件。
+
 ## 使用 Zeabur 開源版？
 
 不需要另外安裝這個儲存庫的任何東西。

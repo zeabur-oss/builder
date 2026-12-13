@@ -1,0 +1,28 @@
+name: Build a Zeabur image
+description: Build the image into a registry on this runner's loopback, to test before publishing.
+inputs:
+  state:
+    description: The state output of plan, in this job.
+    required: true
+  secrets-json:
+    description: Values of the Build's secretKeyRefs, as {"secret":{"key":"value"}}.
+    default: '{}'
+outputs:
+  image:
+    description: The image on this runner, pinned by digest, for docker run.
+    value: ${{ steps.build.outputs.image }}
+  digest:
+    description: The image manifest digest.
+    value: ${{ steps.build.outputs.digest }}
+runs:
+  using: composite
+  steps:
+    - name: Build a Zeabur image
+      id: build
+      shell: bash
+      env:
+        STATE: ${{ inputs.state }}
+        ZB_BUILD_SECRETS: ${{ inputs.secrets-json }}
+        # Private GHCR base images are pulled with the workflow token.
+        ZB_GITHUB_TOKEN: ${{ github.token }}
+      run: '"$RUNNER_TEMP/zeabur-builder-actions" build --state "$STATE"'

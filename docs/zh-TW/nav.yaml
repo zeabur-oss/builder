@@ -6,6 +6,9 @@
 - group: builds
   label: 建置
   pages:
+    github-actions: 用 GitHub Actions 建置
+    github-actions-build: 分步執行 Build
+    github-actions-agent: 用 GitHub Actions 執行 AI 建置器
     ai-builder: 用 AI 建置器建置
     triggers: 觸發建置
     private-repos: 建置私有儲存庫

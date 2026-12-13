@@ -1,0 +1,40 @@
+name: Publish a Zeabur image
+description: Copy the built image by digest to its registry with its tags.
+inputs:
+  state:
+    description: The state output of plan, in this job, after build.
+    required: true
+  image:
+    description: Repository to publish to, without a tag. Default the Build's GHCR repository.
+    default: ''
+  auth:
+    description: github (github.token, GHCR only) or docker (after docker login). Default by registry.
+    default: ''
+outputs:
+  image:
+    description: The published image, pinned by digest.
+    value: ${{ steps.publish.outputs.image }}
+  digest:
+    description: The image manifest digest.
+    value: ${{ steps.publish.outputs.digest }}
+  tag:
+    description: >-
+      The published image with the tag template's tag, by default
+      <branch>-<unix time>-<short SHA>, which sorts by time.
+    value: ${{ steps.publish.outputs.tag }}
+runs:
+  using: composite
+  steps:
+    - name: Publish a Zeabur image
+      id: publish
+      shell: bash
+      env:
+        STATE: ${{ inputs.state }}
+        IMAGE: ${{ inputs.image }}
+        AUTH: ${{ inputs.auth }}
+        ZB_GITHUB_TOKEN: ${{ github.token }}
+      run: |
+        args=(--state "$STATE")
+        if [[ -n $IMAGE ]]; then args+=(--image "$IMAGE"); fi
+        if [[ -n $AUTH ]]; then args+=(--auth "$AUTH"); fi
+        "$RUNNER_TEMP/zeabur-builder-actions" publish "${args[@]}"

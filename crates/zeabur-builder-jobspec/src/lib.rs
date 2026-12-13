@@ -35,6 +35,7 @@
 //! `plan` container of a planner that sets `resources` gets those instead.
 
 pub mod buildkitd;
+pub mod run;
 pub mod steps;
 
 use std::collections::BTreeMap;
@@ -370,6 +371,8 @@ const fn volume_name(mount: Mount) -> &'static str {
     match mount {
         Mount::GitCredentials => "git-credentials",
         Mount::BuildkitTls => "buildkit-client-tls",
+        // `job` always reaches buildkitd over TLS. A Pod has no socket to share.
+        Mount::BuildkitSocket => "buildkit-socket",
         Mount::RegistryAuth => "registry-auth",
         Mount::BuildPlan => "build-plan",
         Mount::ModelToken => "model-token",
