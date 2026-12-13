@@ -40,7 +40,7 @@ jobs:
     uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
 ```
 
-示例将工作流固定在一个提交。要升级，请把 `@` 后的 SHA 换成已发布且包含此工作流的 Builder 完整提交 ID。工作流会验证对应版本的 `digests.txt`，按其中的 digest 下载镜像。版本尚未发布时会在构建前停止。
+官网示例使用与文档相同的 Builder 发布标签。首次发布前，示例会固定在已测试的提交。升级时把 `@` 后的内容换成目标版本的标签。工作流会先验证该版本的 `digests.txt`，再运行 Builder 镜像。
 
 推送到默认分支后，打开 **Actions → Publish app** 查看结果。也可以点击 **Run workflow**，选择默认分支重新运行。只构建可信的版本，并从构建上下文中排除密钥和本地配置文件。
 
