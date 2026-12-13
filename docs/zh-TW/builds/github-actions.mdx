@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@339cd78d9daaf636195cb80a26e7e2ad65424b79
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
 ```
 
 範例把工作流程固定在一個提交。要升級時，請把 `@` 後的 SHA 換成已發行且包含此工作流程的 Builder 完整提交識別碼。工作流程會驗證對應版本的 `digests.txt`，依照其中的 digest 下載映像檔。版本尚未發行時會在建置前停止。
