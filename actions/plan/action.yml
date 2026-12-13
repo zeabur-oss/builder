@@ -22,6 +22,11 @@ inputs:
   model-key:
     description: The agent's provider key.
     default: ''
+  cache:
+    description: >-
+      Keep buildkitd's state (layers and cache mounts) in the Actions cache: true or false.
+      Builds of the default branch save it. Other refs only restore it.
+    default: 'true'
 outputs:
   state:
     description: State directory for build and publish in this job.
@@ -69,6 +74,13 @@ runs:
           echo "ZEABUR_BUILDER_RAILPACK=$railpack"
           echo "ZEABUR_BUILDER_RAILPACK_FRONTEND=$frontend"
         } >>"$GITHUB_ENV"
+    - name: Restore buildkitd's state
+      if: inputs.cache == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/zeabur-buildkit.tar
+        key: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
     - name: Plan a Zeabur build
       id: plan
       shell: bash
@@ -76,6 +88,7 @@ runs:
       env:
         MANIFEST: ${{ inputs.manifest }}
         MODE: ${{ inputs.mode }}
+        CACHE: ${{ inputs.cache }}
         PROVIDER: ${{ inputs.provider }}
         MODEL: ${{ inputs.model }}
         ZB_MODEL_KEY: ${{ inputs.model-key }}
@@ -85,6 +98,14 @@ runs:
         args=(--mode "$MODE" --job-image "$ZEABUR_BUILDER_JOB" --railpack-image "$ZEABUR_BUILDER_RAILPACK"
           --railpack-frontend "$ZEABUR_BUILDER_RAILPACK_FRONTEND"
           --provider "$PROVIDER" --model "$MODEL")
+        case $CACHE in
+          true) args+=(--cache) ;;
+          false) ;;
+          *)
+            echo "::error::cache must be true or false" >&2
+            exit 1
+            ;;
+        esac
         if [[ -n $MANIFEST ]]; then
           manifest=$(realpath -e -- "$MANIFEST")
           if [[ $manifest != "$(pwd -P)"/* ]]; then

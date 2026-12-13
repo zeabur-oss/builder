@@ -3,7 +3,9 @@
 # as the plan action does, and runs plan, build and publish for a Dockerfile app and a Railpack
 # app in a throwaway Git repository. Each image is started from the loopback registry before
 # publication and must answer over HTTP. Publish copies it to a second loopback registry with the
-# commit and `latest` tags. Usage: scripts/ci/actions-smoke.sh [<image tag>] (default ci), with the
+# commit and `latest` tags. The Dockerfile app is built a second time on the buildkitd state the
+# first build saved, as the Actions cache would restore it, and its step must come from the cache.
+# Usage: scripts/ci/actions-smoke.sh [<image tag>] (default ci), with the
 # images zeabur-builder/builder-job:<tag> and zeabur-builder/builder-railpack:<tag> in Docker.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -19,6 +21,8 @@ work="$(mktemp -d)"
 target=zeabur-actions-smoke-target
 cleanup() {
   docker rm -f "$target" >/dev/null 2>&1 || true
+  # buildkitd's kept state belongs to root.
+  docker run --rm -v "$work:/work" --entrypoint rm "$job" -rf /work >/dev/null 2>&1 || true
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -55,11 +59,18 @@ class H(http.server.BaseHTTPRequestHandler):
 http.server.HTTPServer(("", 8080), H).serve_forever()
 '
 
-# Runs the three stages in `$1` and checks the image before and after publication.
+# Runs the three stages in `$1` and checks the image before and after publication. Further
+# arguments go to plan. An archive in `$seed` is restored as the Actions cache would. The build's
+# outputs are left in `$built` and its result, with the cache statistics, in `$result`.
+seed=""
+built=""
+result=""
 smoke() {
   local dir=$1 name=$2 expected=$3
+  shift 3
   local runner="$work/runner-$name" out state image
   mkdir -p "$runner"
+  if [[ -n $seed ]]; then cp "$seed" "$runner/zeabur-buildkit.tar"; fi
   export GITHUB_REPOSITORY="acme/$name" GITHUB_REPOSITORY_OWNER=acme GITHUB_REF=refs/heads/main \
     ZB_DEFAULT_BRANCH=main GITHUB_RUN_ID=1 GITHUB_EVENT_NAME=workflow_dispatch GITHUB_ACTOR=ci \
     RUNNER_TEMP="$runner"
@@ -67,10 +78,12 @@ smoke() {
   export GITHUB_SHA
   unset GITHUB_OUTPUT
   out=$(cd "$dir" && "$bin" plan --job-image "$job" --railpack-image "$railpack" \
-    --railpack-frontend "$frontend")
+    --railpack-frontend "$frontend" "$@")
   grep -qx "builder=$expected" <<<"$out" || { echo "$name: expected $expected, got: $out" >&2; exit 1; }
   state=$(sed -n 's/^state=//p' <<<"$out")
-  image=$("$bin" build --state "$state" | sed -n 's/^image=//p')
+  built=$("$bin" build --state "$state")
+  result=$(<"$state/termination")
+  image=$(sed -n 's/^image=//p' <<<"$built")
   local app
   app=$(docker run -d --rm -p 127.0.0.1::8080 "$image")
   local port reply=""
@@ -94,7 +107,15 @@ USER 1000
 EXPOSE 8080
 CMD ["python", "/app/server.py"]
 ')
-smoke "$dockerfile" dockerfile dockerfile
+smoke "$dockerfile" dockerfile dockerfile --cache
+seed=$(sed -n 's/^cache=//p' <<<"$built")
+[[ -s $seed ]] || { echo "dockerfile: a build of the default branch saved no state" >&2; exit 1; }
+cp "$seed" "$work/saved.tar"
+seed="$work/saved.tar"
+smoke "$dockerfile" dockerfile-cached dockerfile --cache
+grep -q '^{"result":"succeeded".*"cache":{"total":[0-9]*,"cached":[1-9]' <<<"$result" ||
+  { echo "dockerfile: the restored state served no step from the cache" >&2; exit 1; }
+seed=""
 
 railpack_app=$(fixture railpack main.py "$server" requirements.txt '')
 smoke "$railpack_app" railpack railpack

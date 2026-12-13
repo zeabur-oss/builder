@@ -81,6 +81,12 @@ build 先将镜像存放在 runner 上。可在 publish 前添加测试。测试
 
 若要使用其他 registry，请先用 Docker 登录。在 publish 的 `state` 同级添加 `image: registry.example.com/team/web` 和 `auth: docker`。不要带标签。请使用单独的 Docker 配置文件保存登录信息，发布容器无法调用主机上的凭据辅助程序。
 
+## 复用构建缓存
+
+每台 runner 启动时都没有缓存。plan 的 `cache` 输入默认开启，会把 buildkitd 的状态存在 Actions 缓存里，跨次运行复用，就像集群中每个命名空间的 buildkitd 把状态存在卷上。状态包含镜像层和缓存挂载，Railpack 的依赖缓存也在其中。
+
+只有默认分支的构建会保存状态。其他分支的构建只还原、不保存，所以分支无法改动默认分支复用的内容。buildkitd 最多保留 2 GB，超出时先删除最旧的记录。要停用缓存，在 plan 或可复用工作流中设置 `cache: false`。
+
 ## 传递密钥
 
 每个 job 都会重新规划。`state` 目录只存在于当前 job 的 runner 上，不要传给其他 job。

@@ -16,6 +16,7 @@
 //! Secrets come from the environment: `ZB_GITHUB_TOKEN`, `ZB_MODEL_KEY` and `ZB_BUILD_SECRETS`,
 //! a JSON object of secret names to keys to values. The state directory holds no secret.
 
+mod cache;
 mod docker;
 mod manifest;
 
@@ -95,6 +96,10 @@ struct PlanArgs {
     /// The agent's model.
     #[arg(long, default_value = "")]
     model: String,
+    /// Run buildkitd on the state in `RUNNER_TEMP/zeabur-buildkit`, unpacked from
+    /// `RUNNER_TEMP/zeabur-buildkit.tar` if the Actions cache restored one ([`cache`]).
+    #[arg(long)]
+    cache: bool,
 }
 
 #[derive(Debug, clap::Args)]
@@ -135,6 +140,10 @@ struct State {
     steps: Steps,
     /// The release's job image, which also runs buildkitd.
     job_image: String,
+    /// buildkitd's kept state, if any ([`cache`]).
+    cache: Option<PathBuf>,
+    /// Whether `build` packs that state for the Actions cache to save.
+    save_cache: bool,
     /// After `build`: the loopback registry's container, its address and the image digest.
     built: Option<Built>,
 }
@@ -351,23 +360,31 @@ fn sign_in(dir: &Path) -> Result<(), Failure> {
     }
 }
 
-/// Runs `task` with buildkitd from `job_image` listening in `work/socket`, in `network` if given.
+/// Runs `task` with buildkitd from `job_image` listening in `work/socket`, in `network` if given,
+/// on the `kept` state if given.
 fn with_daemon<T>(
     work: &Path,
     job_image: &str,
     network: Option<&str>,
+    kept: Option<&Path>,
     task: impl FnOnce() -> Result<T, Failure>,
 ) -> Result<T, Failure> {
     let meta = fs::metadata(work)?;
     let mut args = strings(&["run", "-d", "--privileged"]);
+    let config = work.join("buildkitd.toml");
+    let loopback = network.map(|_| "127.0.0.1:5000");
+    fs::write(&config, cache::buildkitd_toml(loopback, kept.is_some()))?;
+    args.extend([
+        "-v".to_owned(),
+        format!("{}:/etc/buildkit/buildkitd.toml:ro", config.display()),
+    ]);
     if let Some(network) = network {
-        let config = work.join("buildkitd.toml");
-        fs::write(&config, "[registry.\"127.0.0.1:5000\"]\n  http = true\n")?;
+        args.extend(["--network".to_owned(), network.to_owned()]);
+    }
+    if let Some(kept) = kept {
         args.extend([
-            "--network".to_owned(),
-            network.to_owned(),
             "-v".to_owned(),
-            format!("{}:/etc/buildkit/buildkitd.toml:ro", config.display()),
+            format!("{}:/var/lib/buildkit", kept.display()),
         ]);
     }
     args.extend([
@@ -392,6 +409,13 @@ fn with_daemon<T>(
     } else {
         Err(Failure::new("buildkitd did not start"))
     };
+    // A clean stop, so a kept state is consistent when it is packed.
+    drop(docker(
+        &strings(&["stop", "-t", "30", &id]),
+        &[],
+        None,
+        false,
+    ));
     drop(docker(&strings(&["rm", "-f", &id]), &[], None, false));
     outcome
 }
@@ -484,6 +508,11 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
     })?;
 
     let work = work_dir(&event.run_id)?;
+    let kept = if args.cache {
+        Some(restore_cache()?)
+    } else {
+        None
+    };
     for dir in [
         "workspace/plan",
         "workspace/out",
@@ -498,7 +527,7 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
         let layout = layout(&work, &source, None)?;
         let secrets = secrets()?;
         if step.mounts.contains(&Mount::BuildkitSocket) {
-            with_daemon(&work, &images.job, None, || {
+            with_daemon(&work, &images.job, None, kept.as_deref(), || {
                 run_step(step, &layout, &secrets)
             })?;
         } else {
@@ -506,6 +535,7 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
         }
     }
     let builder_ref = build.spec.builder_ref.clone();
+    let save_cache = kept.is_some() && cache::saves(&event);
     save(
         &work,
         &State {
@@ -516,6 +546,8 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
             tags,
             steps,
             job_image: images.job,
+            save_cache,
+            cache: kept,
             built: None,
         },
     )?;
@@ -561,7 +593,8 @@ fn build(state_dir: &Path) -> Result<Outputs, Failure> {
         // Private base images on GHCR are pulled with the workflow token.
         sign_in(&layout.registry_auth)?;
         let secrets = secrets()?;
-        let built = with_daemon(&work, &state.job_image, Some(&network), || {
+        let kept = state.cache.as_deref();
+        let built = with_daemon(&work, &state.job_image, Some(&network), kept, || {
             run_step(&state.steps.build, &layout, &secrets)
         });
         drop(fs::remove_dir_all(&layout.registry_auth));
@@ -590,9 +623,64 @@ fn build(state_dir: &Path) -> Result<Outputs, Failure> {
         ("image", format!("{}@{}", built.staging, built.digest)),
         ("digest", built.digest.clone()),
     ];
+    let mut outputs = outputs;
+    if let (true, Some(kept)) = (state.save_cache, &state.cache) {
+        outputs.push(("cache", pack_cache(kept)?.display().to_string()));
+    }
     state.built = Some(built);
     save(&work, &state)?;
     Ok(outputs)
+}
+
+/// Creates `RUNNER_TEMP/zeabur-buildkit` and, if the Actions cache restored the archive and the
+/// directory is empty, unpacks it there as root, then removes the archive. Returns the directory.
+fn restore_cache() -> Result<PathBuf, Failure> {
+    let temp = PathBuf::from(var("RUNNER_TEMP")?).canonicalize()?;
+    let dir = temp.join(cache::STATE_DIR);
+    fs::create_dir_all(&dir)?;
+    let archive = temp.join(cache::ARCHIVE);
+    if archive.is_file() && fs::read_dir(&dir)?.next().is_none() {
+        tar(
+            &[
+                format!("{}:/state", dir.display()),
+                format!("{}:/archive.tar:ro", archive.display()),
+            ],
+            &["--same-owner", "-p", "-C", "/state", "-xf", "/archive.tar"],
+        )?;
+    }
+    if archive.is_file() {
+        fs::remove_file(&archive)?;
+    }
+    Ok(dir)
+}
+
+/// Packs buildkitd's stopped state into `RUNNER_TEMP/zeabur-buildkit.tar` as root, for the
+/// Actions cache to save. Returns the archive.
+fn pack_cache(kept: &Path) -> Result<PathBuf, Failure> {
+    let temp = kept
+        .parent()
+        .ok_or_else(|| Failure::new("the kept state has no parent directory"))?;
+    let out = format!("/out/{}", cache::ARCHIVE);
+    tar(
+        &[
+            format!("{}:/state:ro", kept.display()),
+            format!("{}:/out", temp.display()),
+        ],
+        &["-C", "/state", "-cf", &out, "."],
+    )?;
+    Ok(temp.join(cache::ARCHIVE))
+}
+
+/// Runs GNU tar as root, offline, with `volumes` and [`cache::TAR_OPTIONS`] before `args`.
+fn tar(volumes: &[String], args: &[&str]) -> Result<(), Failure> {
+    let mut command = strings(&["run", "--rm", "--network", "none"]);
+    for volume in volumes {
+        command.extend(["-v".to_owned(), volume.clone()]);
+    }
+    command.extend(strings(&["--entrypoint", "tar", images::TAR]));
+    command.extend(strings(&cache::TAR_OPTIONS));
+    command.extend(strings(args));
+    docker(&command, &[], None, false).map(drop)
 }
 
 /// The registry host of `repository`, which has no tag or digest.
