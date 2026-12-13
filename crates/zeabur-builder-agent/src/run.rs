@@ -1,4 +1,6 @@
 //! One run: take the repository's Dockerfile, else build the last plan again, else ask the agent.
+//! With `--review`, the repository's Dockerfile is not taken as is: it is trial-built, and the
+//! agent fixes it if it no longer builds.
 
 use std::path::{Path, PathBuf};
 
@@ -57,6 +59,10 @@ pub(crate) struct Args {
     /// `ZB_SECRET_<name>`.
     #[arg(long = "secret")]
     secrets: Vec<String>,
+    /// Trial-build the repository's Dockerfile instead of taking it as is, and ask the agent to
+    /// fix it if it fails. Without one, the agent writes one. `--previous` is ignored.
+    #[arg(long)]
+    review: bool,
 }
 
 /// The variable with the model API key. The build Job sets it from the namespace's Secret.
@@ -121,7 +127,7 @@ pub(crate) async fn run(args: Args) -> Result<bool, RunError> {
         .ok()
         .map(|key| key.trim().to_owned())
         .filter(|key| !key.is_empty());
-    let (outcome, spent) = plan(&repo, &builder, previous, limits, async || {
+    let connect = async || {
         connect(
             &args.provider,
             &args.model,
@@ -129,8 +135,12 @@ pub(crate) async fn run(args: Args) -> Result<bool, RunError> {
             key.clone(),
         )
         .await
-    })
-    .await;
+    };
+    let (outcome, spent) = if args.review {
+        review(&repo, &builder, limits, connect).await
+    } else {
+        plan(&repo, &builder, previous, limits, connect).await
+    };
     report(&args.out, outcome, spent.as_ref()).await
 }
 
@@ -238,6 +248,61 @@ where
             }
         }
     }
+    ask(repo, builder, hint.as_deref(), limits, connect).await
+}
+
+/// `--review`: the repository's Dockerfile if it still builds, else the agent's fix of it with
+/// the failure as its hint. Without one, the agent's own.
+pub(crate) async fn review<B, C>(
+    repo: &Repo,
+    builder: &B,
+    limits: Limits,
+    connect: C,
+) -> (Outcome, Option<Spent>)
+where
+    B: TrialBuild + Clone,
+    C: AsyncFnOnce()
+        -> Result<rig_core::DynModel<rig_core::operation::Completion>, Refusal<Reason>>,
+{
+    let Some(dockerfile) = repo.file("Dockerfile") else {
+        return ask(repo, builder, None, limits, connect).await;
+    };
+    // The context a normal build of it sees: BuildKit reads `.dockerignore` when there is no
+    // Dockerfile-specific one.
+    let dockerignore = repo
+        .file("Dockerfile.dockerignore")
+        .or_else(|| repo.file(".dockerignore"))
+        .unwrap_or_default();
+    match builder.build(&dockerfile, &dockerignore).await {
+        Attempt::Built => {
+            let plan = Plan {
+                source: Source::Repository,
+                dockerfile,
+                dockerignore,
+                details: Details::default(),
+            };
+            (Outcome::Ready(plan), None)
+        }
+        Attempt::Failed { summary, .. } => {
+            let hint = format!("```dockerfile\n{dockerfile}\n```\n\n{summary}");
+            ask(repo, builder, Some(&hint), limits, connect).await
+        }
+    }
+}
+
+/// The agent's run, told with `hint` which Dockerfile no longer builds and why.
+async fn ask<B, C>(
+    repo: &Repo,
+    builder: &B,
+    hint: Option<&str>,
+    limits: Limits,
+    connect: C,
+) -> (Outcome, Option<Spent>)
+where
+    B: TrialBuild + Clone,
+    C: AsyncFnOnce()
+        -> Result<rig_core::DynModel<rig_core::operation::Completion>, Refusal<Reason>>,
+{
     let model = match connect().await {
         Ok(model) => model,
         Err(Refusal { reason, message }) => {
@@ -256,7 +321,7 @@ where
         builder: builder.clone(),
         limits,
     };
-    let run = agent.run(hint.as_deref()).await;
+    let run = agent.run(hint).await;
     (run.outcome, Some(run.spent))
 }
 
@@ -388,6 +453,75 @@ mod tests {
         assert_eq!(plan.source, Source::Previous);
         assert_eq!(plan.dockerignore, "dist\n");
         assert!(spent.is_none());
+    }
+
+    #[tokio::test]
+    async fn review_keeps_the_repository_s_dockerfile_while_it_builds() {
+        let dir = Dir::new();
+        dir.write("Dockerfile", "FROM scratch\n");
+        let repo = Repo::new(dir.path()).unwrap();
+
+        let (outcome, spent) = review(
+            &repo,
+            &Script::new([Attempt::Built]),
+            Limits::default(),
+            no_model,
+        )
+        .await;
+
+        let Outcome::Ready(plan) = outcome else {
+            panic!()
+        };
+        assert_eq!(
+            (plan.source, plan.dockerfile.as_str()),
+            (Source::Repository, "FROM scratch\n")
+        );
+        assert!(spent.is_none());
+    }
+
+    #[tokio::test]
+    async fn review_builds_with_the_root_dockerignore_without_a_dockerfile_one() {
+        let dir = Dir::new();
+        dir.write("Dockerfile", "FROM scratch\n");
+        dir.write(".dockerignore", "node_modules\n");
+        let repo = Repo::new(dir.path()).unwrap();
+
+        let (outcome, _) = review(
+            &repo,
+            &Script::new([Attempt::Built]),
+            Limits::default(),
+            no_model,
+        )
+        .await;
+
+        let Outcome::Ready(plan) = outcome else {
+            panic!()
+        };
+        assert_eq!(plan.dockerignore, "node_modules\n");
+    }
+
+    #[tokio::test]
+    async fn review_asks_the_agent_to_fix_a_dockerfile_that_fails() {
+        let dir = Dir::new();
+        dir.write("Dockerfile", "FROM node:20.1-alpine\n");
+        let repo = Repo::new(dir.path()).unwrap();
+        let replay = Replay::new([tool_use(
+            "1",
+            "stop",
+            &json!({"reason": "NoAppFound", "detail": "empty"}),
+        )]);
+        let script = Script::new([failed("manifest unknown")]);
+
+        let (_, spent) = review(&repo, &script, Limits::default(), async || {
+            Ok(replay.model())
+        })
+        .await;
+
+        assert_eq!(spent.unwrap().turns, 1);
+        let first = &replay.requests.lock().unwrap()[0];
+        assert!(first.contains("no longer builds"));
+        assert!(first.contains("FROM node:20.1-alpine"));
+        assert!(first.contains("manifest unknown"));
     }
 
     #[tokio::test]

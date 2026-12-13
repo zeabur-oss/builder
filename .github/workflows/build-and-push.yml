@@ -2,7 +2,9 @@ name: Build and push to GHCR
 
 # Reusable: builds the calling repository's default branch on a GitHub-hosted runner and publishes
 # ghcr.io/<owner>/<repo> with the controller's default tag, <branch>-<unix time>-<short SHA>, and
-# `latest`. The plan, build and publish actions of
+# `latest`. With mode agent, it publishes an image built from the Dockerfile the model writes,
+# which no one reviews. review-dockerfile.yml proposes that Dockerfile as a pull request instead.
+# The plan, build and publish actions of
 # this workflow's own revision do the work (actions/*), with the Builder release images of that
 # revision's chart version.
 on:
@@ -41,6 +43,9 @@ on:
       tag:
         description: Published image with its <branch>-<unix time>-<short SHA> tag, which sorts by time
         value: ${{ jobs.publish.outputs.tag }}
+      builder:
+        description: dockerfile, railpack or agent
+        value: ${{ jobs.publish.outputs.builder }}
 
 permissions: {}
 
@@ -58,6 +63,7 @@ jobs:
       image: ${{ steps.publish.outputs.image }}
       digest: ${{ steps.publish.outputs.digest }}
       tag: ${{ steps.publish.outputs.tag }}
+      builder: ${{ steps.plan.outputs.builder }}
     steps:
       - name: Check the release source
         env:

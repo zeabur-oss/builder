@@ -1,0 +1,21 @@
+name: Review the Dockerfile with the AI builder
+# Trial-builds the root Dockerfile every week. If it fails, or there is none, the agent writes one
+# that builds and opens a pull request with it.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: zeabur-oss/builder/.github/workflows/review-dockerfile.yml@v0.4.0
+    with:
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}

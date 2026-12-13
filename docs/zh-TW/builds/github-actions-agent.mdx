@@ -1,22 +1,96 @@
 ---
 title: 用 GitHub Actions 執行 AI 建置器
-description: 讓模型撰寫 Dockerfile，交給 BuildKit 試建，再將映像檔發佈到 GHCR。
+description: 讓模型撰寫或修正 Dockerfile，交給 BuildKit 試建，再透過 Pull Request 審閱或直接發佈。
 ---
 
 先試試 [Dockerfile 或 Railpack](./github-actions.mdx)，兩者都不會呼叫模型。需要自訂建置流程，想請 AI 協助撰寫 Dockerfile 時，再選用 Agent。
 
-根目錄已有 Dockerfile 時直接沿用，不呼叫模型。否則 Agent 會讀取原始碼、產生 Dockerfile，再交給 BuildKit 試建。試建失敗就停止發佈。可以審閱日誌中的 Dockerfile，提交到儲存庫，省下後續的模型用量。
+Agent 會讀取原始碼、撰寫 Dockerfile，再交給 BuildKit 試建。它寫出的 Dockerfile 有兩種用法：
+
+- **審閱模式**（建議）：排程工作流程定期確認根目錄的 Dockerfile 還能建置。建置失敗時，Agent 會根據錯誤修正。沒有 Dockerfile 時，Agent 會寫一份。新的 Dockerfile 會以 Pull Request 送出。合併前不會發佈任何東西，合併後由一般工作流程建置，不再呼叫模型。
+- **Agent 模式**：發佈工作流程直接撰寫 Dockerfile 並立即發佈映像檔，沒有經過審閱。
 
 ## 設定模型
 
 在**應用程式儲存庫**開啟 **Settings → Secrets and variables → Actions**。在 **Variables** 設定 `BUILDER_PROVIDER`（`anthropic`、`openai`、`gcp.gemini` 或 `openrouter`）和 `BUILDER_MODEL`（支援工具呼叫的模型 ID）。到 **Secrets** 把供應商金鑰存成 `BUILDER_MODEL_KEY`。供應商可能收到原始碼和建置日誌，並依用量計費。只執行可信任的版本。
 
-## 手動執行一次
+## 用 Pull Request 審閱 Dockerfile
+
+在預設分支將以下內容存為 `.github/workflows/review-dockerfile.yml`。
+
+```yaml
+name: Review the Dockerfile with the AI builder
+# Trial-builds the root Dockerfile every week. If it fails, or there is none, the agent writes one
+# that builds and opens a pull request with it.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: zeabur-oss/builder/.github/workflows/review-dockerfile.yml@v0.4.0
+    with:
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}
+```
+
+在 **Settings → Actions → General** 允許 GitHub Actions 建立 Pull Request。每次執行都會用 Agent 的規則試建根目錄的 Dockerfile：使用允許的 registry 中的官方映像檔、不使用 `RUN --network`，且最後階段不以 root 執行。能夠建置時不會呼叫模型，執行結果為 `review: passed`。否則 Agent 會修正它，並從 `zeabur/dockerfile` 分支開啟或更新一個 Pull Request，內含 `Dockerfile` 和 `Dockerfile.dockerignore`。合併前請仔細審閱：Dockerfile 會在建置時執行指令，也決定映像檔的內容。
+
+工作流程權杖無法觸發其他工作流程，所以 CI 不會在這個 Pull Request 上執行。如果需要，請把 GitHub App 權杖或具備 contents 和 pull requests 寫入權限的 fine-grained 權杖傳入 `token` 密鑰。要改用其他分支名稱，請設定 `branch`。
+
+## 合併後發佈到 GHCR
+
+審閱模式只會提出 Dockerfile，不會發佈映像檔。要在合併後發佈，請再加上一般的發佈工作流程，並把 `mode` 設為 `dockerfile`。在預設分支將以下內容存為 `.github/workflows/publish.yml`。如果預設分支不是 `main`，請替換分支名稱。
+
+```yaml
+name: Publish app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+    with:
+      mode: dockerfile
+```
+
+兩個工作流程會這樣接力：
+
+1. `review-dockerfile.yml` 每週試建根目錄的 Dockerfile。建置失敗或沒有 Dockerfile 時，Agent 會開一個 Pull Request。
+2. 你審閱並合併這個 Pull Request。
+3. 預設分支收到推送後，`publish.yml` 用根目錄的 Dockerfile 建置映像檔，並發佈到 GHCR。
+
+`mode: dockerfile` 只使用儲存庫裡的 Dockerfile，不會呼叫模型，也不需要模型金鑰。根目錄沒有 Dockerfile 或建置失敗時，執行就會失敗，不會發佈任何東西。
+
+## 用 Agent 直接發佈
+
+<Callout type="warn">
+
+Agent 模式發佈的映像檔來自沒有人審閱過的 Dockerfile。模型可能寫出把憑證複製進映像層、在建置時執行非預期指令，或開放錯誤連接埠的 Dockerfile。每次執行都會重新呼叫模型，同一個 commit 可能產生不同的映像檔。成功後也會更新一般工作流程使用的同一個 `latest` 標籤。除非能接受這些風險，否則請使用審閱模式。
+
+</Callout>
 
 在預設分支將以下內容存為 `.github/workflows/publish-agent.yml`。
 
 ```yaml
-name: Try the AI builder
+name: Publish app with the AI builder
+# Publishes an image built from a Dockerfile the model writes, which no one reviews.
+# review-dockerfile.yml proposes it as a pull request instead.
 on:
   workflow_dispatch:
 
@@ -36,8 +110,13 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-開啟 **Actions → Try the AI builder → Run workflow**。成功後會更新一般工作流程使用的同一個 `latest` 標籤。追蹤此標籤的服務可能會跟著更新。
+開啟 **Actions → Publish app with the AI builder → Run workflow**。每次執行分成兩段：
+
+1. **規劃**：根目錄已有 Dockerfile 時直接使用，不呼叫模型。沒有的話，Agent 會撰寫一份並試建。Agent 寫不出能建置的 Dockerfile 時，執行就會失敗，不會發佈任何東西。
+2. **建置與發佈**：規劃成功後，流程和 Dockerfile 模式相同。用這份 Dockerfile 建置映像檔，再發佈到 GHCR。
+
+Agent 寫的 Dockerfile 會顯示在 job summary。把它提交到儲存庫，之後的執行就會直接使用，不再呼叫模型。
 
 ## 交給 Agent 調整工作流程
 
-> 保留預設的 Dockerfile 和 Railpack 工作流程，另外加入手動執行的 AI 建置器範例。請確認主機架構，選用支援工具呼叫的模型。把程式碼交給外部供應商前先問我。只引用密鑰名稱。執行前讓我看 diff，說明會更新哪個標籤。
+> 保留預設的 Dockerfile 和 Railpack 工作流程，另外加入定期用 Agent 審閱 Dockerfile 的工作流程，建置失敗時開 Pull Request。請確認主機架構，選用支援工具呼叫的模型。把程式碼交給外部供應商前先問我。只引用密鑰名稱。執行前讓我看 diff。

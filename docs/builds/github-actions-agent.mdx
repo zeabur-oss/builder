@@ -1,22 +1,96 @@
 ---
 title: Run the AI builder in GitHub Actions
-description: Generate a Dockerfile with a model, test it with BuildKit and publish the image to GHCR.
+description: Have a model write or fix a Dockerfile, trial-build it with BuildKit, and review it in a pull request or publish it.
 ---
 
 Start with [Dockerfile or Railpack](./github-actions.mdx). Neither calls a model. Try the agent if your app needs a custom build and you want help writing the Dockerfile.
 
-If the root Dockerfile exists, Builder uses it and skips the model. Otherwise the agent reads files, generates a Dockerfile and tries it with BuildKit. A failed trial stops publication. Review the Dockerfile in the log and commit it to avoid future model calls.
+The agent reads files, writes a Dockerfile and trial-builds it with BuildKit. There are two ways to use what it writes:
+
+- **Review mode** (recommended): a scheduled workflow checks that the root Dockerfile still builds. If it fails, the agent gets the failure and fixes it. If there is none, the agent writes one. The new Dockerfile arrives as a pull request. Nothing is published until you merge it, and then the standard workflow builds it without a model.
+- **Agent mode**: the publish workflow writes a Dockerfile and publishes the image right away, without review.
 
 ## Set up your model
 
 In the **app repository**, open **Settings → Secrets and variables → Actions**. Under **Variables**, set `BUILDER_PROVIDER` to `anthropic`, `openai`, `gcp.gemini` or `openrouter` and `BUILDER_MODEL` to a model ID that supports tool calls. Under **Secrets**, add the provider key as `BUILDER_MODEL_KEY`. The provider may receive source code and build logs and charge for usage. Run only trusted revisions.
 
-## Run once
+## Review the Dockerfile in a pull request
+
+Save the following as `.github/workflows/review-dockerfile.yml` on the default branch.
+
+```yaml
+name: Review the Dockerfile with the AI builder
+# Trial-builds the root Dockerfile every week. If it fails, or there is none, the agent writes one
+# that builds and opens a pull request with it.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: zeabur-oss/builder/.github/workflows/review-dockerfile.yml@v0.4.0
+    with:
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}
+```
+
+In **Settings → Actions → General**, allow GitHub Actions to create pull requests. Each run trial-builds the root Dockerfile with the agent's rules: official images from an allowed registry, no `RUN --network`, and a final stage that does not run as root. While it builds, the run calls no model and ends with `review: passed`. Otherwise the agent fixes it, and the run opens or updates a pull request from the `zeabur/dockerfile` branch with `Dockerfile` and `Dockerfile.dockerignore`. Review them before merging: a Dockerfile runs commands at build time and decides what the image contains.
+
+The workflow token cannot start other workflows, so your CI does not run on that pull request. To run it, pass a GitHub App token or a fine-grained token with contents and pull request write access as the `token` secret. Set `branch` to use another branch name.
+
+## Publish to GHCR after merging
+
+Review mode only proposes a Dockerfile and never publishes an image. To publish after a merge, add the standard publish workflow with `mode` set to `dockerfile`. Save the following as `.github/workflows/publish.yml` on the default branch. Replace `main` with your default branch.
+
+```yaml
+name: Publish app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+    with:
+      mode: dockerfile
+```
+
+The two workflows work together like this:
+
+1. `review-dockerfile.yml` trial-builds the root Dockerfile every week. If it fails, or there is none, the agent opens a pull request.
+2. You review and merge the pull request.
+3. When the default branch receives the push, `publish.yml` builds the image from the root Dockerfile and publishes it to GHCR.
+
+`mode: dockerfile` uses only the Dockerfile in the repository. It calls no model and needs no model key. If the root Dockerfile is missing or fails to build, the run fails and publishes nothing.
+
+## Publish with the agent
+
+<Callout type="warn">
+
+Agent mode publishes an image built from a Dockerfile no one reviewed. The model can write a Dockerfile that copies credentials into a layer, runs unexpected commands at build time or exposes the wrong port. Each run calls the model again, so the same commit can produce a different image, and a successful run moves the same `latest` tag as the standard workflow. Use review mode unless you accept these risks.
+
+</Callout>
 
 Save the following as `.github/workflows/publish-agent.yml` on the default branch.
 
 ```yaml
-name: Try the AI builder
+name: Publish app with the AI builder
+# Publishes an image built from a Dockerfile the model writes, which no one reviews.
+# review-dockerfile.yml proposes it as a pull request instead.
 on:
   workflow_dispatch:
 
@@ -36,8 +110,13 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-Open **Actions → Try the AI builder → Run workflow**. A successful run updates the same `latest` tag as the standard workflow. Services that track this tag may update.
+Open **Actions → Publish app with the AI builder → Run workflow**. Each run has two stages:
+
+1. **Plan.** If the root Dockerfile exists, the run uses it and calls no model. Otherwise the agent writes one and trial-builds it. If the agent cannot write a Dockerfile that builds, the run fails and publishes nothing.
+2. **Build and publish.** After a successful plan, the run continues as in Dockerfile mode. It builds the image from that Dockerfile and publishes it to GHCR.
+
+The job summary shows the Dockerfile the agent wrote. Commit it, and later runs use it without calling a model.
 
 ## Ask a coding agent to adapt the workflow
 
-> Keep the default Dockerfile and Railpack workflow unchanged. Add the manual agent workflow. Check my server architecture and use a tool-capable model. Ask before sending source to an external provider. Reference secrets by name only. Show me the diff and explain which tag it updates before running it.
+> Keep the default Dockerfile and Railpack workflow unchanged. Add the scheduled workflow that reviews the Dockerfile with the agent and opens a pull request when it no longer builds. Check my server architecture and use a tool-capable model. Ask before sending source to an external provider. Reference secrets by name only. Show me the diff before running it.
