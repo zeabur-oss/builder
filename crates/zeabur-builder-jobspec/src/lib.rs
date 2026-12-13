@@ -1,6 +1,6 @@
 //! The build Job, as a pure function of a `BuildRun` and what the controller resolved for it, and
-//! in [`buildkitd`] the daemon it builds on. [`steps`] decides what the containers run; [`job`]
-//! makes them a Pod.
+//! in [`buildkitd`] the daemon it builds on. [`steps`] decides what the containers run, and
+//! [`job`] makes them a Pod.
 //!
 //! One Job per `BuildRun`, `backoffLimit: 0`: retrying is the controller's decision. Its Pod:
 //!

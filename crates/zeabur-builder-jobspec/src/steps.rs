@@ -6,7 +6,7 @@
 //! can keep it literal. A step lists the credentials it reads as [`Mount`]s, and the buildkitd
 //! address says whether `buildctl` needs a client certificate ([`Buildkit`]).
 //!
-//! [`crate::job`] renders a `Steps` as a Pod; a backend that runs containers directly reads the
+//! [`crate::job`] renders a `Steps` as a Pod. A backend that runs containers directly reads the
 //! same values.
 
 use zeabur_builder_api::build::{Build, EnvVar as BuildEnvVar, SourceKind};
@@ -109,7 +109,7 @@ pub struct RunInputs<'a> {
 pub struct Steps {
     /// Fetches the source into `/workspace/src`.
     pub fetch: Step,
-    /// Writes `/workspace/plan`; none for a Dockerfile builder.
+    /// Writes `/workspace/plan`. A Dockerfile builder has none.
     pub plan: Option<Step>,
     /// Runs [`Steps::build_plan`], read from `/etc/zeabur-builder/build-plan/plan.json`.
     pub build: Step,
@@ -147,9 +147,9 @@ pub struct Step {
 /// One argument.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Arg {
-    /// Text written here, such as a script; passed unchanged.
+    /// Text written here, such as a script, passed unchanged.
     Raw(String),
-    /// A value from a user; kept literal by a backend that expands variables.
+    /// A value from a user, kept literal by a backend that expands variables.
     Value(String),
     /// `prefix` followed by the value of the step's variable `var`, expanded when the step
     /// starts, so the value never appears in the arguments.
@@ -175,7 +175,7 @@ pub struct Env {
 pub enum EnvValue {
     /// Text written here or a value passed as the user wrote it.
     Raw(String),
-    /// A value from a user; kept literal by a backend that expands variables.
+    /// A value from a user, kept literal by a backend that expands variables.
     Value(String),
     /// A key of a named secret.
     Secret {
