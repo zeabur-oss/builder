@@ -176,3 +176,8 @@ To release:
    creates the draft release with its assets and verifies them. When the run has passed, check
    the draft and publish it. If the verify job fails because of the check itself, fix the check
    and run the failed jobs again.
+
+Publishing a stable release advances the matching Actions alias. For example, publishing
+`v0.3.7` advances `0.3`. The alias never includes the leading `v` reserved for immutable
+release tags. Pre-releases and older patch releases leave it alone. The release PR updates
+the published workflow examples to the matching minor line. A pre-release uses its full tag.
