@@ -34,7 +34,7 @@ jobs:
       packages: write
     runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
     concurrency:
-      group: zeabur-ghcr-${{ github.repository }}
+      group: zeabur-ghcr-${{ github.repository }}-${{ github.ref }}
       cancel-in-progress: true
     timeout-minutes: 45
     outputs:
@@ -92,16 +92,28 @@ jobs:
           MODEL: ${{ inputs.model }}
           MODEL_KEY: ${{ secrets.model_key }}
         run: |
-          : "${MODEL:?Set model}" "${MODEL_KEY:?Pass model_key as a secret}"
+          : "${MODEL:?Set model}"
+          options=()
           case "$PROVIDER" in
-            openai) key=OPENAI_API_KEY ;;
-            anthropic) key=ANTHROPIC_API_KEY ;;
-            gcp.gemini) key=GEMINI_API_KEY ;;
-            openrouter) key=OPENROUTER_API_KEY ;;
+            ollama)
+              [[ "$MODEL" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$ ]] || exit 1
+              docker run -d --name local-model -e OLLAMA_CONTEXT_LENGTH=8192 \
+                ollama/ollama@sha256:d7edb5650ebf7affccf385e66c64dd65c73bb4d49b8d56f9d1250f5873ffcc06
+              for _ in {1..30}; do
+                if docker exec local-model ollama list >/dev/null 2>&1; then break; fi
+                sleep 1
+              done
+              docker exec local-model ollama pull "$MODEL"
+              options+=(--network container:local-model)
+              ;;
+            openai|anthropic|gcp.gemini|openrouter)
+              : "${MODEL_KEY:?Pass model_key as a secret}"
+              export ZB_MODEL_API_KEY="$MODEL_KEY"
+              options+=(-e ZB_MODEL_API_KEY)
+              ;;
             *) echo "Unsupported provider"; exit 1 ;;
           esac
-          export "${key}=$MODEL_KEY"
-          docker run --rm --entrypoint zeabur-builder-agent -e "$key" \
+          docker run --rm --entrypoint zeabur-builder-agent "${options[@]}" \
             -v "$SOCKET_DIR:/run/buildkit" -v "$GITHUB_WORKSPACE:/workspace/src:ro" \
             -v "$RUNNER_TEMP/plan:/workspace/plan" "$JOB" \
             --context /workspace/src --buildkit unix:///run/buildkit/buildkitd.sock \
@@ -178,6 +190,8 @@ jobs:
             echo 'If you enabled Keel, check the service after its next scheduled update.'
           } >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Stop BuildKit
+      - name: Stop runner containers
         if: always() && steps.select.outcome == 'success'
-        run: docker rm -f app-buildkit || true
+        run: |
+          docker rm -f app-buildkit || true
+          if docker inspect local-model >/dev/null 2>&1; then docker rm -f local-model; fi
