@@ -12,5 +12,7 @@ jobs:
     uses: ./.github/workflows/publish-app.yml
     with:
       mode: agent
-      provider: ollama
-      model: qwen3:4b-instruct
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}
