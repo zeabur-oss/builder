@@ -1,4 +1,6 @@
 """Run the controller's Job on a GitHub-hosted Linux runner rather than a kubelet."""
+import copy
+from contextlib import contextmanager, nullcontext
 import datetime
 import hashlib
 import json
@@ -101,7 +103,7 @@ def render(build, env, created, images):
     output = spec.get("output") or {}
     check(not output.get("pushSecretRef"), "GHCR uses github.token, remove output.pushSecretRef")
     image = output.get("image") or f"ghcr.io/{owner}/{name}"
-    check(re.fullmatch(rf"ghcr\.io/{re.escape(owner)}/[a-z0-9]+(?:[._/-][a-z0-9]+)*", image),
+    check(re.fullmatch(rf"ghcr\.io/{re.escape(owner)}/[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*", image),
           "output.image must be an untagged GHCR repository of the caller's owner")
     source = spec["source"]
     run = {"buildRef": name}
@@ -159,14 +161,16 @@ def variables(container, secrets, key):
     return values
 
 
-def execute(container, work, secrets, key, archive=False):
+def execute(container, work, secrets, key, archive=False, *, auth=None, registry=None):
     values = variables(container, secrets, key)
     command = container["command"].copy()
     mounts = ["-v", f"{work}/workspace:/workspace", "-v", f"{work}/termination:/dev/termination-log"]
+    if registry:
+        mounts += ["--network", "container:" + registry]
     if not archive:
         mounts += ["-v", f"{Path.cwd()}:/workspace/src:ro"]
     if "DOCKER_CONFIG" in values:
-        mounts += ["-v", f"{work}/auth:{values['DOCKER_CONFIG']}:ro"]
+        mounts += ["-v", f"{auth}:{values['DOCKER_CONFIG']}:ro"]
     if container["name"] == "build":
         mounts += ["-v", f"{work}/plan.json:{command[2]}:ro"]
     if container["name"] == "build" or "ZB_MODEL_API_KEY" in values:
@@ -184,70 +188,232 @@ def execute(container, work, secrets, key, archive=False):
                     *command[1:], *args], env={**os.environ, **values}, check=True)
 
 
-def build_job(job, work, secrets, key, token, archive):
-    pod = job["spec"]["template"]
-    annotations = pod["metadata"]["annotations"]
-    plan = json.loads(annotations["builder.zeabur.com/build-plan"])
-    for step in plan["builds"]:
-        local(step["command"])
-    (work / "plan.json").write_text(json.dumps(plan))
-    (work / "termination").touch()
-    (work / "workspace/out").mkdir(parents=True)
-    (work / "workspace/plan").mkdir()
-    (work / "socket").mkdir()
-    (work / "auth").mkdir()
-    subprocess.run(["docker", "--config", work / "auth", "login", "ghcr.io", "-u",
+REGISTRY = "registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2"
+CRANE = "gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1"
+LOCAL = "127.0.0.1:5000/app"
+
+
+def default_build(env):
+    mode = env.get("MODE") or "auto"
+    if mode == "auto":
+        mode = "dockerfile" if Path("Dockerfile").is_file() else "railpack"
+    repository = env["GITHUB_REPOSITORY"].lower()
+    return {
+        "apiVersion": API, "kind": "Build", "metadata": {"name": "app"},
+        "spec": {
+            "source": {"type": "git", "git": {"url": "https://github.com/" + repository}},
+            "builderRef": mode,
+            "output": {"image": "ghcr.io/" + repository, "tagTemplate": "{{.SHA}}", "extraTags": ["latest"]},
+        },
+    }
+
+
+def output(**values):
+    with open(os.environ["GITHUB_OUTPUT"], "a") as stream:
+        for key, value in values.items():
+            if not isinstance(value, str):
+                value = json.dumps(value, separators=(",", ":"))
+            check(not re.search(r"[\r\n]", value), "Invalid action output")
+            print(f"{key}={value}", file=stream)
+
+
+def login(folder, token):
+    check(token, "A GitHub token is required")
+    subprocess.run(["docker", "--config", folder, "login", "ghcr.io", "-u",
                     os.environ["GITHUB_ACTOR"], "--password-stdin"], input=token.encode(), check=True)
-    daemon = subprocess.check_output([
-        "docker", "run", "-d", "--privileged", "-v", f"{work}/socket:/run/buildkit",
+
+
+@contextmanager
+def daemon(work, registry=None):
+    options = []
+    if registry:
+        config = work / "buildkitd.toml"
+        config.write_text('[registry."127.0.0.1:5000"]\n  http = true\n')
+        options = ["--network", "container:" + registry, "-v", f"{config}:/etc/buildkit/buildkitd.toml:ro"]
+    container = subprocess.check_output([
+        "docker", "run", "-d", "--privileged", *options, "-v", f"{work}/socket:/run/buildkit",
         BUILDKIT, "--group", str(os.getgid())], text=True).strip()
     try:
         for _ in range(30):
-            if not subprocess.run(["docker", "exec", daemon, "buildctl", "debug", "workers"],
+            if not subprocess.run(["docker", "exec", container, "buildctl", "debug", "workers"],
                                   stderr=subprocess.DEVNULL).returncode:
                 break
             time.sleep(1)
         else:
             raise ValueError("BuildKit failed to start")
+        yield
+    finally:
+        subprocess.run(["docker", "rm", "-f", container], check=True)
+
+
+def verify_checkout():
+    sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
+    check(sha == os.environ["GITHUB_SHA"], "Check out the exact event commit")
+
+
+def prepare(work, env, secrets, key, token):
+    if env.get("MANIFEST"):
+        manifest = Path(env["MANIFEST"]).resolve()
+        check(manifest.is_relative_to(Path.cwd()), "Build manifest must be inside the checkout")
+        build = json.loads(subprocess.check_output(["yq", "-o=json", ".", manifest]))
+    else:
+        build = default_build(env)
+    archive = build["spec"]["source"]["type"] == "archive"
+    if not archive:
+        verify_checkout()
+    created = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
+    job = render(build, env, created, download_images(work, token))
+    pod = job["spec"]["template"]
+    annotations = pod["metadata"]["annotations"]
+    plan = json.loads(annotations["builder.zeabur.com/build-plan"])
+    for step in plan["builds"]:
+        local(step["command"])
+    (work / "termination").touch()
+    (work / "workspace/out").mkdir(parents=True)
+    (work / "workspace/plan").mkdir()
+    (work / "socket").mkdir()
+    with tempfile.TemporaryDirectory(dir=work) as auth:
         for container in pod["spec"]["initContainers"]:
             if container["name"] == "fetch" and not archive:
                 continue
-            execute(container, work, secrets, key, archive)
-        execute(pod["spec"]["containers"][0], work, secrets, "", archive)
-        return json.loads((work / "termination").read_text())
-    finally:
-        subprocess.run(["docker", "rm", "-f", daemon], check=True)
+            names = {item["name"] for item in container["env"]}
+            if "DOCKER_CONFIG" in names:
+                login(auth, token)
+            engine = daemon(work) if "ZB_MODEL_API_KEY" in names else nullcontext()
+            with engine:
+                execute(container, work, secrets, key, archive, auth=auth)
+    builder_name = build["spec"]["builderRef"]
+    state = {
+        "phase": "planned", "revision": env["GITHUB_SHA"], "checkout": str(Path.cwd()),
+        "archive": archive, "builder": builder_name, "plan": plan,
+        "container": pod["spec"]["containers"][0], "image": annotations["builder.zeabur.com/image"],
+        "previous": annotations.get("builder.zeabur.com/saved-plan"),
+    }
+    save(work, state)
+    output(state=str(work), builder=builder_name)
+
+
+def save(work, state):
+    tmp = work / "state.tmp"
+    tmp.write_text(json.dumps(state))
+    tmp.replace(work / "state.json")
+
+
+def stage_plan(plan):
+    """Redirect every intermediate, not only the final tag, to the private loopback registry."""
+    staged = copy.deepcopy(plan)
+    staged["plainHttp"] = True
+    for step in staged["builds"]:
+        previous = step["output"]["repository"]
+        step["output"]["repository"] = LOCAL
+        step["command"] = [
+            f"context:app=docker-image://{LOCAL}@{{digest}}"
+            if arg == f"context:app=docker-image://{previous}@{{digest}}" else arg
+            for arg in step["command"]
+        ]
+    if "savePlan" in staged:
+        staged["savePlan"]["repository"] = LOCAL
+    return staged
+
+def compile_image(work, state, secrets):
+    check(state["phase"] == "planned", "Run plan first")
+    os.chdir(state["checkout"])
+    if not state["archive"]:
+        verify_checkout()
+    (work / "plan.json").write_text(json.dumps(stage_plan(state["plan"])))
+    registry = subprocess.check_output([
+        "docker", "run", "-d", "--rm", "-p", "127.0.0.1::5000", REGISTRY,
+    ], text=True).strip()
+    try:
+        address = subprocess.check_output(["docker", "port", registry, "5000/tcp"], text=True).strip()
+        check(re.fullmatch(r"127\.0\.0\.1:[0-9]+", address), "Registry must bind only to loopback")
+        with daemon(work, registry), tempfile.TemporaryDirectory(dir=work) as auth:
+            execute(state["container"], work, secrets, "", state["archive"], auth=auth, registry=registry)
+        result = json.loads((work / "termination").read_text())
+        digest = result["digest"]
+        check(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid image digest")
+        state.update(phase="built", staging=address + "/app", registry=registry, result=result)
+        save(work, state)
+        output(state=str(work), digest=digest, image=state["staging"] + "@" + digest, result=result)
+    except BaseException:
+        subprocess.run(["docker", "rm", "-f", registry], check=False)
+        raise
+
+
+def destination(value):
+    host, _, path = value.partition("/")
+    check(re.fullmatch(r"[a-z0-9.-]+(?::[0-9]+)?", host) and
+          re.fullmatch(r"[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*", path),
+          "Expected a registry host and repository without a tag or digest")
+    return host
+
+
+def promote(auth, source, digest, target, tags):
+    check(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid staging digest")
+    check(re.fullmatch(r"127\.0\.0\.1:[0-9]+/app", source), "Invalid staging repository")
+    crane = ["docker", "run", "--rm", "--network", "host", "-e", "DOCKER_CONFIG=/auth",
+             "-v", f"{auth}:/auth:ro", CRANE]
+    for tag in tags:
+        check(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", tag), "Invalid publish tag")
+        ref = f"{target}:{tag}"
+        subprocess.run([*crane, "copy", source + "@" + digest, ref], check=True)
+        actual = subprocess.check_output([*crane, "digest", ref], text=True).strip()
+        check(actual == digest, f"Registry changed the digest of {ref}")
+
+
+def publish(work, state, env, token):
+    check(state["phase"] == "built", "Run build first")
+    target = env.get("PUBLISH_IMAGE") or state["image"]
+    host = destination(target)
+    method = env.get("PUBLISH_AUTH") or ("github" if host == "ghcr.io" else "docker")
+    result = state["result"]
+    digest = result["digest"]
+    plan = state["plan"]
+    saved = ""
+    with tempfile.TemporaryDirectory(dir=work) as folder:
+        if method == "github":
+            check(host == "ghcr.io", "GitHub token can only publish to GHCR")
+            auth = Path(folder)
+            login(auth, token)
+        else:
+            check(method == "docker", "Expected github or docker authentication")
+            auth = Path(env.get("DOCKER_CONFIG") or Path.home() / ".docker").resolve()
+            check((auth / "config.json").is_file(), "Run docker login before publishing")
+        promote(auth, state["staging"], digest, target, plan["builds"][-1]["output"]["tags"])
+        if target == state["image"] and host == "ghcr.io":
+            if result.get("planDigest"):
+                promote(auth, state["staging"], result["planDigest"], target, [plan["savePlan"]["tag"]])
+            previous = result.get("planDigest") or state["previous"]
+            if previous:
+                saved = {"builder": state["builder"], "image": target + "@" + previous}
+    output(image=target + "@" + digest, digest=digest, plan=saved, result=result)
 
 
 def main():
     env = os.environ
-    token = env.pop("GHCR_TOKEN")
+    stage = env.get("STAGE") or "all"
+    check(stage in ("all", "plan", "build", "publish"), "Unknown stage")
+    token = env.pop("GHCR_TOKEN", "")
     key = env.pop("MODEL_KEY", "")
-    secrets = json.loads(env.pop("BUILD_SECRETS", "{}"))
+    secrets = json.loads(env.pop("BUILD_SECRETS", "") or "{}")
     check(env["GITHUB_EVENT_NAME"] in ("push", "workflow_dispatch"), "Run on a trusted push or manual event")
-    manifest = Path(env["MANIFEST"]).resolve()
-    check(manifest.is_relative_to(Path.cwd()), "Build manifest must be inside the checkout")
-    build = json.loads(subprocess.check_output(["yq", "-o=json", ".", manifest]))
-    archive = build["spec"]["source"]["type"] == "archive"
-    if not archive:
-        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
-        check(sha == env["GITHUB_SHA"], "Check out the exact event commit")
-    created = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as folder:
-        work = Path(folder)
-        job = render(build, env, created, download_images(work, token))
-        result = build_job(job, work, secrets, key, token, archive)
-    digest = result["digest"]
-    check(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid image digest")
-    annotations = job["metadata"]["annotations"]
-    image = annotations["builder.zeabur.com/image"]
-    plan = result.get("planDigest") or annotations.get("builder.zeabur.com/saved-plan")
-    with open(env["GITHUB_OUTPUT"], "a") as output:
-        print(f"image={image}@{digest}", file=output)
-        print("result=" + json.dumps(result, separators=(",", ":")), file=output)
-        if plan:
-            saved = {"image": f"{image}@{plan}", "builder": build["spec"]["builderRef"]}
-            print("plan=" + json.dumps(saved, separators=(",", ":")), file=output)
+    root = Path(env["RUNNER_TEMP"]).resolve()
+    if stage in ("plan", "all"):
+        workspace = Path.cwd()
+        app = (workspace / (env.get("APP_PATH") or ".")).resolve()
+        check(app.is_relative_to(workspace), "APP_PATH must be in the workspace")
+        os.chdir(app)
+        work = Path(tempfile.mkdtemp(prefix="zeabur-", dir=root))
+        prepare(work, env, secrets, key, token)
+    else:
+        work = Path(env["STATE_DIR"]).resolve()
+    check(work.parent == root and work.name.startswith("zeabur-"), "Use the state output from plan")
+    state = json.loads((work / "state.json").read_text())
+    check(state["revision"] == env["GITHUB_SHA"], "State belongs to a different revision")
+    if stage in ("build", "all"):
+        compile_image(work, state, secrets)
+    if stage in ("publish", "all"):
+        publish(work, state, env, token)
 
 
 if __name__ == "__main__":
