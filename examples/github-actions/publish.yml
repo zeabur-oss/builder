@@ -1,0 +1,24 @@
+name: Publish app
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: Build mode
+        type: choice
+        options: [auto, dockerfile, railpack, agent]
+        default: auto
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  publish:
+    uses: ./.github/workflows/publish-app.yml
+    with:
+      mode: ${{ inputs.mode || 'auto' }}
+      architecture: amd64
+      provider: ${{ vars.BUILDER_PROVIDER || 'openai' }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ inputs.mode == 'agent' && secrets.BUILDER_MODEL_KEY || '' }}

@@ -1,0 +1,183 @@
+name: Publish an app to GHCR
+
+on:
+  workflow_call:
+    inputs:
+      mode:
+        description: auto (Dockerfile then Railpack), dockerfile, railpack or agent
+        type: string
+        default: auto
+      provider:
+        type: string
+        default: openai
+      model:
+        type: string
+        default: ''
+      architecture:
+        description: Native Linux target (amd64 or arm64)
+        type: string
+        default: amd64
+    secrets:
+      model_key:
+        required: false
+    outputs:
+      image:
+        description: Published image pinned by digest
+        value: ${{ jobs.publish.outputs.image }}
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    concurrency:
+      group: zeabur-ghcr-${{ github.repository }}
+      cancel-in-progress: true
+    timeout-minutes: 45
+    outputs:
+      image: ${{ steps.build.outputs.image }}
+    env:
+      JOB: ghcr.io/zeabur-oss/builder-job:0.3.6@sha256:db7c982857b0f4990d3b757c976052025f3ad5d3865c9e00f09c606cfc74589f
+      SOCKET_DIR: /tmp/zb-buildkit
+    steps:
+      - name: Check the release source
+        env:
+          ARCH: ${{ inputs.architecture }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$ARCH" in amd64|arm64) ;; *) echo "Expected amd64 or arm64"; exit 1 ;; esac
+          case "$GITHUB_EVENT_NAME" in push|workflow_dispatch) ;; *) exit 1 ;; esac
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow from the default branch."
+            exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Select the build mode
+        id: select
+        env:
+          MODE: ${{ inputs.mode }}
+        run: |
+          case "$MODE" in
+            auto) if [[ -f Dockerfile ]]; then MODE=dockerfile; else MODE=railpack; fi ;;
+            dockerfile) test -f Dockerfile || { echo "Missing Dockerfile"; exit 1; } ;;
+            agent) if [[ -f Dockerfile ]]; then MODE=dockerfile; fi ;;
+            railpack) ;;
+            *) echo "Unknown build mode"; exit 1 ;;
+          esac
+          echo "kind=$MODE" >> "$GITHUB_OUTPUT"
+          mkdir "$RUNNER_TEMP/plan" "$SOCKET_DIR"
+
+      - name: Start BuildKit on the runner
+        run: |
+          docker run -d --name app-buildkit --privileged -v "$SOCKET_DIR:/run/buildkit" \
+            moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe
+          for _ in {1..30}; do
+            if docker exec app-buildkit buildctl debug workers >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec app-buildkit buildctl debug workers
+
+      - name: Generate and trial-build a Dockerfile
+        if: steps.select.outputs.kind == 'agent'
+        timeout-minutes: 15
+        env:
+          PROVIDER: ${{ inputs.provider }}
+          MODEL: ${{ inputs.model }}
+          MODEL_KEY: ${{ secrets.model_key }}
+        run: |
+          : "${MODEL:?Set model}" "${MODEL_KEY:?Pass model_key as a secret}"
+          case "$PROVIDER" in
+            openai) key=OPENAI_API_KEY ;;
+            anthropic) key=ANTHROPIC_API_KEY ;;
+            gcp.gemini) key=GEMINI_API_KEY ;;
+            openrouter) key=OPENROUTER_API_KEY ;;
+            *) echo "Unsupported provider"; exit 1 ;;
+          esac
+          export "${key}=$MODEL_KEY"
+          docker run --rm --entrypoint zeabur-builder-agent -e "$key" \
+            -v "$SOCKET_DIR:/run/buildkit" -v "$GITHUB_WORKSPACE:/workspace/src:ro" \
+            -v "$RUNNER_TEMP/plan:/workspace/plan" "$JOB" \
+            --context /workspace/src --buildkit unix:///run/buildkit/buildkitd.sock \
+            --provider "$PROVIDER" --model "$MODEL" --out /workspace/plan
+
+      - name: Prepare the Builder job
+        env:
+          kind: ${{ steps.select.outputs.kind }}
+          PLANNER: ghcr.io/zeabur-oss/builder-railpack:0.3.6@sha256:d157b49b4e69df1bf399db5efd2a7e8a02bcdb16f9f9a4e6a7391af819b4f6b5
+        run: |
+          if [[ "$kind" == railpack ]]; then
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$GITHUB_WORKSPACE:/workspace/src:ro" -v "$RUNNER_TEMP/plan:/workspace/plan" \
+              "$PLANNER" railpack prepare /workspace/src \
+              --plan-out /workspace/plan/railpack-plan.json --info-out /workspace/plan/railpack-info.json
+          fi
+          echo "Using $kind"
+          jq -n --arg kind "$kind" --arg repo "ghcr.io/${GITHUB_REPOSITORY,,}" \
+            --arg sha "$GITHUB_SHA" --arg source "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" '
+            def build($args; $file; $tags):
+              {command: (["buildctl","build","--progress","rawjson"] + $args),
+               metadataFile: ("/workspace/out/" + $file),
+               output: {repository: $repo, tags: $tags, annotations: {
+                 "org.opencontainers.image.source": $source,
+                 "org.opencontainers.image.revision": $sha
+               }}};
+            def context($dir): ["--local",("context=" + $dir),"--local",("dockerfile=" + $dir)];
+            ["--frontend","dockerfile.v0"] as $docker |
+            [$sha,"latest"] as $tags |
+            "/workspace/out/non-root" as $out |
+            if $kind == "dockerfile" then
+              {builds: [build($docker + context("/workspace/src"); "metadata.json"; $tags)]}
+            elif $kind == "agent" then
+              {builds: [build($docker + ["--local","context=/workspace/src","--local","dockerfile=/workspace/plan",
+                                        "--opt","filename=Dockerfile"]; "metadata.json"; $tags)]}
+            else
+              {nonRoot: {plan: "/workspace/plan", out: $out}, builds: [
+                build(["--frontend","gateway.v0","--opt","source=ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc",
+                       "--local","context=/workspace/src","--local",("dockerfile=" + $out),
+                       "--opt",("build-arg:cache-key=" + $repo)]; "railpack-metadata.json"; []),
+                build($docker + context($out) + ["--opt",("context:app=docker-image://" + $repo + "@{digest}")];
+                      "metadata.json"; $tags)
+              ]}
+            end' > "$RUNNER_TEMP/build.json"
+
+      - name: Build and publish
+        id: build
+        env:
+          KIND: ${{ steps.select.outputs.kind }}
+          ARCH: ${{ inputs.architecture }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          auth=$(mktemp -d)
+          trap 'rm -rf "$auth"' EXIT
+          echo "$GHCR_TOKEN" | docker --config "$auth" login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          touch "$RUNNER_TEMP/result.json"
+          docker run --rm --entrypoint zeabur-builder-job \
+            -v "$SOCKET_DIR:/run/buildkit" -v "$auth:/auth:ro" -e DOCKER_CONFIG=/auth \
+            -v "$GITHUB_WORKSPACE:/workspace/src:ro" -v "$RUNNER_TEMP/plan:/workspace/plan:ro" \
+            -v "$RUNNER_TEMP/build.json:/build.json:ro" -v "$RUNNER_TEMP/result.json:/dev/termination-log" \
+            --tmpfs /workspace/out "$JOB" build /build.json
+          digest=$(jq -er '.digest | select(test("^sha256:[a-f0-9]{64}$"))' "$RUNNER_TEMP/result.json")
+          repo="ghcr.io/${GITHUB_REPOSITORY,,}"
+          echo "image=$repo@$digest" >> "$GITHUB_OUTPUT"
+          {
+            echo '## Published to GHCR'
+            printf '%s · linux/%s · %s\n\n' "$KIND" "$ARCH" "$GITHUB_REPOSITORY"
+            # Backticks format literal image references in Markdown.
+            # shellcheck disable=SC2016
+            printf 'Automatic updates: `%s:latest`\n\nPinned release: `%s@%s`\n\nCommit: `%s:%s`\n\n' \
+              "$repo" "$repo" "$digest" "$repo" "$GITHUB_SHA"
+            echo 'Check package visibility. Private images require read access on the server.'
+            echo 'In Zeabur OSS, choose **New → Docker image** and paste the image reference.'
+            echo 'If you enabled Keel, check the service after its next scheduled update.'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Stop BuildKit
+        if: always() && steps.select.outcome == 'success'
+        run: docker rm -f app-buildkit || true
