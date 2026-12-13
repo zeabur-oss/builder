@@ -1,0 +1,36 @@
+name: Publish a Zeabur image
+description: Copy a locally staged image to the destination registry by digest.
+inputs:
+  state:
+    description: State directory returned by plan on this runner.
+    required: true
+  image:
+    description: Destination registry and path without a tag. Defaults to the Build output.
+  auth:
+    description: Use github for GHCR or docker for existing Docker credentials.
+outputs:
+  image:
+    description: Published image reference pinned by digest.
+    value: ${{ steps.run.outputs.image }}
+  digest:
+    description: Image manifest digest.
+    value: ${{ steps.run.outputs.digest }}
+  plan:
+    description: Saved Build.status.plan JSON if available.
+    value: ${{ steps.run.outputs.plan }}
+  result:
+    description: BuildResult JSON.
+    value: ${{ steps.run.outputs.result }}
+runs:
+  using: composite
+  steps:
+    - name: Publish a Zeabur image
+      id: run
+      shell: bash
+      env:
+        STAGE: publish
+        STATE_DIR: ${{ inputs.state }}
+        PUBLISH_IMAGE: ${{ inputs.image }}
+        PUBLISH_AUTH: ${{ inputs.auth }}
+        GHCR_TOKEN: ${{ github.token }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../build/run.py"

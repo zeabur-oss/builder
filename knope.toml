@@ -8,7 +8,6 @@ versioned_files = [
   { path = "Cargo.lock", dependency = "zeabur-builder-core" },
   { path = "Cargo.lock", dependency = "zeabur-builder-job" },
   { path = "Cargo.lock", dependency = "zeabur-builder-jobspec" },
-  { path = ".github/workflows/build-and-push.yml", regex = '(?m)^      BUILDER_VERSION: (?<version>\S+)$' },
   { path = "deploy/chart/Chart.yaml", regex = '(?m)^version: (?<version>\S+)$' },
 ]
 changelog = "CHANGELOG.md"

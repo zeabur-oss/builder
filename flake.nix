@@ -63,6 +63,8 @@
               cargo-nextest
               # Pattern rules (scripts/ci/patterns.sh)
               ripgrep
+              python3
+              yq-go
 
               # Kubernetes and BuildKit integration tests
               kind

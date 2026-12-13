@@ -1,51 +1,33 @@
-name: Run a Zeabur Build
-description: Build a checked-out app or an OCI source archive using the Builder Job specification.
+name: Build a Zeabur image
+description: Build and stage the image locally on this runner for inspection.
 inputs:
-  manifest:
-    description: Path to a builder.zeabur.com/v1alpha1 Build YAML file
+  state:
+    description: State directory returned by plan on this runner.
     required: true
   secrets-json:
-    description: JSON mapping secret names to key/value pairs for spec.env
+    description: Named Build secret keys as a JSON object.
     default: '{}'
-  provider:
-    description: Model provider for the agent builder
-    default: openai
-  model:
-    description: Tool-capable model ID for the agent builder
-  model-key:
-    description: Provider credential for the agent builder
-  plan:
-    description: Previous Build.status.plan JSON from the plan output
 outputs:
+  state:
+    description: State directory on this runner.
+    value: ${{ steps.run.outputs.state }}
   image:
-    description: Repository and immutable image digest
+    description: Local image reference for testing on this runner.
     value: ${{ steps.run.outputs.image }}
-  plan:
-    description: Build.status.plan JSON, or empty when there is no saved plan
-    value: ${{ steps.run.outputs.plan }}
+  digest:
+    description: Image manifest digest.
+    value: ${{ steps.run.outputs.digest }}
   result:
-    description: BuildResult JSON from the job
+    description: BuildResult JSON.
     value: ${{ steps.run.outputs.result }}
 runs:
   using: composite
   steps:
-    - name: Compile the Builder Job renderer
-      shell: bash
-      run: |
-        cd "$GITHUB_ACTION_PATH/../.."
-        toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
-        rustup toolchain install "$toolchain" --profile minimal --no-self-update
-        rustup run "$toolchain" cargo build --locked -p zeabur-builder-jobspec --example actions
-    - name: Run the Build
+    - name: Build a Zeabur image
       id: run
       shell: bash
       env:
-        MANIFEST: ${{ inputs.manifest }}
+        STAGE: build
+        STATE_DIR: ${{ inputs.state }}
         BUILD_SECRETS: ${{ inputs.secrets-json }}
-        PROVIDER: ${{ inputs.provider }}
-        MODEL: ${{ inputs.model }}
-        MODEL_KEY: ${{ inputs.model-key }}
-        PREVIOUS_PLAN: ${{ inputs.plan }}
-        GHCR_TOKEN: ${{ github.token }}
-        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: python3 -I "$GITHUB_ACTION_PATH/run.py"
+      run: python3 -I "$GITHUB_ACTION_PATH/../build/run.py"

@@ -1,0 +1,57 @@
+name: Plan a Zeabur build
+description: Resolve the source, builder, tags and optional saved plan.
+inputs:
+  manifest:
+    description: Build YAML path relative to the checkout. Omit for automatic app detection.
+    default: ''
+  mode:
+    description: Without a manifest, use auto, dockerfile, railpack or agent.
+    default: auto
+  path:
+    description: Application checkout relative to the workspace.
+    default: '.'
+  secrets-json:
+    description: Named Build secret keys as a JSON object.
+    default: '{}'
+  provider:
+    description: Provider for the optional agent.
+    default: openai
+  model:
+    description: Model ID with tool support.
+  model-key:
+    description: Provider credential for the agent only.
+  plan:
+    description: Saved Build.status.plan JSON for this image and builder.
+outputs:
+  state:
+    description: State directory on this runner.
+    value: ${{ steps.run.outputs.state }}
+  builder:
+    description: Selected builder.
+    value: ${{ steps.run.outputs.builder }}
+runs:
+  using: composite
+  steps:
+    - name: Compile the Builder Job renderer
+      shell: bash
+      run: |
+        cd "$GITHUB_ACTION_PATH/../.."
+        toolchain=$(sed -n 's/^channel = "\(.*\)"/\1/p' rust-toolchain.toml)
+        rustup toolchain install "$toolchain" --profile minimal --no-self-update
+        rustup run "$toolchain" cargo build --locked -p zeabur-builder-jobspec --example actions
+    - name: Plan a Zeabur build
+      id: run
+      shell: bash
+      env:
+        STAGE: plan
+        MANIFEST: ${{ inputs.manifest }}
+        MODE: ${{ inputs.mode }}
+        APP_PATH: ${{ inputs.path }}
+        BUILD_SECRETS: ${{ inputs.secrets-json }}
+        PROVIDER: ${{ inputs.provider }}
+        MODEL: ${{ inputs.model }}
+        MODEL_KEY: ${{ inputs.model-key }}
+        PREVIOUS_PLAN: ${{ inputs.plan }}
+        GHCR_TOKEN: ${{ github.token }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: python3 -I "$GITHUB_ACTION_PATH/../build/run.py"

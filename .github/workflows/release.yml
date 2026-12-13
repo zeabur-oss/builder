@@ -47,8 +47,6 @@ jobs:
           crate=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "zeabur-builder") | .version')
           chart=$(sed -n 's/^version: *//p' deploy/chart/Chart.yaml)
-          workflow=$(sed -n 's/^      BUILDER_VERSION: *//p' .github/workflows/build-and-push.yml)
-          test "$workflow" = "$chart" || { echo "::error::Builder workflow and chart versions differ"; exit 1; }
           bun x zeabur-oss-release check-tag "$VERSION" --changelog CHANGELOG.md \
             --version "$crate" --version "$chart" ${{ github.event_name != 'push' && '--rehearsal' || '' }}
 
