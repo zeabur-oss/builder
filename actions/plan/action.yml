@@ -54,4 +54,4 @@ runs:
         PREVIOUS_PLAN: ${{ inputs.plan }}
         GHCR_TOKEN: ${{ github.token }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: python3 -I "$GITHUB_ACTION_PATH/../build/run.py"
+      run: node "$GITHUB_ACTION_PATH/../build/run.ts"

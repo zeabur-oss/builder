@@ -30,4 +30,4 @@ runs:
         STAGE: build
         STATE_DIR: ${{ inputs.state }}
         BUILD_SECRETS: ${{ inputs.secrets-json }}
-      run: python3 -I "$GITHUB_ACTION_PATH/../build/run.py"
+      run: node "$GITHUB_ACTION_PATH/../build/run.ts"

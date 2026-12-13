@@ -33,4 +33,4 @@ runs:
         PUBLISH_IMAGE: ${{ inputs.image }}
         PUBLISH_AUTH: ${{ inputs.auth }}
         GHCR_TOKEN: ${{ github.token }}
-      run: python3 -I "$GITHUB_ACTION_PATH/../build/run.py"
+      run: node "$GITHUB_ACTION_PATH/../build/run.ts"

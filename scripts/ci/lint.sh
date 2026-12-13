@@ -17,6 +17,7 @@ static() {
   ./scripts/ci/patterns.sh
   jactionlint
   bun install --frozen-lockfile
+  tsc --ignoreConfig --noEmit --strict --skipLibCheck --module preserve --target esnext --allowImportingTsExtensions --types node actions/build/*.ts
   node_modules/.bin/zeabur-oss-levels
   ./scripts/check-chart.sh
 }

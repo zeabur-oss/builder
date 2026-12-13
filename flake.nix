@@ -63,8 +63,9 @@
               cargo-nextest
               # Pattern rules (scripts/ci/patterns.sh)
               ripgrep
-              python3
               yq-go
+              nodejs_24
+              typescript
 
               # Kubernetes and BuildKit integration tests
               kind
