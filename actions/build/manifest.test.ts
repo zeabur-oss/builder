@@ -102,7 +102,7 @@ test("reuse a compatible plan unless a refresh or another builder is requested",
   assert.ok(job().plan.savePlan);
 });
 
-test("automatic mode uses the event branch and detects a root Dockerfile", () => {
+test("automatic and agent modes use a root Dockerfile on the event branch", () => {
   const { env, job } = fixture();
   env.GITHUB_REF = "refs/heads/feature/a";
   env.GITHUB_REF_NAME = "feature/a";
@@ -118,6 +118,10 @@ test("automatic mode uses the event branch and detects a root Dockerfile", () =>
       assert.equal(output.repository, "ghcr.io/acme/app");
       assert.deepEqual(output.tags, [env.GITHUB_SHA, "latest"]);
     }
+    env.MODE = "agent";
+    assert.equal(defaultBuild(env).spec.builderRef, "dockerfile");
+    rmSync("Dockerfile");
+    assert.equal(defaultBuild(env).spec.builderRef, "agent");
   } finally {
     process.chdir(cwd);
     rmSync(dir, { recursive: true });

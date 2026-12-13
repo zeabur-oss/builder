@@ -160,7 +160,10 @@ export function render(build: Build, env: Env, created: string, images: Images):
 
 export function defaultBuild(env: Env): Build {
   let mode = env.MODE || "auto";
-  if (mode === "auto") mode = statSync("Dockerfile", { throwIfNoEntry: false })?.isFile() ? "dockerfile" : "railpack";
+  const dockerfile = statSync("Dockerfile", { throwIfNoEntry: false })?.isFile();
+  // A root Dockerfile always wins, so the agent never calls a model for an app that has one.
+  if (mode === "auto") mode = dockerfile ? "dockerfile" : "railpack";
+  else if (mode === "agent" && dockerfile) mode = "dockerfile";
   const repo = env.GITHUB_REPOSITORY!.toLowerCase();
   return {
     apiVersion: API, kind: "Build", metadata: { name: "app" },
