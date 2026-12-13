@@ -30,4 +30,5 @@ runs:
         STAGE: build
         STATE_DIR: ${{ inputs.state }}
         BUILD_SECRETS: ${{ inputs.secrets-json }}
+        GHCR_TOKEN: ${{ github.token }}
       run: node "$GITHUB_ACTION_PATH/../build/run.ts"

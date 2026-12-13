@@ -66,10 +66,12 @@ test("credentials stay out of state and the build never receives the model key",
   const env = { MODE: "agent", PROVIDER: "openai", MODEL: "test", GITHUB_REPOSITORY_OWNER: "acme",
     GITHUB_REPOSITORY: "acme/web", GITHUB_RUN_ID: "123", GITHUB_REF: "refs/heads/main", GITHUB_SHA: "a".repeat(40) };
   const keys: string[] = [];
+  const logins: string[] = [];
   const ops = {
     downloadImages: () => ({ "builder-job": "job", "builder-railpack": "railpack" }),
     withDaemon: (_dir: string, task: () => void) => task(),
-    verifyCheckout() {}, login() {},
+    verifyCheckout() {},
+    login(_dir: string, token: string) { logins.push(token); },
     execute(_container: unknown, _dir: string, _secrets: unknown, key: string) { keys.push(key); },
     capture: (args: string[]) => args[1] === "port" ? "127.0.0.1:5001" : "registry",
   };
@@ -82,7 +84,10 @@ test("credentials stay out of state and the build never receives the model key",
   prepare(work, env, secrets, "sample-api-key", "sample-token", ops);
   assert.equal(read().phase, "planned");
   writeFileSync(work + "/termination", JSON.stringify({ digest }));
-  assert.equal(compileImage(work, read(), secrets, ops).image, "127.0.0.1:5001/app@" + digest);
+  const before = logins.length;
+  assert.equal(compileImage(work, read(), secrets, "sample-token", ops).image, "127.0.0.1:5001/app@" + digest);
+  // The build pulls private GHCR base images with the workflow token.
+  assert.deepEqual(logins.slice(before), ["sample-token"]);
   assert.deepEqual(keys, ["sample-api-key", ""]);
-  assert.throws(() => compileImage(work, read(), secrets, ops), /Run plan first/);
+  assert.throws(() => compileImage(work, read(), secrets, "sample-token", ops), /Run plan first/);
 });

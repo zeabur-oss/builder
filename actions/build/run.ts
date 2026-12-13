@@ -92,8 +92,8 @@ export function stagePlan(plan: Plan) {
   return staged;
 }
 
-export function compileImage(work: string, state: State, secrets: Secrets,
-                             ops = { verifyCheckout, capture, withDaemon, execute }) {
+export function compileImage(work: string, state: State, secrets: Secrets, token: string,
+                             ops = { verifyCheckout, capture, withDaemon, execute, login }) {
   check(state.phase === "planned", "Run plan first");
   process.chdir(state.checkout);
   if (!state.archive) ops.verifyCheckout();
@@ -103,6 +103,8 @@ export function compileImage(work: string, state: State, secrets: Secrets,
     const address = ops.capture(["docker", "port", registry, "5000/tcp"]);
     check(/^127\.0\.0\.1:[0-9]+$/.test(address), "Registry must bind only to loopback");
     ops.withDaemon(work, () => withAuth(work, auth => {
+      // Pull private base images with the workflow token; staging pushes need no credentials.
+      if (state.container.env.some(item => item.name === "DOCKER_CONFIG")) ops.login(auth, token);
       ops.execute(state.container, work, secrets, "", state.archive, auth, registry);
     }), registry);
     const result = JSON.parse(readFileSync(work + "/termination", "utf8"));
@@ -164,7 +166,7 @@ function main() {
   check(dirname(work) === root && basename(work).startsWith("zeabur-"), "Use the state output from plan");
   const state: State = JSON.parse(readFileSync(work + "/state.json", "utf8"));
   check(state.revision === env.GITHUB_SHA, "State belongs to a different revision");
-  if (STAGE === "build") return output(compileImage(work, state, secrets));
+  if (STAGE === "build") return output(compileImage(work, state, secrets, GHCR_TOKEN));
   check(STAGE === "publish", "Unknown stage");
   output(publish(work, state, env, GHCR_TOKEN));
 }
