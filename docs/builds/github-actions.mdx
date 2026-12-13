@@ -37,8 +37,10 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@0402088de4fce418b740608056d41147a7514351
+    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@339cd78d9daaf636195cb80a26e7e2ad65424b79
 ```
+
+The example pins the workflow to a reviewed commit. To upgrade, replace the SHA after `@` with the full commit ID of a published Builder release containing the workflow. The workflow verifies that release’s `digests.txt` and uses its image indexes. An unpublished version fails before building.
 
 Push to the default branch and open **Actions → Publish app**. To run it again, choose **Run workflow** on the default branch. Build trusted revisions only. Keep keys and local configuration out of the build context.
 

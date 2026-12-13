@@ -37,8 +37,10 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@0402088de4fce418b740608056d41147a7514351
+    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@339cd78d9daaf636195cb80a26e7e2ad65424b79
 ```
+
+示例将工作流固定在一个提交。要升级，请把 `@` 后的 SHA 换成已发布且包含此工作流的 Builder 完整提交 ID。工作流会验证对应版本的 `digests.txt`，按其中的 digest 下载镜像。版本尚未发布时会在构建前停止。
 
 推送到默认分支后，打开 **Actions → Publish app** 查看结果。也可以点击 **Run workflow**，选择默认分支重新运行。只构建可信的版本，并从构建上下文中排除密钥和本地配置文件。
 
