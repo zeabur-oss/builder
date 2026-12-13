@@ -12,8 +12,6 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 API = "builder.zeabur.com/v1alpha1"
-JOB = "ghcr.io/zeabur-oss/builder-job:0.3.6@sha256:db7c982857b0f4990d3b757c976052025f3ad5d3865c9e00f09c606cfc74589f"
-RAILPACK = "ghcr.io/zeabur-oss/builder-railpack:0.3.6@sha256:d157b49b4e69df1bf399db5efd2a7e8a02bcdb16f9f9a4e6a7391af819b4f6b5"
 FRONTEND = "ghcr.io/railwayapp/railpack-frontend:v0.43.0@sha256:355ef61fae6f2551103cd8b10c710cb07167dd353d561f15c69b8d7ac1c676cc"
 BUILDKIT = "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
 
@@ -23,12 +21,39 @@ def check(ok, message):
         raise ValueError(message)
 
 
+def release_images(digests):
+    """Only accept the two multi-platform indexes, never architecture-specific manifests."""
+    images = {}
+    for name in ("builder-job", "builder-railpack"):
+        records = [line.split() for line in digests.splitlines() if line.split()[:2] == [name, "index"]]
+        check(len(records) == 1 and len(records[0]) == 3, f"Expected one {name} index")
+        image = records[0][2]
+        check(re.fullmatch(rf"ghcr\.io/zeabur-oss/{name}@sha256:[0-9a-f]{{64}}", image),
+              f"Invalid {name} index")
+        images[name] = image
+    return images
+
+
+def download_images(folder, token):
+    version = subprocess.check_output(["yq", ".version", ROOT / "deploy/chart/Chart.yaml"], text=True).strip()
+    tag = "v" + version
+    repo = "zeabur-oss/builder"
+    asset = folder / "digests.txt"
+    auth = {**os.environ, "GH_TOKEN": token}
+    subprocess.run(["gh", "release", "download", tag, "-R", repo, "-p", asset.name, "-O", asset],
+                   env=auth, check=True)
+    subprocess.run(["gh", "release", "verify-asset", tag, asset, "-R", repo], env=auth, check=True)
+    return release_images(asset.read_text())
+
+
 def validate(value, schema, path="spec"):
     """Use the generated CRD's field names, limits and path patterns before mounting anything."""
     if value is None and schema.get("nullable"):
         return
     if isinstance(value, dict):
         fields = schema["properties"]
+        for required in schema.get("required", []):
+            check(required in value, f"Missing {path}.{required}")
         for key, child in value.items():
             check(key in fields, f"Unknown field {path}.{key}")
             validate(child, fields[key], f"{path}.{key}")
@@ -43,12 +68,12 @@ def validate(value, schema, path="spec"):
             check(re.fullmatch(schema["pattern"], value), f"Invalid value at {path}")
 
 
-def builder(name, env):
+def builder(name, env, images):
     spec = {"type": name, "frontend": {"type": "dockerfile.v0"}}
     if name == "railpack":
-        spec.update(railpack={"image": RAILPACK}, frontend={"type": "gateway.v0", "source": FRONTEND})
+        spec.update(railpack={"image": images["builder-railpack"]}, frontend={"type": "gateway.v0", "source": FRONTEND})
     elif name == "agent":
-        spec["agent"] = {"image": JOB, "model": {
+        spec["agent"] = {"image": images["builder-job"], "model": {
             "provider": env["PROVIDER"], "model": env["MODEL"],
             "auth": {"type": "apiKey", "apiKey": {"name": "model", "key": "key"}},
         }}
@@ -57,7 +82,7 @@ def builder(name, env):
     return spec
 
 
-def render(build, env, created):
+def render(build, env, created, images):
     check(build["apiVersion"] == API and build["kind"] == "Build", f"Expected {API} Build")
     spec = build["spec"]
     schema = json.loads(subprocess.check_output([
@@ -76,7 +101,7 @@ def render(build, env, created):
     output = spec.get("output") or {}
     check(not output.get("pushSecretRef"), "GHCR uses github.token, remove output.pushSecretRef")
     image = output.get("image") or f"ghcr.io/{owner}/{name}"
-    check(re.fullmatch(f"ghcr.io/{re.escape(owner)}/[a-z0-9]+(?:[._/-][a-z0-9]+)*", image),
+    check(re.fullmatch(rf"ghcr\.io/{re.escape(owner)}/[a-z0-9]+(?:[._/-][a-z0-9]+)*", image),
           "output.image must be an untagged GHCR repository of the caller's owner")
     source = spec["source"]
     run = {"buildRef": name}
@@ -104,7 +129,7 @@ def render(build, env, created):
         "name": f"{name[:38]}-{env['GITHUB_RUN_ID']}", "namespace": ns,
         "uid": env["GITHUB_RUN_ID"], "creationTimestamp": created,
     }}
-    payload = [build, resource, builder(spec["builderRef"], env), image, JOB,
+    payload = [build, resource, builder(spec["builderRef"], env, images), image, images["builder-job"],
                f"https://github.com/{env['GITHUB_REPOSITORY']}"]
     return json.loads(subprocess.check_output([ROOT / "target/debug/examples/actions"],
                                              input=json.dumps(payload).encode()))
@@ -208,9 +233,10 @@ def main():
         sha = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         check(sha == env["GITHUB_SHA"], "Check out the exact event commit")
     created = datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds")
-    job = render(build, env, created)
     with tempfile.TemporaryDirectory(dir=env["RUNNER_TEMP"]) as folder:
-        result = build_job(job, Path(folder), secrets, key, token, archive)
+        work = Path(folder)
+        job = render(build, env, created, download_images(work, token))
+        result = build_job(job, work, secrets, key, token, archive)
     digest = result["digest"]
     check(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid image digest")
     annotations = job["metadata"]["annotations"]
