@@ -12,7 +12,7 @@ description: 在 GitHub 托管的 Linux runner 上构建应用并发布到 GHCR�
 ```text
 请用 Zeabur Builder 为这个仓库初始化 GitHub CI/CD。先检查已有工作流、默认分支、应用入口、依赖、锁文件、Dockerfile、.dockerignore 和测试。保留现有检查。如果有多个服务，请先问我要发布哪一个。如果无法判断服务器架构或端口，再问我。
 
-阅读 https://oss.zeabur.com/zh-CN/docs/builder/builds/github-actions/ ，核对 zeabur-oss/builder 的实现，固定到已审核的完整提交 SHA。在 .github/workflows/ 中创建最小可用的工作流。先运行项目测试，通过后才发布。优先使用已有的 Dockerfile，否则用 Railpack。不要启用模型。支持手动运行和默认分支推送，监控应用、共享依赖、锁文件和构建配置。分别说明哪些变更会触发构建、构建上下文包含哪些文件。不要将 paths 当成构建目录。如果 monorepo 需要改用子目录，先确认固定的版本支持此功能。
+阅读 https://oss.zeabur.com/zh-CN/docs/builder/builds/github-actions/ ，核对 zeabur-oss/builder 的实现，固定到已审核的完整 vX.Y.Z 发布标签。在 .github/workflows/ 中创建最小可用的工作流。先运行项目测试，通过后才发布。优先使用已有的 Dockerfile，否则用 Railpack。不要启用模型。支持手动运行和默认分支推送，监控应用、共享依赖、锁文件和构建配置。分别说明哪些变更会触发构建、构建上下文包含哪些文件。不要将 paths 当成构建目录。如果 monorepo 需要改用子目录，请参考 github-actions-build 教程设置 contextDir。
 
 只有发布任务使用内置 GITHUB_TOKEN 的 contents: read 和 packages: write。不要显示密钥、从 PR 发布或授予集群权限。检查软件包和标签是否重名，验证 YAML 并运行 actionlint。推送或发布前，给我看 diff、预期的 GHCR 镜像地址和还需配置的项目。
 
@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
 ```
 
 官网示例使用与文档相同的 Builder 发布标签。首次发布前，示例会固定在已测试的提交。升级时把 `@` 后的内容换成目标版本的标签。工作流会先验证该版本的 `digests.txt`，再运行 Builder 镜像。
@@ -66,6 +66,8 @@ on:
 ```
 
 推送必须同时满足分支和[路径条件](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore)才会触发。手动运行不受路径限制。`paths` 只决定何时运行，工作流仍以仓库根目录为构建上下文。
+
+要使用子目录或其他 registry，请参阅 [分步运行 Build](./github-actions-build.mdx)。
 
 ## 部署镜像
 

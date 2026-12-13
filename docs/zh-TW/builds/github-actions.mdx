@@ -12,7 +12,7 @@ description: 讓 GitHub 的 Linux runner 建置應用程式，將映像檔發佈
 ```text
 請用 Zeabur Builder 幫這個儲存庫初始化 GitHub CI/CD。先閱讀現有工作流程、預設分支、應用程式進入點、相依套件、鎖定檔、Dockerfile、.dockerignore 和測試。保留原本的檢查。若有多個服務，請先問我要發佈哪一個。無法判斷主機架構或連接埠時再問我。
 
-閱讀 https://oss.zeabur.com/zh-TW/docs/builder/builds/github-actions/ ，核對 zeabur-oss/builder 的實作，固定到已審閱的完整 commit SHA。在 .github/workflows/ 建立最小可用的工作流程。先跑專案測試，通過才發佈。優先用現有 Dockerfile，否則用 Railpack。不要啟用模型。支援手動執行和預設分支推送，監看應用程式、共用套件、鎖定檔與建置設定。分別說明哪些變更會觸發建置、哪些檔案能進入建置目錄。不要把 paths 當成建置目錄。若 monorepo 需要改用子目錄，先確認固定的版本有支援。
+閱讀 https://oss.zeabur.com/zh-TW/docs/builder/builds/github-actions/ ，核對 zeabur-oss/builder 的實作，固定到已審閱的完整 vX.Y.Z 發行標籤。在 .github/workflows/ 建立最小可用的工作流程。先跑專案測試，通過才發佈。優先用現有 Dockerfile，否則用 Railpack。不要啟用模型。支援手動執行和預設分支推送，監看應用程式、共用套件、鎖定檔與建置設定。分別說明哪些變更會觸發建置、哪些檔案能進入建置目錄。不要把 paths 當成建置目錄。若 monorepo 需要改用子目錄，請參考 github-actions-build 教學設定 contextDir。
 
 只有發佈工作使用內建 GITHUB_TOKEN 的 contents: read 和 packages: write。不要顯示密鑰、從 PR 發佈或授予叢集權限。檢查套件和標籤是否撞名，驗證 YAML 並跑 actionlint。推送或發佈前，讓我看 diff、預期的 GHCR 映像檔名稱和還需要設定的項目。
 
@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
 ```
 
 官網範例使用與文件相同的 Builder 發行標籤。首次發行前，範例會固定在已測試的提交。升級時把 `@` 後的內容換成要使用的發行標籤。工作流程會先驗證該版本的 `digests.txt`，再執行 Builder 映像檔。
@@ -66,6 +66,8 @@ on:
 ```
 
 推送要同時符合分支和[路徑條件](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore)才會觸發。手動執行不受路徑限制。`paths` 只決定何時執行，這份工作流程仍以儲存庫根目錄建置。
+
+要改用子目錄或其他 registry，請參閱 [分步執行 Build](./github-actions-build.mdx)。
 
 ## 部署映像檔
 

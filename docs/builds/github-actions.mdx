@@ -12,7 +12,7 @@ Paste this into a coding agent with access to your repository. The agent prepare
 ```text
 Initialize GitHub CI/CD for this repository with Zeabur Builder. Inspect the existing workflows, default branch, app entry points, manifests, lockfiles, Dockerfiles, .dockerignore and tests first. Keep existing checks. If several services are plausible, ask which to publish. Confirm the server architecture and port if you cannot infer them.
 
-Read https://oss.zeabur.com/docs/builder/builds/github-actions/ and verify the workflow at a reviewed, pinned commit of zeabur-oss/builder. Create a minimal workflow in .github/workflows/. Run the project's tests before publishing. Use the existing Dockerfile or Railpack. Do not enable model calls. Add manual dispatch and default-branch push filters covering app files, shared dependencies, lockfiles and build configuration. Explain which changes trigger a build and which files enter the build context. Never treat paths as the context directory. If a monorepo needs a different context, verify support at the pinned revision before proceeding.
+Read https://oss.zeabur.com/docs/builder/builds/github-actions/ and verify the workflow at a reviewed, full vX.Y.Z release tag of zeabur-oss/builder. Create a minimal workflow in .github/workflows/. Run the project's tests before publishing. Use the existing Dockerfile or Railpack. Do not enable model calls. Add manual dispatch and default-branch push filters covering app files, shared dependencies, lockfiles and build configuration. Explain which changes trigger a build and which files enter the build context. Never treat paths as the context directory. If a monorepo needs a different context, use the github-actions-build guide to configure contextDir.
 
 Use the built-in GITHUB_TOKEN with contents: read and packages: write only for publishing. Do not expose secrets, publish from pull requests, or grant cluster access. Check for existing package and tag collisions. Validate YAML and run actionlint. Show the diff, expected GHCR reference and remaining setup before pushing or publishing.
 
@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
 ```
 
 The published guide uses its matching Builder release tag. Before the first release, the example pins a tested commit. When upgrading, change the reference after `@` to the desired published version. The workflow verifies the release’s `digests.txt` before running the Builder images.
@@ -66,6 +66,8 @@ on:
 ```
 
 Pushes must match both the branch and the [path filters](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore). Manual runs ignore the paths. Filtering changes when the job runs. The build context remains the repository root.
+
+For a different context or registry, see [Run a Build in three steps](./github-actions-build.mdx).
 
 ## Deploy the image
 

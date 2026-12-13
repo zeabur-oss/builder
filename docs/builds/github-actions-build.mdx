@@ -1,0 +1,88 @@
+---
+title: Run a Build in three steps
+description: Use the Build manifest in GitHub Actions, test the local image and choose a destination registry.
+---
+
+For a single app at the repository root, use [Build with GitHub Actions](./github-actions.mdx). To build a subdirectory or run tests before publishing, use the three actions below in the **same job**. They share a directory and a loopback registry on the runner.
+
+## Choose the build context
+
+Save this as `.github/build.yaml`. Replace `acme/shop` with the checked-out repository. This builds `apps/web/docker/Containerfile` with `apps/web` as the Docker context. To use Railpack, set `builderRef: railpack` and remove `dockerfile`.
+
+```yaml
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: shop-web
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/shop
+    contextDir: apps/web
+    dockerfile: docker/Containerfile
+  builderRef: dockerfile
+  output:
+    tagTemplate: 'web-{{.ShortSHA}}'
+    extraTags: [latest]
+```
+
+## Choose when to build
+
+Save this as `.github/workflows/web.yml`. Replace `main` with the default branch. For ARM64, change the runner to `ubuntu-26.04-arm`. The first step after checkout compiles the job renderer on the runner.
+
+```yaml
+name: Build web
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/web/**'
+      - '.github/build.yaml'
+      - '.github/workflows/web.yml'
+
+permissions: {}
+jobs:
+  web:
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zeabur-oss/builder/actions/plan@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
+        id: plan
+        with:
+          manifest: .github/build.yaml
+      - uses: zeabur-oss/builder/actions/build@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
+        id: build
+        with:
+          state: ${{ steps.plan.outputs.state }}
+      - name: Check the image before publishing
+        env:
+          IMAGE: ${{ steps.build.outputs.image }}
+        run: |
+          docker pull "$IMAGE"
+          docker image inspect "$IMAGE" --format '{{.Config.User}}'
+      - uses: zeabur-oss/builder/actions/publish@a3609d4beb34d2f9ebd5aaff21cb8dae0acfa47e
+        id: publish
+        with:
+          state: ${{ steps.build.outputs.state }}
+```
+
+GitHub handles triggers, concurrency and history. The Build CR has no `watchPaths` field. Adding `shared/**` to `on.push.paths` makes changes there trigger the job, but Docker still cannot copy files outside `apps/web`. If the build needs shared files, remove `contextDir`, set `dockerfile: apps/web/docker/Containerfile` and adjust the Dockerfile’s COPY paths for the repository root.
+
+## Control publication
+
+The build step stages an image locally. Add tests before publish. A failing step prevents publication. By default this example pushes `ghcr.io/acme/shop-web` with the tags `web-<short SHA>` and `latest`. Use `steps.publish.outputs.image` for deployment and `steps.publish.outputs.digest` for provenance. The action does not create an attestation automatically.
+
+For another registry, sign in with Docker before publish. Add `image: registry.example.com/team/web` and `auth: docker` beside the publish step’s `state`. Omit the tag. Use an isolated Docker configuration with inline credentials. The publishing container cannot invoke host credential helpers.
+
+## Reuse plans and pass secrets
+
+For a matching GHCR repository and builder, persist the JSON from `steps.publish.outputs.plan` and pass it as the next plan step’s `plan` input. The runner directory in `state` cannot be reused across jobs. A custom destination does not return a reusable plan.
+
+Map `spec.env[].valueFrom.secretKeyRef` by name and key using the `secrets-json` input on plan and build, for example a GitHub secret containing `{"npm":{"token":"…"}}`. For `builderRef: agent`, pass `provider`, `model` and `model-key` to plan only. Read [the model configuration guide](./github-actions-agent.mdx) first.
