@@ -21,6 +21,11 @@ name = "prepare-release"
 [[workflows.steps]]
 type = "PrepareRelease"
 
+[[workflows.steps]]
+type = "Command"
+command = "bash scripts/release-action-refs.sh v$version"
+variables = { "$version" = "Version" }
+
 [[workflows]]
 name = "document-change"
 

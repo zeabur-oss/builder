@@ -47,6 +47,7 @@ jobs:
           crate=$(cargo metadata --locked --no-deps --format-version 1 |
             jq -r '.packages[] | select(.name == "zeabur-builder") | .version')
           chart=$(sed -n 's/^version: *//p' deploy/chart/Chart.yaml)
+          bash scripts/release-action-refs.sh "$VERSION" --check
           bun x zeabur-oss-release check-tag "$VERSION" --changelog CHANGELOG.md \
             --version "$crate" --version "$chart" ${{ github.event_name != 'push' && '--rehearsal' || '' }}
 

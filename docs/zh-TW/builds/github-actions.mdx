@@ -40,7 +40,7 @@ jobs:
     uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@d131c1fccde522c1b35f3c65892cefa82875d79f
 ```
 
-範例把工作流程固定在一個提交。要升級時，請把 `@` 後的 SHA 換成已發行且包含此工作流程的 Builder 完整提交識別碼。工作流程會驗證對應版本的 `digests.txt`，依照其中的 digest 下載映像檔。版本尚未發行時會在建置前停止。
+此工作流程首次發行後，官網範例會使用像 `@0.3` 的標籤，自動跟進 0.3 系列最新的穩定修補版。升級到另一個系列時再改標籤。要固定版本或組織要求固定版本時，請用完整的 commit SHA。Builder 會另外驗證發行映像檔。
 
 推送到預設分支後，到 **Actions → Publish app** 查看結果。也可按 **Run workflow**，選預設分支重新執行。請只建置可信任的版本，並從建置內容排除金鑰和本機設定檔。
 
