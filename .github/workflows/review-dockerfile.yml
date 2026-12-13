@@ -1,0 +1,154 @@
+name: Review the Dockerfile
+
+# Reusable: checks on a GitHub-hosted runner that the calling repository's root Dockerfile still
+# builds. If it fails, the agent gets the failure and fixes it. If there is none, the agent writes
+# one. Either way the agent trial-builds its Dockerfile, and create-pull-request proposes it on a
+# branch for a person to review and merge. Nothing is published and the default branch is never
+# pushed to. The plan action of this workflow's own revision does the work (actions/plan), with
+# the Builder release images of that revision's chart version.
+on:
+  workflow_call:
+    inputs:
+      provider:
+        description: The agent's model provider
+        type: string
+        required: true
+      model:
+        description: The agent's model, with tool support
+        type: string
+        required: true
+      architecture:
+        description: Native Linux target (amd64 or arm64)
+        type: string
+        default: amd64
+      cache:
+        description: Keep buildkitd's state in the Actions cache, saved only by the default branch
+        type: boolean
+        default: true
+      branch:
+        description: The pull request's branch
+        type: string
+        default: zeabur/dockerfile
+    secrets:
+      model_key:
+        required: false
+      token:
+        description: >-
+          Opens the pull request instead of the workflow token, so that the repository's own
+          workflows run on it
+        required: false
+    outputs:
+      review:
+        description: passed when the Dockerfile still builds, proposed when a pull request proposes one
+        value: ${{ jobs.review.outputs.review }}
+      pull-request:
+        description: The pull request's URL, for a proposal
+        value: ${{ jobs.review.outputs.pull-request }}
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: write # the pull request's branch
+      pull-requests: write
+    runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
+    concurrency:
+      group: zeabur-review-${{ github.repository }}-${{ github.workflow }}-${{ inputs.architecture }}
+      cancel-in-progress: true
+    timeout-minutes: 45
+    outputs:
+      review: ${{ steps.plan.outputs.review }}
+      pull-request: ${{ steps.pr.outputs.pull-request-url }}
+    steps:
+      - name: Check the review source
+        env:
+          ARCH: ${{ inputs.architecture }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          case "$ARCH" in amd64|arm64) ;; *) echo "::error::Expected amd64 or arm64"; exit 1 ;; esac
+          if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
+            echo "::error::Run this workflow from the default branch."
+            exit 1
+          fi
+
+      - name: Check out the app
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: app
+          # As the cluster's fetch step does: submodules at the commits the tree records.
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Check out the actions at this workflow's revision
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: .zeabur-builder
+          persist-credentials: false
+
+      - name: Review
+        id: plan
+        uses: ./.zeabur-builder/actions/plan
+        with:
+          path: app
+          review: 'true'
+          provider: ${{ inputs.provider }}
+          model: ${{ inputs.model }}
+          model-key: ${{ secrets.model_key }}
+          cache: ${{ inputs.cache }}
+
+      # As the build action does: only the default branch saves, under the key plan restored.
+      - name: Save buildkitd's state
+        if: steps.plan.outputs.cache != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.plan.outputs.cache }}
+          key: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+
+      # The proposal replaces the root Dockerfile and Dockerfile.dockerignore, which the agent
+      # writes with the rules its trial builds used, credential rules among them.
+      - name: Put the proposal in the checkout
+        id: proposal
+        if: steps.plan.outputs.review == 'proposed'
+        env:
+          DOCKERFILE: ${{ steps.plan.outputs.dockerfile }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          proposal=$(dirname -- "$DOCKERFILE")
+          paths=Dockerfile
+          cp -- "$proposal/Dockerfile" app/Dockerfile
+          if [[ -f $proposal/Dockerfile.dockerignore ]]; then
+            cp -- "$proposal/Dockerfile.dockerignore" app/Dockerfile.dockerignore
+            paths+=$'\n'Dockerfile.dockerignore
+          fi
+          {
+            echo 'paths<<EOF'
+            echo "$paths"
+            echo 'EOF'
+          } >>"$GITHUB_OUTPUT"
+          body="$RUNNER_TEMP/zeabur-review-body.md"
+          {
+            echo "The root Dockerfile no longer builds, or the repository has none. A model wrote"
+            echo "this Dockerfile and trial-built it on a runner. The [review run]($RUN_URL) shows"
+            echo "the failure it was given and the trial build."
+            echo
+            echo 'Review it before merging: a Dockerfile runs commands at build time and decides'
+            echo 'what the image contains, which user it runs as and which port it exposes.'
+          } >"$body"
+          echo "body=$body" >>"$GITHUB_OUTPUT"
+
+      - name: Open a pull request
+        id: pr
+        if: steps.plan.outputs.review == 'proposed'
+        uses: peter-evans/create-pull-request@3ffccacd46053766916f087ce41d627c0b8cf2d1 # v8.1.3
+        with:
+          path: app
+          token: ${{ secrets.token || github.token }}
+          add-paths: ${{ steps.proposal.outputs.paths }}
+          branch: ${{ inputs.branch }}
+          delete-branch: true
+          commit-message: 'build: propose a Dockerfile that builds'
+          title: 'build: propose a Dockerfile that builds'
+          body-path: ${{ steps.proposal.outputs.body }}

@@ -1163,6 +1163,7 @@ fn steps_on_a_buildkitd_without_tls() {
             job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
             git_credentials: false,
             saved_plan: None,
+            review: false,
         })
         .unwrap();
         let plan = steps.plan.as_ref().unwrap();
@@ -1193,10 +1194,45 @@ fn steps_on_a_buildkitd_without_tls() {
         job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
         git_credentials: false,
         saved_plan: None,
+        review: false,
     })
     .unwrap();
     assert!(steps.plan.unwrap().args.contains(&Arg::Env {
         prefix: "NPM_TOKEN=".to_owned(),
         var: "ZB_SECRET_NPM_TOKEN".to_owned(),
     }));
+}
+
+/// Only a review run asks the agent to trial-build and fix the repository's Dockerfile. The
+/// cluster's Job takes it as is.
+#[test]
+fn only_a_review_run_passes_review_to_the_agent() {
+    let run = build_run();
+    let build = build("https://github.com/acme/web", None, Vec::new());
+    let tags = tags();
+    let builder = agent();
+    let plan_args = |review: bool| {
+        let steps = steps::steps(&RunInputs {
+            build_run: &run,
+            build: &build,
+            builder: &builder,
+            image: "ghcr.io/acme/web",
+            registry: "ghcr.io",
+            registry_ca: None,
+            registry_http: false,
+            tags: &tags,
+            buildkit: Buildkit::Plain {
+                addr: "unix:///run/buildkit/buildkitd.sock",
+            },
+            job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+            git_credentials: false,
+            saved_plan: None,
+            review,
+        })
+        .unwrap();
+        steps.plan.unwrap().args
+    };
+    let review = Arg::Raw("--review".to_owned());
+    assert!(plan_args(true).contains(&review));
+    assert!(!plan_args(false).contains(&review));
 }

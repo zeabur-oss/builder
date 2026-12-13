@@ -19,6 +19,7 @@
 mod cache;
 mod docker;
 mod manifest;
+mod proposal;
 
 use std::fmt::Write as _;
 use std::io::{self, Write as _};
@@ -32,6 +33,7 @@ use std::{fs, thread};
 use clap::{Parser, Subcommand, ValueEnum};
 use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
+use zeabur_builder_core::plan::{Info, Source};
 use zeabur_builder_core::result::{BuildResult, Outcome, is_digest};
 use zeabur_builder_jobspec::run;
 use zeabur_builder_jobspec::steps::{self, Buildkit, Mount, RunInputs, Step, Steps};
@@ -96,6 +98,10 @@ struct PlanArgs {
     /// The agent's model.
     #[arg(long, default_value = "")]
     model: String,
+    /// Review the root Dockerfile instead of building: the agent trial-builds it and keeps it
+    /// while it builds, else proposes a fix. With none, it proposes one. Nothing is published.
+    #[arg(long, conflicts_with_all = ["manifest", "mode"])]
+    review: bool,
     /// Run buildkitd on the state in `RUNNER_TEMP/zeabur-buildkit`, unpacked from
     /// `RUNNER_TEMP/zeabur-buildkit.tar` if the Actions cache restored one ([`cache`]).
     #[arg(long)]
@@ -144,6 +150,9 @@ struct State {
     cache: Option<PathBuf>,
     /// Whether `build` packs that state for the Actions cache to save.
     save_cache: bool,
+    /// Whether this is a review (`plan --review`), which proposes and never publishes.
+    #[serde(default)]
+    review: bool,
     /// After `build`: the loopback registry's container, its address and the image digest.
     built: Option<Built>,
 }
@@ -214,9 +223,10 @@ fn event() -> Result<Event, Failure> {
         run_id: var("GITHUB_RUN_ID")?,
         name: var("GITHUB_EVENT_NAME")?,
     };
-    if event.name != "push" && event.name != "workflow_dispatch" {
+    // A schedule runs on the default branch's latest commit, as a push to it does.
+    if !["push", "workflow_dispatch", "schedule"].contains(&event.name.as_str()) {
         return Err(Failure::new(
-            "run on a push or a manual run, never on a pull request",
+            "run on a push, a schedule or a manual run, never on a pull request",
         ));
     }
     Ok(event)
@@ -463,8 +473,12 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
     let event = event()?;
     let source = args.source.canonicalize()?;
     verify_checkout(&source, &event.sha)?;
+    let review = args.review;
     let mut build = if let Some(path) = &args.manifest {
         manifest::parse(&fs::read_to_string(path)?)?
+    } else if review {
+        // The agent trial-builds the root Dockerfile itself.
+        manifest::default_build(&event, "agent")
     } else {
         let has_dockerfile = source.join("Dockerfile").is_file();
         manifest::default_build(&event, manifest::builder_ref(args.mode, has_dockerfile))
@@ -505,6 +519,7 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
         job_image: &images.job,
         git_credentials: false,
         saved_plan: None,
+        review,
     })?;
 
     let work = work_dir(&event.run_id)?;
@@ -513,29 +528,22 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
     } else {
         None
     };
-    for dir in [
-        "workspace/plan",
-        "workspace/out",
-        "workspace/src",
-        "socket",
-        "build-plan",
-    ] {
-        fs::create_dir_all(work.join(dir))?;
-    }
-    fs::write(work.join("termination"), "")?;
+    prepare(&work)?;
     if let Some(step) = &steps.plan {
         let layout = layout(&work, &source, None)?;
         let secrets = secrets()?;
         if step.mounts.contains(&Mount::BuildkitSocket) {
             with_daemon(&work, &images.job, None, kept.as_deref(), || {
                 run_step(step, &layout, &secrets)
-            })?;
+            })
+            .map_err(|e| agent_stopped(&work).unwrap_or(e))?;
         } else {
             run_step(step, &layout, &secrets)?;
         }
     }
     let builder_ref = build.spec.builder_ref.clone();
     let save_cache = kept.is_some() && cache::saves(&event);
+    let packed = kept.clone().filter(|_| review && save_cache);
     save(
         &work,
         &State {
@@ -547,14 +555,115 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
             steps,
             job_image: images.job,
             save_cache,
+            review,
             cache: kept,
             built: None,
         },
     )?;
-    Ok(vec![
-        ("state", work.display().to_string()),
-        ("builder", builder_ref),
-    ])
+    let mut outputs = vec![("state", work.display().to_string())];
+    outputs.extend(agent_outputs(&work, &builder_ref, review)?);
+    // A review builds nothing after plan, so plan packs the state its trial builds left.
+    if let Some(kept) = packed {
+        outputs.push(("cache", pack_cache(&kept)?.display().to_string()));
+    }
+    outputs.push(("builder", builder_ref));
+    Ok(outputs)
+}
+
+/// Creates the directories the steps mount in `work`, and an empty termination log.
+fn prepare(work: &Path) -> Result<(), Failure> {
+    for dir in [
+        "workspace/plan",
+        "workspace/out",
+        "workspace/src",
+        "socket",
+        "build-plan",
+    ] {
+        fs::create_dir_all(work.join(dir))?;
+    }
+    Ok(fs::write(work.join("termination"), "")?)
+}
+
+/// For an agent run, the proposal's `dockerfile`. For a review, also `review`: `passed` when the
+/// repository's Dockerfile still builds, else `proposed`.
+fn agent_outputs(work: &Path, builder_ref: &str, review: bool) -> Result<Outputs, Failure> {
+    if review && plan_source(work)? == Some(Source::Repository) {
+        summarize(proposal::STILL_BUILDS)?;
+        return Ok(vec![("review", "passed".to_owned())]);
+    }
+    if builder_ref != "agent" {
+        return Ok(Vec::new());
+    }
+    let dockerfile = propose(work, review)?;
+    let mut outputs = vec![("dockerfile", dockerfile.display().to_string())];
+    if review {
+        outputs.push(("review", "proposed".to_owned()));
+    }
+    Ok(outputs)
+}
+
+/// The agent's plan file `name`, if the agent's container left a regular file there. A link must
+/// not make us read elsewhere.
+fn plan_file(work: &Path, name: &str) -> Result<Option<String>, Failure> {
+    let path = work.join("workspace/plan").join(name);
+    match fs::symlink_metadata(&path) {
+        Ok(meta) if meta.is_file() => Ok(Some(fs::read_to_string(path)?)),
+        Ok(_) => Err(Failure::new(format!("the agent's {name} is not a file"))),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.into()),
+    }
+}
+
+/// Why the agent stopped without a Dockerfile, from its `info.json`, if it says.
+fn agent_stopped(work: &Path) -> Option<Failure> {
+    let info = Info::decode(plan_file(work, "info.json").ok()??.trim()).ok()?;
+    let reason = info.reason?;
+    let detail = info.detail.unwrap_or_default();
+    Some(Failure::new(format!(
+        "the agent stopped ({reason:?}): {detail}"
+    )))
+}
+
+/// Where the agent's Dockerfile came from, from its `info.json`.
+fn plan_source(work: &Path) -> Result<Option<Source>, Failure> {
+    let info = plan_file(work, "info.json")?.unwrap_or_default();
+    Info::decode(info.trim())
+        .map(|info| info.source)
+        .map_err(|e| Failure::new(format!("cannot read the agent's info.json: {e}")))
+}
+
+/// Appends `text` to the job summary, when there is one.
+fn summarize(text: &str) -> Result<(), Failure> {
+    if let Ok(path) = std::env::var("GITHUB_STEP_SUMMARY") {
+        let mut file = fs::OpenOptions::new().append(true).open(path)?;
+        file.write_all(text.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Copies the agent's Dockerfile, and its ignore rules if any, out of the plan into
+/// `work/proposal`, and shows them in the job summary, as a proposal under review or as what
+/// this run publishes. Returns the Dockerfile's path.
+fn propose(work: &Path, review: bool) -> Result<PathBuf, Failure> {
+    let out = work.join("proposal");
+    fs::create_dir_all(&out)?;
+    let mut files = Vec::new();
+    for name in proposal::FILES {
+        if let Some(content) = plan_file(work, name)? {
+            fs::write(out.join(name), &content)?;
+            files.push((name, content));
+        }
+    }
+    if files.first().is_none_or(|(name, _)| *name != "Dockerfile") {
+        return Err(Failure::new("the agent wrote no Dockerfile"));
+    }
+    let intro = if review {
+        proposal::PROPOSED
+    } else {
+        proposal::UNREVIEWED
+    };
+    summarize(&proposal::summary(intro, &files))?;
+    Ok(out.join("Dockerfile"))
 }
 
 fn build(state_dir: &Path) -> Result<Outputs, Failure> {
@@ -701,6 +810,9 @@ fn registry_host(repository: &str) -> Option<&str> {
 
 fn publish(args: &PublishArgs) -> Result<Outputs, Failure> {
     let (work, state) = load(&args.state)?;
+    if state.review {
+        return Err(Failure::new(proposal::NOT_PUBLISHED));
+    }
     let Some(built) = &state.built else {
         return Err(Failure::new("run build first"));
     };
@@ -791,3 +903,6 @@ fn write_outputs(outputs: &Outputs) -> Result<(), Failure> {
         Err(_) => Ok(io::stdout().write_all(text.as_bytes())?),
     }
 }
+
+#[cfg(test)]
+mod tests;

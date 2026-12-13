@@ -65,7 +65,7 @@ pub(crate) struct Event {
     pub(crate) default_branch: String,
     /// `GITHUB_RUN_ID`.
     pub(crate) run_id: String,
-    /// `push` or `workflow_dispatch`.
+    /// `push`, `schedule` or `workflow_dispatch`.
     pub(crate) name: String,
 }
 

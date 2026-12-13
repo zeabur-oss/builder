@@ -222,6 +222,7 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         job_image: inputs.job_image,
         git_credentials: !matches!(inputs.git_auth, GitAuth::Anonymous),
         saved_plan: inputs.saved_plan,
+        review: false,
     })?;
 
     let labels = BTreeMap::from([

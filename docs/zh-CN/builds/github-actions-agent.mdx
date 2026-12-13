@@ -1,22 +1,96 @@
 ---
 title: 在 GitHub Actions 中运行 AI 构建器
-description: 让模型编写 Dockerfile，交给 BuildKit 试构建，再将镜像发布到 GHCR。
+description: 让模型编写或修复 Dockerfile，交给 BuildKit 试构建，再通过 Pull Request 审阅或直接发布。
 ---
 
 先试试 [Dockerfile 或 Railpack](./github-actions.mdx)，两者都不会调用模型。如果需要自定义构建流程，希望 AI 帮你编写 Dockerfile，再选择 Agent。
 
-根目录已有 Dockerfile 时直接使用，跳过模型。否则 Agent 会读取源代码、生成 Dockerfile，并交给 BuildKit 试构建。试构建失败就停止发布。检查日志中的 Dockerfile 并提交到仓库，以后就能省去模型调用。
+Agent 会读取源代码、编写 Dockerfile，并交给 BuildKit 试构建。它写出的 Dockerfile 有两种用法：
+
+- **审阅模式**（推荐）：定时工作流定期检查根目录的 Dockerfile 是否还能构建。构建失败时，Agent 会根据错误修复。没有 Dockerfile 时，Agent 会写一份。新的 Dockerfile 以 Pull Request 提交。合并前不会发布任何内容，合并后由标准工作流构建，不再调用模型。
+- **Agent 模式**：发布工作流直接编写 Dockerfile 并立即发布镜像，不经审阅。
 
 ## 配置模型
 
 在**应用仓库**打开 **Settings → Secrets and variables → Actions**。在 **Variables** 中设置 `BUILDER_PROVIDER`（`anthropic`、`openai`、`gcp.gemini` 或 `openrouter`）和 `BUILDER_MODEL`（支持工具调用的模型 ID）。在 **Secrets** 中将供应商密钥保存为 `BUILDER_MODEL_KEY`。供应商可能收到源代码和构建日志，并按用量收费。只运行可信的版本。
 
-## 手动运行一次
+## 用 Pull Request 审阅 Dockerfile
+
+在默认分支将以下内容保存为 `.github/workflows/review-dockerfile.yml`。
+
+```yaml
+name: Review the Dockerfile with the AI builder
+# Trial-builds the root Dockerfile every week. If it fails, or there is none, the agent writes one
+# that builds and opens a pull request with it.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions: {}
+
+jobs:
+  review:
+    permissions:
+      contents: write
+      pull-requests: write
+    uses: zeabur-oss/builder/.github/workflows/review-dockerfile.yml@v0.4.0
+    with:
+      provider: ${{ vars.BUILDER_PROVIDER }}
+      model: ${{ vars.BUILDER_MODEL }}
+    secrets:
+      model_key: ${{ secrets.BUILDER_MODEL_KEY }}
+```
+
+在 **Settings → Actions → General** 中允许 GitHub Actions 创建 Pull Request。每次运行都会按 Agent 的规则试构建根目录的 Dockerfile：使用允许的仓库中的官方镜像、不使用 `RUN --network`，且最终阶段不以 root 运行。能够构建时不调用模型，结果为 `review: passed`。否则 Agent 会修复它，并从 `zeabur/dockerfile` 分支创建或更新一个 Pull Request，包含 `Dockerfile` 和 `Dockerfile.dockerignore`。合并前请仔细审阅：Dockerfile 会在构建时执行命令，也决定镜像的内容。
+
+工作流令牌无法触发其他工作流，所以 CI 不会在这个 Pull Request 上运行。如有需要，请把 GitHub App 令牌或具备 contents 和 pull requests 写入权限的 fine-grained 令牌传入 `token` 密钥。要使用其他分支名称，请设置 `branch`。
+
+## 合并后发布到 GHCR
+
+审阅模式只会提出 Dockerfile，不会发布镜像。要在合并后发布，请再添加标准的发布工作流，并把 `mode` 设为 `dockerfile`。在默认分支把下面的内容保存为 `.github/workflows/publish.yml`。如果默认分支不是 `main`，请替换分支名。
+
+```yaml
+name: Publish app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+    with:
+      mode: dockerfile
+```
+
+两个工作流按以下顺序配合：
+
+1. `review-dockerfile.yml` 每周试构建根目录的 Dockerfile。构建失败或没有 Dockerfile 时，Agent 会提交一个 Pull Request。
+2. 你审阅并合并这个 Pull Request。
+3. 默认分支收到推送后，`publish.yml` 用根目录的 Dockerfile 构建镜像，并发布到 GHCR。
+
+`mode: dockerfile` 只使用仓库中的 Dockerfile，不会调用模型，也不需要模型密钥。根目录没有 Dockerfile 或构建失败时，运行就会失败，不会发布任何内容。
+
+## 用 Agent 直接发布
+
+<Callout type="warn">
+
+Agent 模式发布的镜像来自没有人审阅过的 Dockerfile。模型可能写出把凭据复制进镜像层、在构建时执行意外命令，或暴露错误端口的 Dockerfile。每次运行都会重新调用模型，同一个 commit 可能产生不同的镜像。成功后还会更新标准工作流使用的同一个 `latest` 标签。除非能接受这些风险，否则请使用审阅模式。
+
+</Callout>
 
 在默认分支将以下内容保存为 `.github/workflows/publish-agent.yml`。
 
 ```yaml
-name: Try the AI builder
+name: Publish app with the AI builder
+# Publishes an image built from a Dockerfile the model writes, which no one reviews.
+# review-dockerfile.yml proposes it as a pull request instead.
 on:
   workflow_dispatch:
 
@@ -36,8 +110,13 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-打开 **Actions → Try the AI builder → Run workflow**。成功后会更新普通工作流使用的同一个 `latest` 标签。跟踪此标签的服务可能会随之更新。
+打开 **Actions → Publish app with the AI builder → Run workflow**。每次运行分为两个阶段：
+
+1. **规划**：根目录已有 Dockerfile 时直接使用，不调用模型。没有的话，Agent 会编写一份并试构建。Agent 写不出能构建的 Dockerfile 时，运行就会失败，不会发布任何内容。
+2. **构建与发布**：规划成功后，流程与 Dockerfile 模式相同。用这份 Dockerfile 构建镜像，再发布到 GHCR。
+
+Agent 写的 Dockerfile 会显示在 job summary 中。把它提交到仓库，之后的运行就会直接使用，不再调用模型。
 
 ## 让编程助手调整工作流
 
-> 保留默认的 Dockerfile 和 Railpack 工作流，另外添加手动运行的 Agent 示例。请确认服务器架构，选择支持工具调用的模型。把代码发送给外部供应商前先问我。只引用密钥名。运行前让我看 diff，说明会更新哪个标签。
+> 保留默认的 Dockerfile 和 Railpack 工作流，另外添加定期用 Agent 审阅 Dockerfile 的工作流，构建失败时创建 Pull Request。请确认服务器架构，选择支持工具调用的模型。把源代码发送给外部供应商前先问我。只引用密钥名称。运行前让我看 diff。

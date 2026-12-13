@@ -1,4 +1,6 @@
 name: Publish app with the AI builder
+# Publishes an image built from a Dockerfile the model writes, which no one reviews.
+# review-dockerfile.yml proposes it as a pull request instead.
 on:
   workflow_dispatch:
 

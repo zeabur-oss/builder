@@ -104,6 +104,9 @@ pub struct RunInputs<'a> {
     pub git_credentials: bool,
     /// The digest of the saved plan in `image` to restore instead of running the planner.
     pub saved_plan: Option<&'a str>,
+    /// Whether the agent reviews the repository's Dockerfile (`--review`): trial-builds it and
+    /// fixes it if it fails, instead of taking it as is. Only GitHub Actions' review mode sets it.
+    pub review: bool,
 }
 
 /// The steps of one run, in order.
@@ -578,6 +581,9 @@ fn agent_step(inputs: &RunInputs<'_>, agent: &AgentPlanner, context: &str) -> St
             Arg::Raw("--base-url".to_owned()),
             Arg::Value(base_url.clone()),
         ]);
+    }
+    if inputs.review {
+        args.push(Arg::Raw("--review".to_owned()));
     }
     // Trial builds get the build variables as the final build does; the agent keeps their
     // values out of what the model reads.

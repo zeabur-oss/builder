@@ -27,6 +27,12 @@ inputs:
       Keep buildkitd's state (layers and cache mounts) in the Actions cache: true or false.
       Builds of the default branch save it. Other refs only restore it.
     default: 'true'
+  review:
+    description: >-
+      true to review the root Dockerfile instead of building, without a manifest or mode: the
+      agent trial-builds it and proposes a fix if it fails, or one if there is none. Nothing can
+      be published. review-dockerfile.yml sets it.
+    default: 'false'
 outputs:
   state:
     description: State directory for build and publish in this job.
@@ -34,6 +40,19 @@ outputs:
   builder:
     description: dockerfile, railpack or agent.
     value: ${{ steps.plan.outputs.builder }}
+  dockerfile:
+    description: >-
+      For agent, and for a review's proposal: the agent's Dockerfile on this runner, with
+      Dockerfile.dockerignore beside it if the build needs one. The job summary shows both.
+    value: ${{ steps.plan.outputs.dockerfile }}
+  review:
+    description: For a review, passed when the root Dockerfile still builds, else proposed.
+    value: ${{ steps.plan.outputs.review }}
+  cache:
+    description: >-
+      For a review of the default branch: buildkitd's packed state, for actions/cache/save.
+      Other runs save it in the build action.
+    value: ${{ steps.plan.outputs.cache }}
 runs:
   using: composite
   steps:
@@ -89,15 +108,24 @@ runs:
         MANIFEST: ${{ inputs.manifest }}
         MODE: ${{ inputs.mode }}
         CACHE: ${{ inputs.cache }}
+        REVIEW: ${{ inputs.review }}
         PROVIDER: ${{ inputs.provider }}
         MODEL: ${{ inputs.model }}
         ZB_MODEL_KEY: ${{ inputs.model-key }}
         ZB_BUILD_SECRETS: ${{ inputs.secrets-json }}
         ZB_DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
       run: |
-        args=(--mode "$MODE" --job-image "$ZEABUR_BUILDER_JOB" --railpack-image "$ZEABUR_BUILDER_RAILPACK"
+        args=(--job-image "$ZEABUR_BUILDER_JOB" --railpack-image "$ZEABUR_BUILDER_RAILPACK"
           --railpack-frontend "$ZEABUR_BUILDER_RAILPACK_FRONTEND"
           --provider "$PROVIDER" --model "$MODEL")
+        case $REVIEW in
+          true) args+=(--review) ;;
+          false) args+=(--mode "$MODE") ;;
+          *)
+            echo "::error::review must be true or false" >&2
+            exit 1
+            ;;
+        esac
         case $CACHE in
           true) args+=(--cache) ;;
           false) ;;

@@ -5,7 +5,7 @@ the `agent` builder ([#152](https://github.com/zeabur-oss/builder/issues/152)).
 
 ```text
 ANTHROPIC_API_KEY=… zeabur-builder-agent --context <dir> --buildkit <addr> [--tlsdir <dir>] \
-  --provider anthropic --model claude-opus-5-5 [--base-url <url>] [--previous <dir>] [--out <dir>]
+  --provider anthropic --model claude-opus-5-5 [--base-url <url>] [--previous <dir>] [--review] [--out <dir>]
 ```
 
 It takes the first of:
@@ -15,6 +15,10 @@ It takes the first of:
 3. A Dockerfile the agent writes. The agent reads the repository with `list`, `read` and
    `grep`, builds with `build`, pages through a failed build's log with `read_build_log`, and
    ends with `finish` after a build succeeded or `stop` with a reason.
+
+With `--review`, the repository's `Dockerfile` is not taken as is: it is trial-built and kept
+while it builds. If it fails, the agent gets the Dockerfile and the failure and writes one that
+builds. Without one, the agent writes one. GitHub Actions' review mode runs it this way.
 
 It prints the Dockerfile, writes it to `<out>/Dockerfile` with `<out>/Dockerfile.dockerignore`,
 and ends with the info object on stdout and in `<out>/info.json`. It exits 0 with a plan, 2 when
