@@ -201,7 +201,7 @@ def default_build(env):
     return {
         "apiVersion": API, "kind": "Build", "metadata": {"name": "app"},
         "spec": {
-            "source": {"type": "git", "git": {"url": "https://github.com/" + repository}},
+            "source": {"type": "git", "git": {"url": "https://github.com/" + repository, "ref": env["GITHUB_REF"]}},
             "builderRef": mode,
             "output": {"image": "ghcr.io/" + repository, "tagTemplate": "{{.SHA}}", "extraTags": ["latest"]},
         },
@@ -315,6 +315,7 @@ def stage_plan(plan):
         staged["savePlan"]["repository"] = LOCAL
     return staged
 
+
 def compile_image(work, state, secrets):
     check(state["phase"] == "planned", "Run plan first")
     os.chdir(state["checkout"])
@@ -342,7 +343,9 @@ def compile_image(work, state, secrets):
 
 def destination(value):
     host, _, path = value.partition("/")
-    check(re.fullmatch(r"[a-z0-9.-]+(?::[0-9]+)?", host) and
+    label = r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"
+    check(("." in host or ":" in host or host == "localhost") and
+          re.fullmatch(rf"{label}(?:\.{label})*(?::[0-9]+)?", host) and
           re.fullmatch(r"[a-z0-9]+(?:(?:[._/]|__|-+)[a-z0-9]+)*", path),
           "Expected a registry host and repository without a tag or digest")
     return host
@@ -351,7 +354,8 @@ def destination(value):
 def promote(auth, source, digest, target, tags):
     check(re.fullmatch("sha256:[a-f0-9]{64}", digest), "Invalid staging digest")
     check(re.fullmatch(r"127\.0\.0\.1:[0-9]+/app", source), "Invalid staging repository")
-    crane = ["docker", "run", "--rm", "--network", "host", "-e", "DOCKER_CONFIG=/auth",
+    crane = ["docker", "run", "--rm", "--network", "host", "--user", f"{os.getuid()}:{os.getgid()}",
+             "-e", "HOME=/tmp", "-e", "DOCKER_CONFIG=/auth",
              "-v", f"{auth}:/auth:ro", CRANE]
     for tag in tags:
         check(re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9._-]{0,127}", tag), "Invalid publish tag")
@@ -386,6 +390,8 @@ def publish(work, state, env, token):
             previous = result.get("planDigest") or state["previous"]
             if previous:
                 saved = {"builder": state["builder"], "image": target + "@" + previous}
+    if not saved:
+        result = {k: v for k, v in result.items() if k != "planDigest"}
     output(image=target + "@" + digest, digest=digest, plan=saved, result=result)
 
 
