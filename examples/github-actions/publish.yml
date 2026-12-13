@@ -12,4 +12,4 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: ./.github/workflows/publish-app.yml
+    uses: ./.github/workflows/build-and-push.yml
