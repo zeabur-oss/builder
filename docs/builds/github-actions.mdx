@@ -1,0 +1,79 @@
+---
+title: Build with GitHub Actions
+description: Build on a GitHub-hosted Linux runner and publish to GHCR so your server only downloads and runs the image.
+---
+
+If your server runs out of memory compiling the app, build on GitHub Actions. You can skip installing the Zeabur Builder component in your cluster and keep server credentials off GitHub. Standard hosted runners are free for public repositories. Private repositories share their owner’s [monthly compute allowance](https://docs.github.com/en/billing/concepts/product-billing/github-actions).
+
+## Ask a coding agent to set up CI/CD
+
+Paste this into a coding agent with access to your repository. The agent prepares the workflow. Your builds can run without an AI model.
+
+```text
+Initialize GitHub CI/CD for this repository with Zeabur Builder. Inspect the existing workflows, default branch, app entry points, manifests, lockfiles, Dockerfiles, .dockerignore and tests first. Keep existing checks. If several services are plausible, ask which to publish. Confirm the server architecture and port if you cannot infer them.
+
+Read https://oss.zeabur.com/docs/builder/builds/github-actions/ and verify the workflow at a reviewed, pinned commit of zeabur-oss/builder. Create a minimal workflow in .github/workflows/. Run the project's tests before publishing. Use the existing Dockerfile or Railpack. Do not enable model calls. Add manual dispatch and default-branch push filters covering app files, shared dependencies, lockfiles and build configuration. Explain which changes trigger a build and which files enter the build context. Never treat paths as the context directory. If a monorepo needs a different context, verify support at the pinned revision before proceeding.
+
+Use the built-in GITHUB_TOKEN with contents: read and packages: write only for publishing. Do not expose secrets, publish from pull requests, or grant cluster access. Check for existing package and tag collisions. Validate YAML and run actionlint. Show the diff, expected GHCR reference and remaining setup before pushing or publishing.
+
+After approval, verify the real run, pull the resulting digest, start the image and test the service. Explain private package access and how to deploy with Docker image in Zeabur OSS. Offer automatic updates only if requested. Report test, publication and rollout status separately.
+```
+
+## Add the workflow
+
+Enable Actions in the app repository and allow package publishing. Save this as `.github/workflows/publish.yml`. Replace `main` with your default branch. For manual runs only, remove `push` and its `branches` line.
+
+```yaml
+name: Publish app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@339cd78d9daaf636195cb80a26e7e2ad65424b79
+```
+
+The example pins the workflow to a reviewed commit. To upgrade, replace the SHA after `@` with the full commit ID of a published Builder release containing the workflow. The workflow verifies that release’s `digests.txt` and uses its image indexes. An unpublished version fails before building.
+
+Push to the default branch and open **Actions → Publish app**. To run it again, choose **Run workflow** on the default branch. Build trusted revisions only. Keep keys and local configuration out of the build context.
+
+Builder uses the root `Dockerfile` when present and Railpack otherwise. Neither calls a model. For help generating a Dockerfile, see [Run the AI builder in GitHub Actions](./github-actions-agent.mdx).
+
+The default target is Linux x86-64. For ARM64, add `with: { architecture: arm64 }` below `uses` at the same indentation. Use one architecture per package. Publishing again overwrites matching tags.
+
+## Watch specific paths
+
+For a site under `src/`, skip builds when only documentation changes. Replace the previous `on` block with the following and adjust the paths for your dependencies, lockfiles and build configuration.
+
+```yaml
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'Dockerfile'
+      - '.github/workflows/publish.yml'
+```
+
+Pushes must match both the branch and the [path filters](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore). Manual runs ignore the paths. Filtering changes when the job runs. The build context remains the repository root.
+
+## Deploy the image
+
+After publication, copy a GitHub Container Registry (GHCR) reference from the summary. For example, for `acme/web`:
+
+- To follow updates, copy `ghcr.io/acme/web:latest`. In Zeabur OSS, enable [automatic image updates](https://oss.zeabur.com/docs/zeabur/configure/image-updates/) and select **New image under the same tag**.
+- To pin a version, copy the complete reference containing `@sha256:`. Downstream jobs can also use `needs.publish.outputs.image`. Rebuilding the same commit can move its commit tag.
+
+In Zeabur OSS select **New** → **Docker image**. New GHCR packages start private even when the source is public. Under **More settings** → **Private registry**, enter `ghcr.io`, a GitHub username with package read access and that user’s [personal access token (classic)](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) with `read:packages`. Skip credentials for public images.
+
+Check the port and apply. Confirm ready replicas on the service overview. The workflow ends at publication. Existing Git services continue to build independently. Verify the new service before [suspending automatic builds](./triggers.mdx) on the old Build.

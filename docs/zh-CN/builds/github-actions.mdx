@@ -1,0 +1,79 @@
+---
+title: 用 GitHub Actions 构建
+description: 在 GitHub 托管的 Linux runner 上构建应用并发布到 GHCR，服务器只需下载并运行镜像。
+---
+
+如果编译应用时服务器内存不足，可以用 GitHub Actions 构建。集群无需安装 Zeabur Builder 组件，也不用把服务器登录信息交给 GitHub。公开仓库可免费使用标准 runner，私有仓库共享账号或组织的[每月计算额度](https://docs.github.com/en/billing/concepts/product-billing/github-actions)。
+
+## 让编程助手初始化 CI/CD
+
+将以下内容发给能读取项目的编程助手。助手只负责配置工作流，之后构建时无需调用模型。
+
+```text
+请用 Zeabur Builder 为这个仓库初始化 GitHub CI/CD。先检查已有工作流、默认分支、应用入口、依赖、锁文件、Dockerfile、.dockerignore 和测试。保留现有检查。如果有多个服务，请先问我要发布哪一个。如果无法判断服务器架构或端口，再问我。
+
+阅读 https://oss.zeabur.com/zh-CN/docs/builder/builds/github-actions/ ，核对 zeabur-oss/builder 的实现，固定到已审核的完整提交 SHA。在 .github/workflows/ 中创建最小可用的工作流。先运行项目测试，通过后才发布。优先使用已有的 Dockerfile，否则用 Railpack。不要启用模型。支持手动运行和默认分支推送，监控应用、共享依赖、锁文件和构建配置。分别说明哪些变更会触发构建、构建上下文包含哪些文件。不要将 paths 当成构建目录。如果 monorepo 需要改用子目录，先确认固定的版本支持此功能。
+
+只有发布任务使用内置 GITHUB_TOKEN 的 contents: read 和 packages: write。不要显示密钥、从 PR 发布或授予集群权限。检查软件包和标签是否重名，验证 YAML 并运行 actionlint。推送或发布前，给我看 diff、预期的 GHCR 镜像地址和还需配置的项目。
+
+我同意后，验证实际运行结果，按 digest 拉取镜像、启动并测试服务。说明私有软件包权限和如何在 Zeabur 开源版用 Docker 镜像部署。只有我要求时才设置自动更新。分别报告测试、发布和上线状态。
+```
+
+## 添加工作流
+
+在应用仓库启用 Actions，并允许发布软件包。把下面的内容保存为 `.github/workflows/publish.yml`。如果默认分支不是 `main`，请替换分支名。只想手动运行时，删除 `push` 和下面的 `branches` 行。
+
+```yaml
+name: Publish app
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+
+permissions: {}
+
+jobs:
+  publish:
+    permissions:
+      contents: read
+      packages: write
+    uses: zeabur-oss/builder/.github/workflows/publish-app.yml@339cd78d9daaf636195cb80a26e7e2ad65424b79
+```
+
+示例将工作流固定在一个提交。要升级，请把 `@` 后的 SHA 换成已发布且包含此工作流的 Builder 完整提交 ID。工作流会验证对应版本的 `digests.txt`，按其中的 digest 下载镜像。版本尚未发布时会在构建前停止。
+
+推送到默认分支后，打开 **Actions → Publish app** 查看结果。也可以点击 **Run workflow**，选择默认分支重新运行。只构建可信的版本，并从构建上下文中排除密钥和本地配置文件。
+
+Builder 先查找仓库根目录的 `Dockerfile`，找不到就用 Railpack。两者都不会调用模型。需要 AI 协助编写 Dockerfile 时，参阅[在 GitHub Actions 中运行 AI 构建器](./github-actions-agent.mdx)。
+
+默认构建 Linux x86-64 镜像。服务器是 ARM64 时，在 `uses` 下方以相同缩进添加 `with: { architecture: arm64 }`。同一个软件包请选择一种架构，后一次发布会覆盖相同标签。
+
+## 只在指定文件变更时构建
+
+例如网站代码位于 `src/`，只改文档时希望跳过构建。把前面的 `on` 替换为以下内容，根据项目调整依赖、锁文件和构建配置的路径。
+
+```yaml
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'bun.lock'
+      - 'Dockerfile'
+      - '.github/workflows/publish.yml'
+```
+
+推送必须同时满足分支和[路径条件](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore)才会触发。手动运行不受路径限制。`paths` 只决定何时运行，工作流仍以仓库根目录为构建上下文。
+
+## 部署镜像
+
+运行成功后，摘要会列出 GitHub Container Registry（GHCR）的镜像地址。以 `acme/web` 为例：
+
+- 希望服务跟踪新版，复制 `ghcr.io/acme/web:latest`。在 Zeabur 开源版启用[自动更新镜像](https://oss.zeabur.com/zh-CN/docs/zeabur/configure/image-updates/)，选择**同一个标签的新镜像**。
+- 要固定版本，复制包含 `@sha256:` 的完整地址。后续任务也可以读取 `needs.publish.outputs.image`。重新构建同一提交后，提交标签可能指向新的内容。
+
+在 Zeabur 开源版选择**新建** → **Docker 镜像**。GHCR 新建的软件包默认为私有，即使源代码公开也一样。在**更多设置** → **私有 registry** 中填写 `ghcr.io`、有权读取软件包的 GitHub 用户名，以及该账号具有 `read:packages` 权限的[个人访问令牌（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公开镜像可跳过这一步。
+
+确认端口并应用后，在服务概览检查副本是否就绪。工作流只负责发布镜像。现有 Git 服务仍会按原来的配置构建。确认新服务可用后，再[暂停旧 Build 的自动构建](./triggers.mdx)。
