@@ -86,7 +86,7 @@ jobs:
 
       - name: Generate and trial-build a Dockerfile
         if: steps.select.outputs.kind == 'agent'
-        timeout-minutes: 15
+        timeout-minutes: 25
         env:
           PROVIDER: ${{ inputs.provider }}
           MODEL: ${{ inputs.model }}
