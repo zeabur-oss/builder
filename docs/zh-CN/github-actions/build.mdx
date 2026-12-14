@@ -3,7 +3,7 @@ title: 分步运行 Build
 description: 在 GitHub Actions 中读取 Build 配置，测试本地镜像，再选择发布目标。
 ---
 
-应用在仓库根目录时，可以直接[用 GitHub Actions 构建](./github-actions.mdx)。需要指定子目录或在发布前插入测试时，请在**同一个 job** 中依次运行下面三个 action。它们共享 runner 上的目录和仅供本机访问的 registry。
+应用在仓库根目录时，可以直接[用 GitHub Actions 构建](./quickstart.mdx)。需要指定子目录或在发布前插入测试时，请在**同一个 job** 中依次运行下面三个 action。它们共享 runner 上的目录和仅供本机访问的 registry。
 
 ## 指定构建目录
 
@@ -91,4 +91,4 @@ build 先将镜像存放在 runner 上。可在 publish 前添加测试。测试
 
 每个 job 都会重新规划。`state` 目录只存在于当前 job 的 runner 上，不要传给其他 job。
 
-使用 `spec.env[].valueFrom.secretKeyRef` 时，按名称和键映射到 plan 和 build 的 `secrets-json`，例如将 `{"npm":{"token":"…"}}` 存为 GitHub 密钥后传入。使用 `builderRef: agent` 时，只给 plan 传入 `provider`、`model` 和 `model-key`。请先阅读[模型配置指南](./github-actions-agent.mdx)。
+使用 `spec.env[].valueFrom.secretKeyRef` 时，按名称和键映射到 plan 和 build 的 `secrets-json`，例如将 `{"npm":{"token":"…"}}` 存为 GitHub 密钥后传入。使用 `builderRef: agent` 时，只给 plan 传入 `provider`、`model` 和 `model-key`。请先阅读[模型配置指南](./agent.mdx)。

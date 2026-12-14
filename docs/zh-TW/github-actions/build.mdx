@@ -3,7 +3,7 @@ title: 分步執行 Build
 description: 在 GitHub Actions 讀取 Build 設定，測試本機映像檔，再選擇發佈目的地。
 ---
 
-應用程式位於儲存庫根目錄時，可以直接[用 GitHub Actions 建置](./github-actions.mdx)。要指定子目錄或在發佈前插入測試，請在**同一個 job** 依序執行以下三個 action。它們共用 runner 上的目錄和只開放給本機的 registry。
+應用程式位於儲存庫根目錄時，可以直接[用 GitHub Actions 建置](./quickstart.mdx)。要指定子目錄或在發佈前插入測試，請在**同一個 job** 依序執行以下三個 action。它們共用 runner 上的目錄和只開放給本機的 registry。
 
 ## 指定建置目錄
 
@@ -91,4 +91,4 @@ build 會先把映像檔存放在 runner 上。你可以在 publish 前插入測
 
 每個 job 都會重新規劃。`state` 目錄只存在於這個 job 的 runner，不要傳給其他 job。
 
-使用 `spec.env[].valueFrom.secretKeyRef` 時，依名稱和鍵對應到 plan 和 build 的 `secrets-json`，例如將 `{"npm":{"token":"…"}}` 存為 GitHub 密鑰再傳入。使用 `builderRef: agent` 時，只有 plan 需要 `provider`、`model` 和 `model-key`。請先看[模型設定教學](./github-actions-agent.mdx)。
+使用 `spec.env[].valueFrom.secretKeyRef` 時，依名稱和鍵對應到 plan 和 build 的 `secrets-json`，例如將 `{"npm":{"token":"…"}}` 存為 GitHub 密鑰再傳入。使用 `builderRef: agent` 時，只有 plan 需要 `provider`、`model` 和 `model-key`。請先看[模型設定教學](./agent.mdx)。

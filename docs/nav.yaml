@@ -2,9 +2,12 @@
 - group: get-started
   label: Get started
   pages: [install, first-build]
+- group: github-actions
+  label: GitHub Actions
+  pages: [quickstart, build, agent]
 - group: builds
   label: Builds
-  pages: [github-actions, github-actions-build, github-actions-agent, ai-builder, triggers, private-repos, archive-source, rollout, external-registries, build-nodes]
+  pages: [ai-builder, triggers, private-repos, archive-source, rollout, external-registries, build-nodes]
 - group: operations
   label: Operate
   pages: [registry-tokens, controller-permissions, releases]

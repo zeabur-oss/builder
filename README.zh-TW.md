@@ -14,7 +14,7 @@
 
 ## 用 GitHub Actions 建置
 
-主機記憶體有限時，可以[在 GitHub 的 runner 上建置](docs/zh-TW/builds/github-actions.mdx)，再部署 GHCR 映像檔。叢集可以略過安裝 Zeabur Builder 元件。
+主機記憶體有限時，可以[在 GitHub 的 runner 上建置](docs/zh-TW/github-actions/quickstart.mdx)，再部署 GHCR 映像檔。叢集可以略過安裝 Zeabur Builder 元件。
 
 ## 使用 Zeabur 開源版？
 

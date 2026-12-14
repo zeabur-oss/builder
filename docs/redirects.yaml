@@ -1,4 +1,7 @@
 # Old path: new path, both without .md. Add a line when a published page moves or is removed.
 archive-source: builds/archive-source
 builds/no-dockerfile: builds/ai-builder
+builds/github-actions: github-actions/quickstart
+builds/github-actions-build: github-actions/build
+builds/github-actions-agent: github-actions/agent
 reference/status: operations/releases
