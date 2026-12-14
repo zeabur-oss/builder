@@ -14,7 +14,7 @@
 
 ## 用 GitHub Actions 构建
 
-服务器内存有限时，可以[在 GitHub 托管的 runner 上构建](docs/zh-CN/builds/github-actions.mdx)，再部署 GHCR 镜像。集群无需安装 Zeabur Builder 组件。
+服务器内存有限时，可以[在 GitHub 托管的 runner 上构建](docs/zh-CN/github-actions/quickstart.mdx)，再部署 GHCR 镜像。集群无需安装 Zeabur Builder 组件。
 
 ## 在用 Zeabur 开源版？
 

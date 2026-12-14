@@ -12,7 +12,7 @@ Paste this into a coding agent with access to your repository. The agent prepare
 ```text
 Initialize GitHub CI/CD for this repository with Zeabur Builder. Inspect the existing workflows, default branch, app entry points, manifests, lockfiles, Dockerfiles, .dockerignore and tests first. Keep existing checks. If several services are plausible, ask which to publish. Confirm the server architecture and port if you cannot infer them.
 
-Read https://oss.zeabur.com/docs/builder/builds/github-actions/ and verify the workflow at a reviewed, full vX.Y.Z release tag of zeabur-oss/builder. Create a minimal workflow in .github/workflows/. Run the project's tests before publishing. Use the existing Dockerfile or Railpack. Do not enable model calls. Add manual dispatch and default-branch push filters covering app files, shared dependencies, lockfiles and build configuration. Explain which changes trigger a build and which files enter the build context. Never treat paths as the context directory. If a monorepo needs a different context, use the github-actions-build guide to configure contextDir.
+Read https://oss.zeabur.com/docs/builder/github-actions/quickstart/ and verify the workflow at a reviewed, full vX.Y.Z release tag of zeabur-oss/builder. Create a minimal workflow in .github/workflows/. Run the project's tests before publishing. Use the existing Dockerfile or Railpack. Do not enable model calls. Add manual dispatch and default-branch push filters covering app files, shared dependencies, lockfiles and build configuration. Explain which changes trigger a build and which files enter the build context. Never treat paths as the context directory. If a monorepo needs a different context, use the github-actions/build guide to configure contextDir.
 
 Use the built-in GITHUB_TOKEN with contents: read and packages: write only for publishing. Do not expose secrets, publish from pull requests, or grant cluster access. Check for existing package and tag collisions. Validate YAML and run actionlint. Show the diff, expected GHCR reference and remaining setup before pushing or publishing.
 
@@ -44,7 +44,7 @@ Use a Builder release tag, never a commit: the workflow runs the images of the r
 
 Push to the default branch and open **Actions → Publish app**. To run it again, choose **Run workflow** on the default branch. Build trusted revisions only. Keep keys and local configuration out of the build context.
 
-Builder uses the root `Dockerfile` when present and Railpack otherwise. Neither calls a model. For help generating a Dockerfile, see [Run the AI builder in GitHub Actions](./github-actions-agent.mdx).
+Builder uses the root `Dockerfile` when present and Railpack otherwise. Neither calls a model. For help generating a Dockerfile, see [Run the AI builder in GitHub Actions](./agent.mdx).
 
 The default target is Linux x86-64. For ARM64, add `with: { architecture: arm64 }` below `uses` at the same indentation. Use one architecture per package. Publishing again overwrites matching tags.
 
@@ -67,7 +67,7 @@ on:
 
 Pushes must match both the branch and the [path filters](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore). Manual runs ignore the paths. Filtering changes when the job runs. The build context remains the repository root.
 
-For a different context or registry, see [Run a Build in three steps](./github-actions-build.mdx).
+For a different context or registry, see [Run a Build in three steps](./build.mdx).
 
 ## Deploy the image
 
@@ -79,7 +79,7 @@ After publication, copy a GitHub Container Registry (GHCR) reference from the su
 
 In Zeabur OSS select **New** → **Docker image**. New GHCR packages start private even when the source is public. Under **More settings** → **Private registry**, enter `ghcr.io`, a GitHub username with package read access and that user’s [personal access token (classic)](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry) with `read:packages`. Skip credentials for public images.
 
-Check the port and apply. Confirm ready replicas on the service overview. The workflow ends at publication. Existing Git services continue to build independently. Verify the new service before [suspending automatic builds](./triggers.mdx) on the old Build.
+Check the port and apply. Confirm ready replicas on the service overview. The workflow ends at publication. Existing Git services continue to build independently. Verify the new service before [suspending automatic builds](../builds/triggers.mdx) on the old Build.
 
 ## Review Builder upgrades with Renovate
 

@@ -12,7 +12,7 @@ description: 讓 GitHub 的 Linux runner 建置應用程式，將映像檔發佈
 ```text
 請用 Zeabur Builder 幫這個儲存庫初始化 GitHub CI/CD。先閱讀現有工作流程、預設分支、應用程式進入點、相依套件、鎖定檔、Dockerfile、.dockerignore 和測試。保留原本的檢查。若有多個服務，請先問我要發佈哪一個。無法判斷主機架構或連接埠時再問我。
 
-閱讀 https://oss.zeabur.com/zh-TW/docs/builder/builds/github-actions/ ，核對 zeabur-oss/builder 的實作，固定到已審閱的完整 vX.Y.Z 發行標籤。在 .github/workflows/ 建立最小可用的工作流程。先跑專案測試，通過才發佈。優先用現有 Dockerfile，否則用 Railpack。不要啟用模型。支援手動執行和預設分支推送，監看應用程式、共用套件、鎖定檔與建置設定。分別說明哪些變更會觸發建置、哪些檔案能進入建置目錄。不要把 paths 當成建置目錄。若 monorepo 需要改用子目錄，請參考 github-actions-build 教學設定 contextDir。
+閱讀 https://oss.zeabur.com/zh-TW/docs/builder/github-actions/quickstart/ ，核對 zeabur-oss/builder 的實作，固定到已審閱的完整 vX.Y.Z 發行標籤。在 .github/workflows/ 建立最小可用的工作流程。先跑專案測試，通過才發佈。優先用現有 Dockerfile，否則用 Railpack。不要啟用模型。支援手動執行和預設分支推送，監看應用程式、共用套件、鎖定檔與建置設定。分別說明哪些變更會觸發建置、哪些檔案能進入建置目錄。不要把 paths 當成建置目錄。若 monorepo 需要改用子目錄，請參考 github-actions/build 教學設定 contextDir。
 
 只有發佈工作使用內建 GITHUB_TOKEN 的 contents: read 和 packages: write。不要顯示密鑰、從 PR 發佈或授予叢集權限。檢查套件和標籤是否撞名，驗證 YAML 並跑 actionlint。推送或發佈前，讓我看 diff、預期的 GHCR 映像檔名稱和還需要設定的項目。
 
@@ -44,7 +44,7 @@ jobs:
 
 推送到預設分支後，到 **Actions → Publish app** 查看結果。也可按 **Run workflow**，選預設分支重新執行。請只建置可信任的版本，並從建置內容排除金鑰和本機設定檔。
 
-Builder 先找儲存庫根目錄的 `Dockerfile`，找不到就用 Railpack。兩者都不會呼叫模型。需要 AI 協助撰寫 Dockerfile 時，請看[用 GitHub Actions 執行 AI 建置器](./github-actions-agent.mdx)。
+Builder 先找儲存庫根目錄的 `Dockerfile`，找不到就用 Railpack。兩者都不會呼叫模型。需要 AI 協助撰寫 Dockerfile 時，請看[用 GitHub Actions 執行 AI 建置器](./agent.mdx)。
 
 預設建置 Linux x86-64 映像檔。主機是 ARM64 時，在 `uses` 下方以相同縮排加入 `with: { architecture: arm64 }`。同一個套件請選一種架構，後一次發佈會覆寫相同的標籤。
 
@@ -67,7 +67,7 @@ on:
 
 推送要同時符合分支和[路徑條件](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#onpushpull_requestpull_request_targetpathspaths-ignore)才會觸發。手動執行不受路徑限制。`paths` 只決定何時執行，這份工作流程仍以儲存庫根目錄建置。
 
-要改用子目錄或其他 registry，請參閱 [分步執行 Build](./github-actions-build.mdx)。
+要改用子目錄或其他 registry，請參閱 [分步執行 Build](./build.mdx)。
 
 ## 部署映像檔
 
@@ -79,7 +79,7 @@ on:
 
 在 Zeabur 開源版選**新增** → **Docker 映像檔**。新 GHCR 套件預設為私有，即使原始碼公開也一樣。到**更多設定** → **私有 registry**，填入 `ghcr.io`、有權讀取套件的 GitHub 使用者名稱，以及該帳號具備 `read:packages` 的[個人存取權杖（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公開映像檔可省略這一步。
 
-確認連接埠並套用後，到服務概覽檢查副本是否就緒。工作流程只負責發佈映像檔。既有的 Git 服務仍會照原設定建置。切換前請先確認新服務可用，再[暫停舊 Build 的自動建置](./triggers.mdx)。
+確認連接埠並套用後，到服務概覽檢查副本是否就緒。工作流程只負責發佈映像檔。既有的 Git 服務仍會照原設定建置。切換前請先確認新服務可用，再[暫停舊 Build 的自動建置](../builds/triggers.mdx)。
 
 ## 用 Renovate 審閱 Builder 升版
 

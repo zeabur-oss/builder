@@ -3,12 +3,15 @@
   pages:
     install: 安装 Zeabur Builder
     first-build: 创建第一个 Build
+- group: github-actions
+  label: GitHub Actions
+  pages:
+    quickstart: 用 GitHub Actions 构建
+    build: 分步运行 Build
+    agent: 在 GitHub Actions 中运行 AI 构建器
 - group: builds
   label: 构建
   pages:
-    github-actions: 用 GitHub Actions 构建
-    github-actions-build: 分步运行 Build
-    github-actions-agent: 在 GitHub Actions 中运行 AI 构建器
     ai-builder: 用 AI 构建器构建
     triggers: 触发构建
     private-repos: 构建私有仓库

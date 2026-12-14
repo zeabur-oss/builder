@@ -3,7 +3,7 @@ title: Run a Build in three steps
 description: Use the Build manifest in GitHub Actions, test the local image and choose a destination registry.
 ---
 
-For a single app at the repository root, use [Build with GitHub Actions](./github-actions.mdx). To build a subdirectory or run tests before publishing, use the three actions below in the **same job**. They share a directory and a loopback registry on the runner.
+For a single app at the repository root, use [Build with GitHub Actions](./quickstart.mdx). To build a subdirectory or run tests before publishing, use the three actions below in the **same job**. They share a directory and a loopback registry on the runner.
 
 ## Choose the build context
 
@@ -91,4 +91,4 @@ Only builds of the default branch save the state. Builds on other branches resto
 
 Each job plans again. The runner directory in `state` exists only in this job. Do not pass it to another.
 
-Map `spec.env[].valueFrom.secretKeyRef` by name and key using the `secrets-json` input on plan and build, for example a GitHub secret containing `{"npm":{"token":"…"}}`. For `builderRef: agent`, pass `provider`, `model` and `model-key` to plan only. Read [the model configuration guide](./github-actions-agent.mdx) first.
+Map `spec.env[].valueFrom.secretKeyRef` by name and key using the `secrets-json` input on plan and build, for example a GitHub secret containing `{"npm":{"token":"…"}}`. For `builderRef: agent`, pass `provider`, `model` and `model-key` to plan only. Read [the model configuration guide](./agent.mdx) first.
