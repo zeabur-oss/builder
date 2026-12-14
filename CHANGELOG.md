@@ -2,6 +2,20 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.7 (2026-12-14)
+
+### Features
+
+- Build and publish apps on GitHub-hosted runners with the same Build manifest and builders as the cluster
+
+#### Review the Dockerfile with the agent in GitHub Actions
+
+A new reusable workflow, `review-dockerfile.yml`, trial-builds the root Dockerfile on a schedule. If it no longer builds, the agent gets the failure and fixes it. If there is none, the agent writes one. The result is a pull request, and nothing is published. Agent mode in `build-and-push.yml` still publishes what the model writes, and its job summary and the docs now warn that no one reviewed that Dockerfile.
+
+#### Keep buildkitd's state in the GitHub Actions cache
+
+Builds on GitHub-hosted runners keep buildkitd's state, its layers and cache mounts, in the Actions cache, as the cluster keeps it on a volume. Only the default branch saves it. Other branches restore it. Set `cache: false` to build without it.
+
 ## 0.3.6 (2026-12-12)
 
 ### Features

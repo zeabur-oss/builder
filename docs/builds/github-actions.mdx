@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.3.7
 ```
 
 Use a Builder release tag, never a commit: the workflow runs the images of the release its own version names. When upgrading, change the reference after `@` to the desired published version. The workflow verifies the release’s `digests.txt` before running the Builder images.
