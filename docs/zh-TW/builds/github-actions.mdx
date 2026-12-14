@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.3.7
 ```
 
 請使用 Builder 的發行標籤，不要用提交：工作流程會執行它的版本所對應發行的映像檔。升級時把 `@` 後的內容換成要使用的發行標籤。工作流程會先驗證該版本的 `digests.txt`，再執行 Builder 映像檔。

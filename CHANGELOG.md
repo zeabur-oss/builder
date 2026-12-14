@@ -2,6 +2,24 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.7 (2026-12-14)
+
+### Features
+
+#### Build and publish images on GitHub-hosted runners
+
+With [`build-and-push.yml`](https://oss.zeabur.com/docs/builder/builds/github-actions/), you can reuse your cluster's Build manifest to build an image with a Dockerfile or Railpack and push it to GitHub Container Registry (GHCR). Your server only needs to pull and run the image. The workflow needs no cluster credentials.
+
+#### Reuse build layers and cache mounts across runs
+
+By default, GitHub Actions restores BuildKit layers and cache mounts so later builds can reuse previous work. Only the default branch saves changes to the cache. Other branches can read it. Set `cache: false` to skip both restoring and saving the cache.
+
+#### Review AI-generated Dockerfiles before publishing
+
+Schedule [`review-dockerfile.yml`](https://oss.zeabur.com/docs/builder/builds/github-actions-agent/) to check whether the Dockerfile at the repository root still builds. If the build fails or the file is missing, the agent proposes a fix or a new Dockerfile in a pull request. The review workflow never publishes an image.
+
+If you enable agent mode in `build-and-push.yml`, the workflow publishes the image immediately. The job summary now warns that the generated Dockerfile has not been reviewed.
+
 ## 0.3.6 (2026-12-12)
 
 ### Features
