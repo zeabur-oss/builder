@@ -6,15 +6,19 @@ All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](htt
 
 ### Features
 
-- Build and publish apps on GitHub-hosted runners with the same Build manifest and builders as the cluster
+#### Build and publish images on GitHub-hosted runners
 
-#### Review the Dockerfile with the agent in GitHub Actions
+With [`build-and-push.yml`](https://oss.zeabur.com/docs/builder/builds/github-actions/), you can reuse your cluster's Build manifest to build an image with a Dockerfile or Railpack and push it to GitHub Container Registry (GHCR). Your server only needs to pull and run the image. The workflow needs no cluster credentials.
 
-A new reusable workflow, `review-dockerfile.yml`, trial-builds the root Dockerfile on a schedule. If it no longer builds, the agent gets the failure and fixes it. If there is none, the agent writes one. The result is a pull request, and nothing is published. Agent mode in `build-and-push.yml` still publishes what the model writes, and its job summary and the docs now warn that no one reviewed that Dockerfile.
+#### Reuse build layers and cache mounts across runs
 
-#### Keep buildkitd's state in the GitHub Actions cache
+By default, GitHub Actions restores BuildKit layers and cache mounts so later builds can reuse previous work. Only the default branch saves changes to the cache. Other branches can read it. Set `cache: false` to skip both restoring and saving the cache.
 
-Builds on GitHub-hosted runners keep buildkitd's state, its layers and cache mounts, in the Actions cache, as the cluster keeps it on a volume. Only the default branch saves it. Other branches restore it. Set `cache: false` to build without it.
+#### Review AI-generated Dockerfiles before publishing
+
+Schedule [`review-dockerfile.yml`](https://oss.zeabur.com/docs/builder/builds/github-actions-agent/) to check whether the Dockerfile at the repository root still builds. If the build fails or the file is missing, the agent proposes a fix or a new Dockerfile in a pull request. The review workflow never publishes an image.
+
+If you enable agent mode in `build-and-push.yml`, the workflow publishes the image immediately. The job summary now warns that the generated Dockerfile has not been reviewed.
 
 ## 0.3.6 (2026-12-12)
 
