@@ -2,6 +2,14 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.8 (2026-12-14)
+
+### Fixes
+
+#### Git builds and folder uploads work with Zot 2.1.24
+
+Builder now sets the audience of registry tokens to `zot`, the bearer service name in Zeabur Catalog. Zot 2.1.24 rejects tokens without an audience with HTTP 401.
+
 ## 0.3.7 (2026-12-14)
 
 ### Features
