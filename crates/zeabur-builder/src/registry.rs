@@ -239,6 +239,8 @@ impl Signer {
         let header = URL_SAFE_NO_PAD.encode(br#"{"alg":"EdDSA","typ":"JWT"}"#);
         let claims = Claims {
             iss: "zeabur-builder",
+            // Match http.auth.bearer.service in the catalog and example Zot configurations.
+            aud: "zot",
             iat: now,
             nbf: now.saturating_sub(skew),
             exp: now.saturating_add(ttl),
@@ -298,6 +300,7 @@ pub(crate) async fn read_signer(
 #[derive(Serialize)]
 struct Claims<'a> {
     iss: &'static str,
+    aud: &'static str,
     iat: i64,
     nbf: i64,
     exp: i64,
@@ -643,6 +646,7 @@ mod tests {
             claims(&token),
             json!({
                 "iss": "zeabur-builder",
+                "aud": "zot",
                 "iat": t,
                 "nbf": t - skew,
                 "exp": t + 600,
