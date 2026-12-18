@@ -2314,7 +2314,10 @@ fn ready_waits_for_a_run_of_the_current_generation() {
     let done = conditions(&[old, building], 2, &under_way);
     assert_eq!(
         kinds(&done),
-        [(ConditionType::Ready, ConditionStatus::True)]
+        [
+            (ConditionType::Ready, ConditionStatus::True),
+            (ConditionType::Reconciling, ConditionStatus::False)
+        ]
     );
     assert_eq!(done[0].observed_generation, Some(2));
 }
@@ -2494,10 +2497,9 @@ fn run_conditions_follow_the_phase() {
         assert_eq!(building_ready.last_transition_time, since, "{case}");
 
         let done = step(building, end, reason, "2026-10-22T01:03:00Z");
-        assert!(
-            condition(&done, ConditionType::Reconciling).is_none(),
-            "{case}"
-        );
+        let ended = condition(&done, ConditionType::Reconciling).unwrap();
+        assert_eq!(ended.status, ConditionStatus::False, "{case}");
+        assert_eq!(ended.reason, ready_reason, "{case}");
         assert_eq!(
             condition(&done, ConditionType::Stalled).map(|c| (c.status, c.reason.as_str())),
             stalled.map(|r| (ConditionStatus::True, r)),
