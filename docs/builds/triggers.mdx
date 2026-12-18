@@ -64,10 +64,11 @@ Polling continues after you enable a push webhook.
 
 Change the Build's `builder.zeabur.com/rebuild` annotation to a new value to rebuild the current commit.
 
-The BuildRun that answers it shows the value in `status.observedRebuild`, if the value has at most 1024 characters. A BuildRun reports `Ready` when it succeeds and `Stalled` when it fails or is cancelled, so you can wait for it:
+The BuildRun that answers it shows the value in `status.observedRebuild`, if the value has at most 1024 characters. A BuildRun reports `Ready` when it succeeds and `Stalled` when it fails or is cancelled. It sets `Reconciling` to `False` when it ends, whatever the outcome, so this wait ends on success, failure and cancellation. Then read the result:
 
 ```sh
-kubectl wait --for=condition=Ready buildrun/<name>
+kubectl wait --for=condition=Reconciling=False buildrun/<name> --timeout=10m
+kubectl get buildrun/<name> -o jsonpath='{.status.phase} {.status.reason}'
 ```
 
 Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still run.

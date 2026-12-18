@@ -223,9 +223,10 @@ pub struct BuildRunStatus {
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_OBSERVED_REBUILD)))]
     pub observed_rebuild: Option<String>,
     /// `Reconciling`, `Stalled` and `Ready`, in kstatus terms. `Reconciling` is `True` while
-    /// the phase is `Pending`, `Planning` or `Building`; `Stalled` is `True` on `Failed` and
-    /// `Cancelled`, with the run's `reason`; `Ready` is `True` on `Succeeded` and `False`
-    /// otherwise. `Reconciling` and `Stalled` are left out when they do not hold.
+    /// the phase is `Pending`, `Planning` or `Building` and `False` once the run has ended, so
+    /// `kubectl wait --for=condition=Reconciling=False` ends on every outcome; `Stalled` is `True`
+    /// on `Failed` and `Cancelled`, with the run's `reason`; `Ready` is `True` on `Succeeded` and
+    /// `False` otherwise. `Stalled` is left out when it does not hold.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_CONDITIONS)))]
     pub conditions: Vec<Condition>,

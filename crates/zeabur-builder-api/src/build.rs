@@ -454,8 +454,9 @@ pub struct BuildStatus {
     pub exposed_ports: Vec<String>,
     /// `Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and
     /// `BuilderReady` as the causes. `Ready` is `True` only when the newest run of the current
-    /// `metadata.generation` succeeded. A `Build` with no `observedGeneration` is a new one, and
-    /// its first status write marks that the controller has cleared its repositories.
+    /// `metadata.generation` succeeded. `Reconciling` is `False` once a run of the current
+    /// generation has finished and none is under way. A `Build` with no `observedGeneration` is a
+    /// new one, and its first status write marks that the controller has cleared its repositories.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_CONDITIONS)))]
     pub conditions: Vec<Condition>,
@@ -546,7 +547,7 @@ pub enum ConditionReason {
     BuilderNotFound,
     /// `Ready`: no run of the current generation has finished.
     NotBuilt,
-    /// `Reconciling`: a run of the current generation has not finished.
+    /// `Reconciling`: `True` while a run of the current generation has not finished.
     Building,
     /// `Ready`: the latest finished run succeeded.
     Succeeded,

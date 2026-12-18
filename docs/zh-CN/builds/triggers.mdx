@@ -64,10 +64,11 @@ spec:
 
 将 Build 的 `builder.zeabur.com/rebuild` annotation 改为新值，即可重新构建当前的 commit。
 
-响应这次请求的 BuildRun 会在 `status.observedRebuild` 显示这个值，前提是值不超过 1024 个字符。BuildRun 成功时会报告 `Ready`，失败或取消时报告 `Stalled`，所以可以这样等它完成：
+响应这次请求的 BuildRun 会在 `status.observedRebuild` 显示这个值，前提是值不超过 1024 个字符。BuildRun 成功时会报告 `Ready`，失败或取消时报告 `Stalled`。无论结果如何，结束时 `Reconciling` 都会变成 `False`，所以成功、失败和取消都能结束这个等待，再读取结果：
 
 ```sh
-kubectl wait --for=condition=Ready buildrun/<name>
+kubectl wait --for=condition=Reconciling=False buildrun/<name> --timeout=10m
+kubectl get buildrun/<name> -o jsonpath='{.status.phase} {.status.reason}'
 ```
 
 `spec.suspend` 可停止自动构建。手动创建的 BuildRun 仍会运行。

@@ -225,24 +225,33 @@ pub(crate) fn run_status(
         .as_ref()
         .map_or_default(|stored| stored.conditions.clone());
     let conditions = &mut status.conditions;
-    for (kind, holds) in [
-        (ConditionType::Reconciling, reconciling),
-        (ConditionType::Stalled, stalled),
-    ] {
-        if holds {
-            let reason = why.clone();
-            put_condition(
-                conditions,
-                kind,
-                ConditionStatus::True,
-                reason,
-                &message,
-                now,
-                generation,
-            );
+    // `Reconciling` is always written: `False` says the run is done, so a `kubectl wait` for it
+    // ends on every outcome.
+    put_condition(
+        conditions,
+        ConditionType::Reconciling,
+        if reconciling {
+            ConditionStatus::True
         } else {
-            conditions.retain(|c| c.kind != kind);
-        }
+            ConditionStatus::False
+        },
+        why.clone(),
+        &message,
+        now,
+        generation,
+    );
+    if stalled {
+        put_condition(
+            conditions,
+            ConditionType::Stalled,
+            ConditionStatus::True,
+            why.clone(),
+            &message,
+            now,
+            generation,
+        );
+    } else {
+        conditions.retain(|c| c.kind != ConditionType::Stalled);
     }
     put_condition(
         conditions,
@@ -1346,7 +1355,7 @@ pub(crate) fn summarise(
         &mut status.conditions,
         ConditionType::Ready,
         ready,
-        reason,
+        reason.clone(),
         &message,
         now,
         generation,
@@ -1361,13 +1370,27 @@ pub(crate) fn summarise(
             now,
             generation,
         );
+    } else if latest_finished(current()).is_some() {
+        set_condition(
+            &mut status.conditions,
+            ConditionType::Reconciling,
+            ConditionStatus::False,
+            reason,
+            &message,
+            now,
+            generation,
+        );
     } else {
         status
             .conditions
             .retain(|c| c.kind != ConditionType::Reconciling);
     }
-    let cause = status
-        .conditions
+    stall_on_cause(&mut status.conditions, now, generation);
+}
+
+/// `Stalled` as `SourceReady` or `BuilderReady` being `False` explains it, left out otherwise.
+fn stall_on_cause(conditions: &mut Vec<Condition>, now: Timestamp, generation: Option<i64>) {
+    let cause = conditions
         .iter()
         .find(|c| {
             matches!(
@@ -1378,7 +1401,7 @@ pub(crate) fn summarise(
         .map(|c| (c.reason.clone(), c.message.clone()));
     if let Some((reason, message)) = cause {
         put_condition(
-            &mut status.conditions,
+            conditions,
             ConditionType::Stalled,
             ConditionStatus::True,
             reason,
@@ -1387,9 +1410,7 @@ pub(crate) fn summarise(
             generation,
         );
     } else {
-        status
-            .conditions
-            .retain(|c| c.kind != ConditionType::Stalled);
+        conditions.retain(|c| c.kind != ConditionType::Stalled);
     }
 }
 
