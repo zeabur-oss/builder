@@ -1385,8 +1385,12 @@ pub(crate) fn summarise(
             .conditions
             .retain(|c| c.kind != ConditionType::Reconciling);
     }
-    let cause = status
-        .conditions
+    stall_on_cause(&mut status.conditions, now, generation);
+}
+
+/// `Stalled` as `SourceReady` or `BuilderReady` being `False` explains it, left out otherwise.
+fn stall_on_cause(conditions: &mut Vec<Condition>, now: Timestamp, generation: Option<i64>) {
+    let cause = conditions
         .iter()
         .find(|c| {
             matches!(
@@ -1397,7 +1401,7 @@ pub(crate) fn summarise(
         .map(|c| (c.reason.clone(), c.message.clone()));
     if let Some((reason, message)) = cause {
         put_condition(
-            &mut status.conditions,
+            conditions,
             ConditionType::Stalled,
             ConditionStatus::True,
             reason,
@@ -1406,9 +1410,7 @@ pub(crate) fn summarise(
             generation,
         );
     } else {
-        status
-            .conditions
-            .retain(|c| c.kind != ConditionType::Stalled);
+        conditions.retain(|c| c.kind != ConditionType::Stalled);
     }
 }
 
