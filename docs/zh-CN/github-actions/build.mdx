@@ -53,11 +53,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/builder/actions/plan@v0.3.8
+      - uses: zeabur-oss/builder/actions/plan@v0.3.9
         id: plan
         with:
           manifest: .github/build.yaml
-      - uses: zeabur-oss/builder/actions/build@v0.3.8
+      - uses: zeabur-oss/builder/actions/build@v0.3.9
         id: build
         with:
           state: ${{ steps.plan.outputs.state }}
@@ -67,7 +67,7 @@ jobs:
         run: |
           docker pull "$IMAGE"
           docker image inspect "$IMAGE" --format '{{.Config.User}}'
-      - uses: zeabur-oss/builder/actions/publish@v0.3.8
+      - uses: zeabur-oss/builder/actions/publish@v0.3.9
         id: publish
         with:
           state: ${{ steps.plan.outputs.state }}
