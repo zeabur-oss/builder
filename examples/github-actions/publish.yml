@@ -12,4 +12,4 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.3.8
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.3.9
