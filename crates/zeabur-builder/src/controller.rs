@@ -619,8 +619,15 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
             cancel_run(&ctx, &build, cancel).await?;
         }
         if let Some(trigger) = next.create {
-            let run =
-                create_run(&runs_api, &build, sha, status.resolved_ref.clone(), trigger).await?;
+            let run = create_run(
+                &runs_api,
+                &build,
+                sha,
+                status.resolved_ref.clone(),
+                trigger,
+                decide::next_sequence(&runs),
+            )
+            .await?;
             status.last_run_revision = Some(sha.clone());
             status.last_run_generation = build.metadata.generation;
             tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
@@ -861,13 +868,17 @@ async fn create_run(
     sha: &str,
     git_ref: Option<String>,
     trigger: Trigger,
+    sequence: u64,
 ) -> Result<BuildRun, ControllerError> {
     let name = build.name_any();
     let owner = build
         .controller_owner_ref(&())
         .ok_or(ControllerError::NoUid)?;
     let generation = build.metadata.generation.unwrap_or_default().to_string();
-    let recorded = BTreeMap::from([(annotations::BUILD_GENERATION.to_owned(), generation)]);
+    let recorded = BTreeMap::from([
+        (annotations::BUILD_GENERATION.to_owned(), generation),
+        (annotations::RUN_SEQUENCE.to_owned(), sequence.to_string()),
+    ]);
     let annotated: BTreeMap<String, String> = build
         .annotations()
         .get(annotations::REBUILD)

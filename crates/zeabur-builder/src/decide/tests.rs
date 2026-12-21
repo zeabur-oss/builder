@@ -1146,6 +1146,59 @@ fn an_older_commit_finishing_late_does_not_replace_the_newer_image() {
     assert_eq!(prune(&runs, 0), ["api-1"]);
 }
 
+#[test]
+fn equal_creation_times_keep_the_newer_generation_even_if_it_finished_first() {
+    let at = "2026-10-22T01:00:00Z";
+    let mut older = succeeded("api-z", A, at, &["old"]);
+    older.status.as_mut().unwrap().completion_time = Some(ts("2026-10-22T03:00:00Z"));
+    let mut newer = succeeded("api-a", B, at, &["new"]);
+    newer
+        .metadata
+        .annotations
+        .as_mut()
+        .unwrap()
+        .insert(annotations::BUILD_GENERATION.to_owned(), "2".to_owned());
+    newer.status.as_mut().unwrap().notified_at = Some(now());
+    for runs in [[older.clone(), newer.clone()], [newer, older]] {
+        let mut status = BuildStatus::default();
+        summarise(&mut status, &runs, now(), Some(2));
+        assert_eq!(status.latest_revision.as_deref(), Some(B));
+        assert_eq!(prune(&runs, 0), ["api-z"]);
+    }
+}
+
+#[test]
+fn sequence_orders_runs_from_the_same_generation() {
+    let at = "2026-10-22T01:00:00Z";
+    let mut older = succeeded("api-z", A, at, &["old"]);
+    let mut newer = succeeded("api-a", B, at, &["new"]);
+    older
+        .metadata
+        .annotations
+        .as_mut()
+        .unwrap()
+        .insert(annotations::RUN_SEQUENCE.to_owned(), "9".to_owned());
+    let next = next_sequence(std::slice::from_ref(&older));
+    assert_eq!(next, 10);
+    newer
+        .metadata
+        .annotations
+        .as_mut()
+        .unwrap()
+        .insert(annotations::RUN_SEQUENCE.to_owned(), next.to_string());
+    newer.status.as_mut().unwrap().notified_at = Some(now());
+    let mut build = build();
+    build.spec.notify = vec![NotifyTarget {
+        kind: NotifyType::Keel,
+        url: "http://keel".to_owned(),
+        secret_ref: None,
+    }];
+    for runs in [[older.clone(), newer.clone()], [newer, older]] {
+        assert_eq!(latest_success(&runs).unwrap().spec.revision, B);
+        assert!(notify_due(&build, &runs).is_none());
+    }
+}
+
 fn build_with_status(status: &BuildStatus) -> Build {
     let mut build = build();
     build.status = Some(status.clone());
