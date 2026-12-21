@@ -1434,10 +1434,13 @@ pub(crate) struct KeelPayload<'a> {
     pub(crate) tag: &'a str,
 }
 
-/// The Keel payload for a run, or `None` when it recorded no tag.
-pub(crate) fn keel_payload<'a>(image: &'a str, run: &'a BuildRun) -> Option<KeelPayload<'a>> {
-    let tag = run.status.as_ref()?.tags.first()?;
-    Some(KeelPayload { name: image, tag })
+/// The Keel payload for a run, using only the repository and tag recorded by its Job.
+pub(crate) fn keel_payload(run: &BuildRun) -> Option<KeelPayload<'_>> {
+    let status = run.status.as_ref()?;
+    Some(KeelPayload {
+        name: status.image.as_deref()?,
+        tag: status.tags.first()?,
+    })
 }
 
 /// How a run signs in to the model API: the way the builder's planner names, unless the run

@@ -22,9 +22,9 @@ const USER_AGENT: &str = concat!("zeabur-builder/", env!("CARGO_PKG_VERSION"));
 /// Why a notification was not sent.
 #[derive(Debug, Error)]
 pub(crate) enum NotifyError {
-    /// The run recorded no tag to send.
-    #[error("the run recorded no tag")]
-    NoTag,
+    /// The run recorded no repository or tag to send.
+    #[error("the run recorded no image repository or tag")]
+    NoImage,
     /// The target's Secret could not be read.
     #[error("cannot read Secret `{name}`: {source}")]
     ReadSecret {
