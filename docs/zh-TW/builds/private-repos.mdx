@@ -77,7 +77,7 @@ Job 會依儲存庫記錄的 commit 抓取 Git 子模組。子模組和儲存庫
 
 ## 用 kubectl 做同樣的事
 
-下面的物件會建置私有儲存庫 `https://github.com/acme/private-api`，用的存取權杖要能讀取這個儲存庫。存成 `private-api.yaml`，換掉 `<token>`，再用 `kubectl apply -f private-api.yaml` 套用。不要把這個檔案放進儲存庫，套用後就刪掉：
+下面的物件會建置私有儲存庫 `https://github.com/acme/private-api`，用的存取權杖要能讀取這個儲存庫。把內容存成 `private-api.yaml` 並換掉 `<token>` 後，用 `kubectl apply -f private-api.yaml` 套用；這個檔案不要放進儲存庫，套用完就刪除：
 
 ```yaml
 apiVersion: v1
@@ -108,7 +108,7 @@ spec:
   builderRef: railpack
 ```
 
-要改用 deploy key，先產生一組金鑰，把公鑰 `private-api-deploy.pub` 加到儲存庫當作唯讀的 deploy key，再把私鑰和 `known_hosts` 放進 `kubernetes.io/ssh-auth` 類型的 Secret。接著把 Build 的 `url` 改成 SSH 網址 `git@github.com:acme/private-api.git`：
+要改用 deploy key，先產生一組金鑰，把公鑰 `private-api-deploy.pub` 加到儲存庫當作唯讀的 deploy key，再把私鑰和 `known_hosts` 放進 `kubernetes.io/ssh-auth` 類型的 Secret，最後把 Build 的 `url` 改成 SSH 網址 `git@github.com:acme/private-api.git`：
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C private-api-deploy -f ./private-api-deploy
@@ -137,7 +137,7 @@ spec:
   builderRef: railpack
 ```
 
-照[建立第一個 Build](../get-started/first-build.mdx) 的方式等第一次建置：
+接著照[建立第一個 Build](../get-started/first-build.mdx) 的方式等待第一次建置：
 
 ```sh
 kubectl -n team-a wait build/private-api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
@@ -146,7 +146,7 @@ kubectl -n team-a wait buildrun/private-api-x7k2p --for=condition=Reconciling=Fa
 kubectl -n team-a get buildrun private-api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二個指令會印出建置的名稱，用它取代 `private-api-x7k2p`。如果第一個等待逾時，表示控制器讀不到儲存庫，所以沒有開始建置。讀取原因：
+第二個指令會印出這次建置的名稱，把後面指令裡的 `private-api-x7k2p` 換成這個名稱。如果第一個等待就逾時，表示控制器讀不到儲存庫，也就沒有開始建置，這時用下面的指令讀取原因：
 
 ```sh
 kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.type=="Stalled")].reason}{"\n"}'
@@ -154,7 +154,7 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 
 | 原因 | 接著處理 |
 | --- | --- |
-| `AuthFailed` | Git 伺服器拒絕了權杖或金鑰。確認它能讀取這個儲存庫，而且還沒過期。 |
+| `AuthFailed` | Git 伺服器拒絕了權杖或金鑰，確認權杖或金鑰能讀取這個儲存庫，而且還沒過期。 |
 | `CredentialsMissing` | 在 Build 所在的 Namespace 建立 Secret，名稱要和 `credentialsRef` 一樣，並加上 `builder.zeabur.com/git-credentials: "true"` 標籤。 |
 | `CredentialsInvalid` | `https://` 網址用 `kubernetes.io/basic-auth` 類型的 Secret，SSH 網址用 `kubernetes.io/ssh-auth` 類型的 Secret。 |
 | `HostKeyMismatch` | 把 Git 伺服器的主機金鑰加進 `known_hosts`。 |

@@ -41,7 +41,7 @@ Keel 要求 basic auth 時，在該項目設定 `secretRef`，指向 Build 所�
 
 ## 用 kubectl 做同樣的事
 
-下面的物件會建置 `https://github.com/acme/api`，除了可排序的 tag 之外再推送一個 `latest` tag，並在每次建置成功後用 basic auth 通知 Keel。存成 `api.yaml`，換掉 `<password>`，再用 `kubectl apply -f api.yaml` 套用。Keel 沒有設定 basic auth 的話，拿掉 Secret 和 `secretRef`：
+下面的物件會建置 `https://github.com/acme/api`，除了可排序的 tag，也會推送一個 `latest` tag，並在每次建置成功後用 basic auth 通知 Keel。把內容存成 `api.yaml` 並換掉 `<password>`，再用 `kubectl apply -f api.yaml` 套用；如果 Keel 沒有設定 basic auth，套用前先拿掉 Secret 和 `secretRef`：
 
 ```yaml
 apiVersion: v1
@@ -76,7 +76,7 @@ spec:
         name: keel-auth
 ```
 
-照[建立第一個 Build](../get-started/first-build.mdx) 的方式等建置結束，再讀取映像檔和通知 Keel 的時間：
+套用後，照[建立第一個 Build](../get-started/first-build.mdx) 的方式等建置結束，再讀取映像檔和通知 Keel 的時間：
 
 ```sh
 kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
@@ -88,4 +88,4 @@ kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.notifiedAt}{"\n"}
 kubectl -n team-a events --for build/api
 ```
 
-第二個指令會印出建置的名稱，用它取代 `api-x7k2p`。Event 會顯示 `BuildNotified` 或 `NotifyFailed`。Zeabur Builder 不會建立或修改你的 Deployment，換成新 tag 要靠 Keel 或你的部署工具。
+第二個指令會印出這次建置的名稱，把後面指令裡的 `api-x7k2p` 換成這個名稱；最後一個指令列出的 Event 裡會有 `BuildNotified` 或 `NotifyFailed`。Zeabur Builder 不會建立或修改你的 Deployment，要讓 Deployment 換成新 tag，得靠 Keel 或你的部署工具。
