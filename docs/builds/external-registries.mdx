@@ -40,6 +40,40 @@ If the Secret contains an entry for `registry.host`, the token for that run repl
 
 </Steps>
 
+## Do the same with kubectl
+
+Create the Secret with the two commands in the first step; `kubectl create secret docker-registry` writes `.dockerconfigjson` for you. Then save the Build below as `api.yaml` and apply it with `kubectl apply -f api.yaml`:
+
+```yaml
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/api
+      ref: main
+  builderRef: railpack
+  output:
+    image: ghcr.io/acme/api
+    pushSecretRef:
+      name: ghcr-push
+```
+
+Wait for the first run as in [Create your first Build](../get-started/first-build.mdx):
+
+```sh
+kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+```
+
+The second command prints the run's name; use it in place of `api-x7k2p`. A run without usable push credentials waits instead of failing, so the third command times out; the last one then prints `Pending RegistryCredentialsMissing`. After a success, `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` prints the image in `ghcr.io`.
+
 ## Troubleshooting
 
 | Symptom or result | Next step |

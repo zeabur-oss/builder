@@ -22,6 +22,14 @@ Zeabur Builder is a Kubernetes operator. You create a `Build` that points to a G
 
 Zeabur Builder only builds images. Your pipeline, deployment tool, and log collector handle testing, deployment, and log storage.
 
+An agent such as Claude Code or Codex can follow these pages for you. Add the Zeabur Builder skill to it:
+
+```sh
+npx skills add zeabur-oss/builder
+```
+
+The skill points the agent to the page for each task. If you deploy from Git with Zeabur OSS, add `zeabur-oss/zeabur` instead.
+
 <Callout type="info">
 
 The API is `v1alpha1`. Read the [changelog](../CHANGELOG.md) before you upgrade.

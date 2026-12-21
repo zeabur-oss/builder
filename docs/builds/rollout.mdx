@@ -38,3 +38,54 @@ After each successful build, the controller sends the following payload:
 ## Verify the result
 
 Check the `BuildNotified` or `NotifyFailed` Event on the `Build` to verify the Keel notification result.
+
+## Do the same with kubectl
+
+The objects below build `https://github.com/acme/api`, push a `latest` tag besides the sortable one, and tell Keel after each successful build, with basic auth. Save them as `api.yaml`, replace `<password>`, and apply them with `kubectl apply -f api.yaml`. Without basic auth on Keel, leave out the Secret and `secretRef`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keel-auth
+  namespace: team-a
+type: kubernetes.io/basic-auth
+stringData:
+  username: keel
+  password: <password>
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/api
+      ref: main
+  builderRef: railpack
+  output:
+    tagTemplate: "{{.Branch}}-{{.UnixTime}}-{{.ShortSHA}}"
+    extraTags: [latest]
+  notify:
+    - type: keel
+      url: http://keel.keel.svc:9300/v1/webhooks/native
+      secretRef:
+        name: keel-auth
+```
+
+Wait for the run as in [Create your first Build](../get-started/first-build.mdx), then read the image and when Keel was told:
+
+```sh
+kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a get build api -o jsonpath='{.status.latestImage}{"\n"}'
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.notifiedAt}{"\n"}'
+kubectl -n team-a events --for build/api
+```
+
+The second command prints the run's name; use it in place of `api-x7k2p`. The events show `BuildNotified` or `NotifyFailed`. Zeabur Builder doesn't create or change your Deployment: Keel or your rollout tool moves it to the new tag.
