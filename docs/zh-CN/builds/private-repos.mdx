@@ -74,3 +74,88 @@ App 的 push 事件会唤醒对应的 Build，无需为每个 Build 配置 Secre
 Job 会按仓库记录的 commit 拉取 Git 子模块。子模块和仓库在同一个 `https://` 主机时，使用同一个令牌，来源是 `credentialsRef` 或 GitHub App。其他主机上的子模块拿不到令牌，因此必须是公开的。deploy key 会用于 `known_hosts` 中的每个 SSH 主机。
 
 子模块拉取失败时，`fetch` 步骤会失败，消息中会写明该子模块的路径。
+
+## 用 kubectl 完成相同操作
+
+下面的对象构建私有仓库 `https://github.com/acme/private-api`，所用的访问令牌要能读取这个仓库。保存为 `private-api.yaml`，替换 `<token>`，再用 `kubectl apply -f private-api.yaml` 应用。不要把这个文件放进仓库，应用后就删除：
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: private-api-git
+  namespace: team-a
+  labels:
+    builder.zeabur.com/git-credentials: "true"
+type: kubernetes.io/basic-auth
+stringData:
+  username: x-access-token
+  password: <token>
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: private-api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/private-api
+      ref: main
+      credentialsRef:
+        name: private-api-git
+  builderRef: railpack
+```
+
+要改用 deploy key，先生成一对密钥，把公钥 `private-api-deploy.pub` 作为只读 deploy key 添加到仓库，再把私钥和 `known_hosts` 放进 `kubernetes.io/ssh-auth` 类型的 Secret。然后把 Build 的 `url` 改为 SSH 网址 `git@github.com:acme/private-api.git`：
+
+```sh
+ssh-keygen -t ed25519 -N '' -C private-api-deploy -f ./private-api-deploy
+ssh-keyscan -t ed25519,ecdsa github.com > known_hosts
+kubectl -n team-a create secret generic private-api-git --type=kubernetes.io/ssh-auth \
+  --from-file=ssh-privatekey=./private-api-deploy --from-file=known_hosts=./known_hosts
+kubectl -n team-a label secret private-api-git builder.zeabur.com/git-credentials=true
+```
+
+如果集群管理员已经允许 `team-a` 使用 GitHub App，Build 就不需要 Secret：
+
+```yaml
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: private-api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/private-api
+      ref: main
+      githubApp:
+        installationId: 12345678
+  builderRef: railpack
+```
+
+按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待第一次构建：
+
+```sh
+kubectl -n team-a wait build/private-api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build private-api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/private-api-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun private-api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+```
+
+第二条命令会打印构建的名称，用它替换 `private-api-x7k2p`。如果第一个等待超时，说明控制器读不到仓库，因此没有开始构建。读取原因：
+
+```sh
+kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.type=="Stalled")].reason}{"\n"}'
+```
+
+| 原因 | 处理方法 |
+| --- | --- |
+| `AuthFailed` | Git 服务器拒绝了令牌或密钥。确认它能读取这个仓库，并且没有过期。 |
+| `CredentialsMissing` | 在 Build 所在的 Namespace 中创建 Secret，名称与 `credentialsRef` 一致，并带有 `builder.zeabur.com/git-credentials: "true"` 标签。 |
+| `CredentialsInvalid` | `https://` 网址使用 `kubernetes.io/basic-auth` 类型的 Secret，SSH 网址使用 `kubernetes.io/ssh-auth` 类型的 Secret。 |
+| `HostKeyMismatch` | 把 Git 服务器的主机密钥添加到 `known_hosts`。 |
+| `InstallationNotAllowed` | 请集群管理员在 `github-app-installations` 中把这个 Namespace 添加到该 installation。 |

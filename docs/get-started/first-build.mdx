@@ -60,19 +60,18 @@ kubectl -n team-a get builds -o wide
 
 `kubectl get buildruns` shows each build's phase, reason, start time, and end time.
 
-Wait for the first build to finish. With an empty build cache it can take a few minutes:
+Wait for the first build to finish. With an empty build cache it can take a few minutes. Wait until the Build has a run, print the run's name, then wait until that run ends and read its result:
 
 ```sh
-kubectl -n team-a wait --for=condition=Ready build/whoami --timeout=15m
+kubectl -n team-a wait build/whoami --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build whoami -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/whoami-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-Expected output:
+The second command prints the run's name, such as `whoami-x7k2p`. Use it in the last two commands. A run sets `Reconciling` to `False` when it ends, so the wait ends on success, failure and cancellation. `.status.phase` is then `Succeeded`, `Failed` or `Cancelled`, and `.status.reason` says why a run failed. Don't wait for `Ready` on the Build: it doesn't become `True` when the build fails.
 
-```text
-build.builder.zeabur.com/whoami condition met
-```
-
-If it times out, `kubectl -n team-a get buildruns` shows the phase and reason of each run.
+If the first wait times out, the Build has no run. `kubectl -n team-a describe build whoami` shows its `Stalled` condition and the reason, such as `RefNotFound`.
 
 Build logs are in the Pod logs for that build's Job. The build step writes one JSON event per line, with each step's name, how many seconds it took and whether a line is stdout or stderr. To read it as text, run `kubectl -n team-a logs <pod> | jq -r '.text // .message // .name'`.
 

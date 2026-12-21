@@ -64,12 +64,17 @@ Polling continues after you enable a push webhook.
 
 Change the Build's `builder.zeabur.com/rebuild` annotation to a new value to rebuild the current commit.
 
-The BuildRun that answers it shows the value in `status.observedRebuild`, if the value has at most 1024 characters. A BuildRun reports `Ready` when it succeeds and `Stalled` when it fails or is cancelled. It sets `Reconciling` to `False` when it ends, whatever the outcome, so this wait ends on success, failure and cancellation. Then read the result:
+The BuildRun that answers it shows the value in `status.observedRebuild`, if the value has at most 1024 characters. A BuildRun reports `Ready` when it succeeds and `Stalled` when it fails or is cancelled. It sets `Reconciling` to `False` when it ends, whatever the outcome, so this wait ends on success, failure and cancellation. Set the annotation, find the run whose `REBUILD` column shows the value, wait for it, then read the result:
 
 ```sh
-kubectl wait --for=condition=Reconciling=False buildrun/<name> --timeout=10m
-kubectl get buildrun/<name> -o jsonpath='{.status.phase} {.status.reason}'
+kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a get buildruns -l builder.zeabur.com/build=api --sort-by=.metadata.creationTimestamp \
+  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase
+kubectl -n team-a wait --for=condition=Reconciling=False buildrun/api-x7k2p --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
+
+The new run can take a few seconds to show up in the list.
 
 Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still run.
 
@@ -81,3 +86,49 @@ Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still 
 | --- | --- |
 | `Replace` (default) | Cancels the running build. |
 | `Queue` | Lets the running build finish. |
+
+## Do the same with kubectl
+
+The objects below follow the `main` branch of `https://github.com/acme/api` with a push webhook, check the branch every 5 minutes as well, and let a running build finish before the next one starts. Save them as `api.yaml` and apply them with `kubectl apply -f api.yaml`. Replace `<webhook secret>` with the secret you set on the repository's webhook, such as the output of `openssl rand -hex 32`:
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api-webhook
+  namespace: team-a
+type: Opaque
+stringData:
+  secret: <webhook secret>
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/api
+      ref: main
+  builderRef: railpack
+  triggers:
+    pollInterval: 5m
+    webhook:
+      secretRef:
+        name: api-webhook
+        key: secret
+  concurrency: Queue
+```
+
+Wait for the first run as in [Create your first Build](../get-started/first-build.mdx):
+
+```sh
+kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+```
+
+The second command prints the run's name; use it in place of `api-x7k2p`. After a push, `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` shows when the webhook last woke the Build.
