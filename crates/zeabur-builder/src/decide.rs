@@ -341,12 +341,7 @@ fn rebuild_value(meta: &ObjectMeta) -> Option<&str> {
 fn answered_rebuild(runs: &[BuildRun]) -> Option<&BuildRun> {
     runs.iter()
         .filter(|r| rebuild_value(&r.metadata).is_some())
-        .max_by_key(|r| {
-            (
-                r.metadata.creation_timestamp.as_ref().map(|t| t.0),
-                r.metadata.name.as_deref(),
-            )
-        })
+        .max_by_key(|r| creation_order(r))
 }
 
 /// The `Build`'s `rebuild` value when it differs from the one on the newest run that records
@@ -463,6 +458,35 @@ fn finished_at(run: &BuildRun) -> Option<Timestamp> {
         .or_else(|| run.metadata.creation_timestamp.as_ref().map(|t| t.0))
 }
 
+fn sequence(run: &BuildRun) -> Option<u64> {
+    run.metadata
+        .annotations
+        .as_ref()?
+        .get(annotations::RUN_SEQUENCE)?
+        .parse()
+        .ok()
+}
+
+/// The next run only needs to sort after the runs still present for this Build.
+pub(crate) fn next_sequence(runs: &[BuildRun]) -> u64 {
+    runs.iter()
+        .filter_map(sequence)
+        .max()
+        .unwrap_or_default()
+        .saturating_add(1)
+}
+
+// For older or manual runs without a sequence, prefer the higher generation. Names
+// make otherwise indistinguishable runs stable across list order and status updates.
+fn creation_order(run: &BuildRun) -> (Option<Timestamp>, Option<u64>, Option<i64>, Option<&str>) {
+    (
+        run.metadata.creation_timestamp.as_ref().map(|t| t.0),
+        sequence(run),
+        recorded_generation(run),
+        run.metadata.name.as_deref(),
+    )
+}
+
 /// The successful run created last, the image `status.latestImage` names and Keel is told of.
 ///
 /// Runs are ordered by creation, never by when they finished, so an older commit that finishes
@@ -470,12 +494,7 @@ fn finished_at(run: &BuildRun) -> Option<Timestamp> {
 pub(crate) fn latest_success(runs: &[BuildRun]) -> Option<&BuildRun> {
     runs.iter()
         .filter(|r| phase(r) == Some(Phase::Succeeded))
-        .max_by_key(|r| {
-            (
-                r.metadata.creation_timestamp.as_ref().map(|t| t.0),
-                finished_at(r),
-            )
-        })
+        .max_by_key(|r| creation_order(r))
 }
 
 /// The newest finished run of `runs`.
@@ -486,13 +505,15 @@ fn latest_finished<'a>(runs: impl Iterator<Item = &'a BuildRun>) -> Option<&'a B
 
 /// Whether `run` was created for the `Build`'s `generation`.
 fn built_from(run: &BuildRun, generation: Option<i64>) -> bool {
-    let made = run
-        .metadata
+    recorded_generation(run) == generation
+}
+
+fn recorded_generation(run: &BuildRun) -> Option<i64> {
+    run.metadata
         .annotations
         .as_ref()
         .and_then(|a| a.get(annotations::BUILD_GENERATION))
-        .and_then(|g| g.parse::<i64>().ok());
-    made == generation
+        .and_then(|g| g.parse::<i64>().ok())
 }
 
 /// Finished runs beyond the `Build`'s history limit, oldest first. The newest success is kept
@@ -1321,7 +1342,7 @@ pub(crate) fn summarise(
     }
     status.last_build_run_ref = runs
         .iter()
-        .max_by_key(|r| r.metadata.creation_timestamp.as_ref().map(|t| t.0))
+        .max_by_key(|r| creation_order(r))
         .and_then(|r| r.metadata.name.clone());
     let current = || runs.iter().filter(|r| built_from(r, generation));
     let (ready, reason, message) = latest_finished(current()).map_or_else(

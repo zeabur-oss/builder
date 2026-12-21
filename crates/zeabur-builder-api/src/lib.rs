@@ -71,6 +71,8 @@ pub mod annotations {
     /// On a `BuildRun` the controller created: the `Build`'s `metadata.generation` when it was
     /// created, which the `Build`'s `Ready` condition compares with the current one.
     pub const BUILD_GENERATION: &str = "builder.zeabur.com/build-generation";
+    /// Creation order among a Build's retained runs, to break ties in creation timestamps.
+    pub const RUN_SEQUENCE: &str = "builder.zeabur.com/run-sequence";
     /// On a Namespace: overrides the controller's limit of concurrent builds, and with it how many
     /// builds its buildkitd runs at once.
     pub const MAX_CONCURRENT_BUILDS: &str = "builder.zeabur.com/max-concurrent-builds";
