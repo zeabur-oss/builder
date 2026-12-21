@@ -60,19 +60,18 @@ kubectl -n team-a get builds -o wide
 
 `kubectl get buildruns` 會顯示每次建置的階段、原因、開始時間與結束時間。
 
-等第一次建置完成。建置快取還是空的時候，可能要幾分鐘：
+等第一次建置完成。建置快取還是空的時候，可能要幾分鐘。先等 Build 出現一次建置，印出這次建置的名稱，再等它結束並讀取結果：
 
 ```sh
-kubectl -n team-a wait --for=condition=Ready build/whoami --timeout=15m
+kubectl -n team-a wait build/whoami --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build whoami -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/whoami-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-預期輸出：
+第二個指令會印出這次建置的名稱，例如 `whoami-x7k2p`，後面兩個指令就用這個名稱。建置結束時會把 `Reconciling` 設成 `False`，所以不論成功、失敗或取消，等待都會結束。這時 `.status.phase` 會是 `Succeeded`、`Failed` 或 `Cancelled`，`.status.reason` 會說明失敗的原因。不要等 Build 的 `Ready`：建置失敗時它不會變成 `True`。
 
-```text
-build.builder.zeabur.com/whoami condition met
-```
-
-逾時的話，`kubectl -n team-a get buildruns` 會顯示每次建置的階段和原因。
+如果第一個等待逾時，表示 Build 還沒有任何建置。`kubectl -n team-a describe build whoami` 會顯示它的 `Stalled` condition 和原因，例如 `RefNotFound`。
 
 每次建置的日誌都在該次建置 Job 的 Pod 日誌中。建置步驟每行輸出一個 JSON 事件，內含步驟名稱、花費秒數，以及該行來自 stdout 還是 stderr。想當成文字讀，執行 `kubectl -n team-a logs <pod> | jq -r '.text // .message // .name'`。
 

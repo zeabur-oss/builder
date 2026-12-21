@@ -64,12 +64,17 @@ spec:
 
 将 Build 的 `builder.zeabur.com/rebuild` annotation 改为新值，即可重新构建当前的 commit。
 
-响应这次请求的 BuildRun 会在 `status.observedRebuild` 显示这个值，前提是值不超过 1024 个字符。BuildRun 成功时会报告 `Ready`，失败或取消时报告 `Stalled`。无论结果如何，结束时 `Reconciling` 都会变成 `False`，所以成功、失败和取消都能结束这个等待，再读取结果：
+响应这次请求的 BuildRun 会在 `status.observedRebuild` 显示这个值，前提是值不超过 1024 个字符。BuildRun 成功时会报告 `Ready`，失败或取消时报告 `Stalled`。无论结果如何，结束时 `Reconciling` 都会变成 `False`，所以成功、失败和取消都能结束这个等待。设置 annotation，找到 `REBUILD` 列显示这个值的构建，等它结束，再读取结果：
 
 ```sh
-kubectl wait --for=condition=Reconciling=False buildrun/<name> --timeout=10m
-kubectl get buildrun/<name> -o jsonpath='{.status.phase} {.status.reason}'
+kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a get buildruns -l builder.zeabur.com/build=api --sort-by=.metadata.creationTimestamp \
+  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase
+kubectl -n team-a wait --for=condition=Reconciling=False buildrun/api-x7k2p --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
+
+新的构建可能要过几秒才会出现在列表中。
 
 `spec.suspend` 可停止自动构建。手动创建的 BuildRun 仍会运行。
 
@@ -81,3 +86,49 @@ kubectl get buildrun/<name> -o jsonpath='{.status.phase} {.status.reason}'
 | --- | --- |
 | `Replace`（默认） | 取消运行中的构建。 |
 | `Queue` | 让运行中的构建完成。 |
+
+## 用 kubectl 完成相同操作
+
+下面的对象跟踪 `https://github.com/acme/api` 的 `main` 分支，用 push webhook 触发构建，另外每 5 分钟检查一次分支，并让运行中的构建完成后再开始下一个。保存为 `api.yaml`，再用 `kubectl apply -f api.yaml` 应用。把 `<webhook secret>` 替换为你在仓库 webhook 中设置的 secret，例如 `openssl rand -hex 32` 的输出：
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: api-webhook
+  namespace: team-a
+type: Opaque
+stringData:
+  secret: <webhook secret>
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/api
+      ref: main
+  builderRef: railpack
+  triggers:
+    pollInterval: 5m
+    webhook:
+      secretRef:
+        name: api-webhook
+        key: secret
+  concurrency: Queue
+```
+
+按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待第一次构建：
+
+```sh
+kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+```
+
+第二条命令会打印构建的名称，用它替换 `api-x7k2p`。push 之后，`kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` 会显示 webhook 最后一次唤醒这个 Build 的时间。

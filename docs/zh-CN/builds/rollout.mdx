@@ -38,3 +38,54 @@ Keel 要求 basic auth 时，在该条目中设置 `secretRef`，指向 Build �
 ## 确认结果
 
 查看 `Build` 上的 `BuildNotified` 或 `NotifyFailed` Event，确认 Keel 通知的结果。
+
+## 用 kubectl 完成相同操作
+
+下面的对象构建 `https://github.com/acme/api`，除了可排序的 tag 之外再推送一个 `latest` tag，并在每次构建成功后用 basic auth 通知 Keel。保存为 `api.yaml`，替换 `<password>`，再用 `kubectl apply -f api.yaml` 应用。Keel 没有配置 basic auth 时，去掉 Secret 和 `secretRef`：
+
+```yaml
+apiVersion: v1
+kind: Secret
+metadata:
+  name: keel-auth
+  namespace: team-a
+type: kubernetes.io/basic-auth
+stringData:
+  username: keel
+  password: <password>
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata:
+  name: api
+  namespace: team-a
+spec:
+  source:
+    type: git
+    git:
+      url: https://github.com/acme/api
+      ref: main
+  builderRef: railpack
+  output:
+    tagTemplate: "{{.Branch}}-{{.UnixTime}}-{{.ShortSHA}}"
+    extraTags: [latest]
+  notify:
+    - type: keel
+      url: http://keel.keel.svc:9300/v1/webhooks/native
+      secretRef:
+        name: keel-auth
+```
+
+按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待构建结束，再读取镜像和通知 Keel 的时间：
+
+```sh
+kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
+kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a get build api -o jsonpath='{.status.latestImage}{"\n"}'
+kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.notifiedAt}{"\n"}'
+kubectl -n team-a events --for build/api
+```
+
+第二条命令会打印构建的名称，用它替换 `api-x7k2p`。Event 会显示 `BuildNotified` 或 `NotifyFailed`。Zeabur Builder 不会创建或修改你的 Deployment，切换到新 tag 由 Keel 或你的部署工具完成。
