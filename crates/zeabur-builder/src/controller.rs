@@ -656,8 +656,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         apply_status(&builds, &name, &status).await?;
     }
     if let Some(run) = decide::notify_due(&build, &runs) {
-        let image = decide::image(&build, &ctx.settings.default_registry);
-        notify_targets(&ctx, &build, run, &image).await?;
+        notify_targets(&ctx, &build, run).await?;
     }
     Ok(Action::requeue(requeue))
 }
@@ -1171,17 +1170,16 @@ async fn notify_targets(
     ctx: &Context,
     build: &Build,
     run: &BuildRun,
-    image: &str,
 ) -> Result<(), ControllerError> {
     let namespace = build.namespace().unwrap_or_default();
     let reference = build.object_ref(&());
     for target in &build.spec.notify {
         let sent = match target.kind {
-            NotifyType::Keel => send_keel(ctx, &namespace, target, image, run).await,
+            NotifyType::Keel => send_keel(ctx, &namespace, target, run).await,
         };
         match sent {
-            Ok(tag) => {
-                let note = format!("sent {image}:{tag} to {}", target.url);
+            Ok(pushed) => {
+                let note = format!("sent {pushed} to {}", target.url);
                 record(
                     ctx,
                     &reference,
@@ -1219,22 +1217,21 @@ async fn notify_targets(
     .await
 }
 
-/// Keel's native webhook; the tag sent.
+/// Keel's native webhook; the image reference sent.
 async fn send_keel(
     ctx: &Context,
     namespace: &str,
     target: &NotifyTarget,
-    image: &str,
     run: &BuildRun,
 ) -> Result<String, notify::NotifyError> {
-    let payload = decide::keel_payload(image, run).ok_or(notify::NotifyError::NoTag)?;
+    let payload = decide::keel_payload(run).ok_or(notify::NotifyError::NoImage)?;
     let credentials = match &target.secret_ref {
         Some(secret) => Some(basic_auth(ctx, namespace, &secret.name).await?),
         None => None,
     };
     let body = serde_json::to_vec(&payload)?;
     notify::post(&ctx.http, &target.url, credentials.as_ref(), &body).await?;
-    Ok(payload.tag.to_owned())
+    Ok(format!("{}:{}", payload.name, payload.tag))
 }
 
 /// `username` and `password` of a Secret in the `Build`'s namespace.

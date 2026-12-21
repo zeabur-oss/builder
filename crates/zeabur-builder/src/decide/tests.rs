@@ -1153,6 +1153,17 @@ fn build_with_status(status: &BuildStatus) -> Build {
 }
 
 #[test]
+fn keel_uses_the_pushed_repository_after_a_registry_change() {
+    let run = succeeded("api-1", A, "2026-10-22T01:00:00Z", &["v42"]);
+    let payload = keel_payload(&run).unwrap();
+    assert_eq!(payload.name, "r/team-a/api");
+    assert_eq!(payload.tag, "v42");
+    let mut legacy = run;
+    legacy.status.as_mut().unwrap().image = None;
+    assert_eq!(keel_payload(&legacy), None);
+}
+
+#[test]
 fn keel_gets_the_repository_and_the_template_tag() {
     let run = succeeded(
         "api-1",
@@ -1160,13 +1171,13 @@ fn keel_gets_the_repository_and_the_template_tag() {
         "2026-10-22T01:00:00Z",
         &["main-1-3e1a9c2", "latest"],
     );
-    let payload = keel_payload("registry.local:5000/team-a/api", &run).unwrap();
+    let payload = keel_payload(&run).unwrap();
     assert_eq!(
         serde_json::to_value(payload).unwrap(),
-        serde_json::json!({"name": "registry.local:5000/team-a/api", "tag": "main-1-3e1a9c2"})
+        serde_json::json!({"name": "r/team-a/api", "tag": "main-1-3e1a9c2"})
     );
     let untagged = succeeded("api-2", A, "2026-10-22T01:00:00Z", &[]);
-    assert_eq!(keel_payload("r/team-a/api", &untagged), None);
+    assert_eq!(keel_payload(&untagged), None);
 }
 
 fn job(condition: Option<(&str, &str)>) -> Job {
