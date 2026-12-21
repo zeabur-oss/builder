@@ -89,7 +89,7 @@ Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still 
 
 ## Do the same with kubectl
 
-The objects below follow the `main` branch of `https://github.com/acme/api` with a push webhook, check the branch every 5 minutes as well, and let a running build finish before the next one starts. Save them as `api.yaml` and apply them with `kubectl apply -f api.yaml`. Replace `<webhook secret>` with the secret you set on the repository's webhook, such as the output of `openssl rand -hex 32`:
+The objects below follow the `main` branch of `https://github.com/acme/api` with a push webhook, check the branch every 5 minutes as well, and let a running build finish before the next one starts. Replace `<webhook secret>` with the secret you set on the repository's webhook, such as the output of `openssl rand -hex 32`, then save them as `api.yaml` and apply them with `kubectl apply -f api.yaml`:
 
 ```yaml
 apiVersion: v1
@@ -131,4 +131,4 @@ kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --ti
 kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-The second command prints the run's name; use it in place of `api-x7k2p`. After a push, `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` shows when the webhook last woke the Build.
+The second command prints the run's name; use it in place of `api-x7k2p` in the commands after it. After a push, `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` shows when the webhook last woke the Build.

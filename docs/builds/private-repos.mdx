@@ -77,7 +77,7 @@ If a submodule cannot be fetched, the `fetch` step fails and its message names t
 
 ## Do the same with kubectl
 
-The objects below build the private repository `https://github.com/acme/private-api` with an access token that can read it. Save them as `private-api.yaml`, replace `<token>`, and apply them with `kubectl apply -f private-api.yaml`. Keep the file out of the repository and delete it after you apply it:
+The objects below build the private repository `https://github.com/acme/private-api` with an access token that can read it. Save them as `private-api.yaml`, replace `<token>`, and apply them with `kubectl apply -f private-api.yaml`, then delete the file; don't commit it to the repository:
 
 ```yaml
 apiVersion: v1
@@ -108,7 +108,7 @@ spec:
   builderRef: railpack
 ```
 
-To use a deploy key instead, generate a key pair, add the public key `private-api-deploy.pub` to the repository as a read-only deploy key, and put the private key and `known_hosts` in a `kubernetes.io/ssh-auth` Secret. Then change the Build's `url` to the SSH URL, `git@github.com:acme/private-api.git`:
+To use a deploy key instead, generate a key pair, add the public key `private-api-deploy.pub` to the repository as a read-only deploy key, put the private key and `known_hosts` in a `kubernetes.io/ssh-auth` Secret, and change the Build's `url` to the SSH URL, `git@github.com:acme/private-api.git`:
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C private-api-deploy -f ./private-api-deploy
@@ -146,7 +146,7 @@ kubectl -n team-a wait buildrun/private-api-x7k2p --for=condition=Reconciling=Fa
 kubectl -n team-a get buildrun private-api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-The second command prints the run's name; use it in place of `private-api-x7k2p`. If the first wait times out, the controller couldn't read the repository and made no run. Read the reason:
+The second command prints the run's name; use it in place of `private-api-x7k2p` in the commands after it. If the first wait times out, the controller couldn't read the repository and made no run, and this command prints the reason:
 
 ```sh
 kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.type=="Stalled")].reason}{"\n"}'
@@ -154,7 +154,7 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 
 | Reason | Next step |
 | --- | --- |
-| `AuthFailed` | The Git server refused the token or key. Check that it can read the repository and hasn't expired. |
+| `AuthFailed` | The Git server refused the token or key; check that it can read the repository and hasn't expired. |
 | `CredentialsMissing` | Create the Secret in the Build's Namespace, with the name in `credentialsRef` and the label `builder.zeabur.com/git-credentials: "true"`. |
 | `CredentialsInvalid` | Use a `kubernetes.io/basic-auth` Secret for an `https://` URL and a `kubernetes.io/ssh-auth` Secret for an SSH URL. |
 | `HostKeyMismatch` | Add the Git server's host key to `known_hosts`. |

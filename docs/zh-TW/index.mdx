@@ -22,13 +22,13 @@ Zeabur Builder 是一個 Kubernetes operator。你只要建立一個 `Build`，�
 
 Zeabur Builder 只負責建置映像檔。測試、部署和日誌儲存則交給你的 pipeline、部署工具和日誌收集工具。
 
-你也可以讓 Claude Code 或 Codex 這類 Coding Agent 照這些文件操作。先幫它加上 Zeabur Builder 的 skill：
+你也可以幫 Claude Code 或 Codex 這類 Coding Agent 加上 Zeabur Builder 的 skill，讓它照這些文件替你操作：
 
 ```sh
 npx skills add zeabur-oss/builder
 ```
 
-這個 skill 會告訴 Agent 每件事該讀哪一頁。如果你是用 Zeabur 開源版從 Git 部署，改加 `zeabur-oss/zeabur`。
+這個 skill 會告訴 Agent 每件事該讀哪一頁；如果你是用 Zeabur 開源版從 Git 部署，就改加 `zeabur-oss/zeabur`。
 
 <Callout type="info">
 

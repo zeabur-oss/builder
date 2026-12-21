@@ -72,7 +72,7 @@ kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --ti
 kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-The second command prints the run's name; use it in place of `api-x7k2p`. A run without usable push credentials waits instead of failing, so the third command times out; the last one then prints `Pending RegistryCredentialsMissing`. After a success, `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` prints the image in `ghcr.io`.
+The second command prints the run's name; use it in place of `api-x7k2p` in the commands after it. A run without usable push credentials waits instead of failing, so the third command times out and the last one prints `Pending RegistryCredentialsMissing`. After a success, `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` prints the image in `ghcr.io`.
 
 ## Troubleshooting
 

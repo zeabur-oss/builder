@@ -42,7 +42,7 @@ spec:
 
 ## 用 kubectl 完成相同操作
 
-用第一步的两条命令创建 Secret，`kubectl create secret docker-registry` 会替你写好 `.dockerconfigjson`。然后把下面的 Build 保存为 `api.yaml`，再用 `kubectl apply -f api.yaml` 应用：
+先用第一步的两条命令创建 Secret，`kubectl create secret docker-registry` 会替你写好 `.dockerconfigjson`；再把下面的 Build 保存为 `api.yaml`，用 `kubectl apply -f api.yaml` 应用：
 
 ```yaml
 apiVersion: builder.zeabur.com/v1alpha1
@@ -63,7 +63,7 @@ spec:
       name: ghcr-push
 ```
 
-按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待第一次构建：
+然后按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待第一次构建：
 
 ```sh
 kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
@@ -72,7 +72,7 @@ kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --ti
 kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二条命令会打印构建的名称，用它替换 `api-x7k2p`。推送凭据不可用时，构建会停下来等待，而不是直接失败，所以第三条命令会超时，最后一条命令会打印 `Pending RegistryCredentialsMissing`。构建成功后，`kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` 会打印 `ghcr.io` 上的镜像。
+第二条命令会打印这次构建的名称，把后面命令中的 `api-x7k2p` 换成这个名称。如果推送凭据不可用，构建会停下来等待，不会直接失败，所以第三条命令会超时，最后一条命令则打印 `Pending RegistryCredentialsMissing`；构建成功后，运行 `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` 就会打印 `ghcr.io` 上的镜像。
 
 ## 遇到问题
 

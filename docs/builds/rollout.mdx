@@ -41,7 +41,7 @@ Check the `BuildNotified` or `NotifyFailed` Event on the `Build` to verify the K
 
 ## Do the same with kubectl
 
-The objects below build `https://github.com/acme/api`, push a `latest` tag besides the sortable one, and tell Keel after each successful build, with basic auth. Save them as `api.yaml`, replace `<password>`, and apply them with `kubectl apply -f api.yaml`. Without basic auth on Keel, leave out the Secret and `secretRef`:
+The objects below build `https://github.com/acme/api`, push a `latest` tag besides the sortable one, and tell Keel after each successful build, with basic auth. Save them as `api.yaml`, replace `<password>`, and apply them with `kubectl apply -f api.yaml`. If Keel doesn't use basic auth, leave out the Secret and `secretRef`:
 
 ```yaml
 apiVersion: v1
@@ -88,4 +88,4 @@ kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.notifiedAt}{"\n"}
 kubectl -n team-a events --for build/api
 ```
 
-The second command prints the run's name; use it in place of `api-x7k2p`. The events show `BuildNotified` or `NotifyFailed`. Zeabur Builder doesn't create or change your Deployment: Keel or your rollout tool moves it to the new tag.
+The second command prints the run's name; use it in place of `api-x7k2p` in the commands after it. The events at the end show `BuildNotified` or `NotifyFailed`. Zeabur Builder doesn't create or change your Deployment: Keel or your rollout tool moves it to the new tag.

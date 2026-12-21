@@ -60,7 +60,7 @@ kubectl -n team-a get builds -o wide
 
 `kubectl get buildruns` 显示每次构建的阶段、原因、开始时间和结束时间。
 
-等待第一次构建完成。构建缓存为空时，可能需要几分钟。先等 Build 出现一次构建，打印这次构建的名称，再等它结束并读取结果：
+接下来等待第一次构建完成，构建缓存为空时可能需要几分钟。先等 Build 产生第一次构建，打印这次构建的名称，再等它结束、读取结果：
 
 ```sh
 kubectl -n team-a wait build/whoami --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
@@ -69,9 +69,9 @@ kubectl -n team-a wait buildrun/whoami-x7k2p --for=condition=Reconciling=False -
 kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二条命令会打印这次构建的名称，例如 `whoami-x7k2p`，后两条命令使用这个名称。构建结束时会把 `Reconciling` 设为 `False`，所以无论成功、失败还是取消，等待都会结束。这时 `.status.phase` 为 `Succeeded`、`Failed` 或 `Cancelled`，`.status.reason` 说明失败的原因。不要等待 Build 的 `Ready`：构建失败时它不会变成 `True`。
+第二条命令会打印这次构建的名称，例如 `whoami-x7k2p`，后两条命令使用这个名称。构建结束时会把 `Reconciling` 设为 `False`，所以无论成功、失败还是取消，等待都会结束，这时 `.status.phase` 为 `Succeeded`、`Failed` 或 `Cancelled`，失败的原因则写在 `.status.reason` 中。构建失败时，Build 的 `Ready` 不会变成 `True`，所以不要等待 `Ready`。
 
-如果第一个等待超时，说明 Build 还没有任何构建。`kubectl -n team-a describe build whoami` 会显示它的 `Stalled` condition 和原因，例如 `RefNotFound`。
+如果第一个等待超时，说明 Build 还没有任何构建，这时运行 `kubectl -n team-a describe build whoami`，就能看到 Build 的 `Stalled` condition 和原因，例如 `RefNotFound`。
 
 构建日志位于该次构建 Job 的 Pod 日志中。构建步骤每行输出一个 JSON 事件，包含步骤名称、耗时秒数，以及该行来自 stdout 还是 stderr。想当作文本读，运行 `kubectl -n team-a logs <pod> | jq -r '.text // .message // .name'`。
 
