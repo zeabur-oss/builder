@@ -18,6 +18,7 @@ use kube_derive::KubeSchema;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+use crate::annotations;
 #[cfg(feature = "schema")]
 use crate::build::MAX_CONDITIONS;
 use crate::common::Condition;
@@ -479,6 +480,43 @@ impl std::fmt::Display for Reason {
     }
 }
 
+/// Numeric controller sequence, absent on older or manual runs.
+#[must_use]
+pub fn sequence(run: &BuildRun) -> Option<u64> {
+    run.metadata
+        .annotations
+        .as_ref()?
+        .get(annotations::RUN_SEQUENCE)?
+        .parse()
+        .ok()
+}
+
+/// Generation of the parent Build recorded when the run was created.
+#[must_use]
+pub fn recorded_generation(run: &BuildRun) -> Option<i64> {
+    run.metadata
+        .annotations
+        .as_ref()
+        .and_then(|a| a.get(annotations::BUILD_GENERATION))
+        .and_then(|g| g.parse::<i64>().ok())
+}
+
+/// Sort attempts of one Build from oldest to newest, regardless of completion.
+///
+/// Compare creation time, numeric sequence, parent generation and finally name.
+/// Missing or invalid numbers sort before present values.
+#[must_use]
+pub fn creation_order(
+    run: &BuildRun,
+) -> (Option<Timestamp>, Option<u64>, Option<i64>, Option<&str>) {
+    (
+        run.metadata.creation_timestamp.as_ref().map(|t| t.0),
+        sequence(run),
+        recorded_generation(run),
+        run.metadata.name.as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
@@ -516,5 +554,50 @@ mod tests {
             serde_json::to_value(&status).unwrap(),
             json!({"phase": "Unknown", "reason": "Unknown", "message": "kept"})
         );
+    }
+
+    #[test]
+    fn tied_creation_times_have_a_stable_order() {
+        let attempt = |name: &str, generation: &str, sequence: Option<&str>| {
+            let mut run = BuildRun::new(
+                name,
+                BuildRunSpec {
+                    build_ref: "api".to_owned(),
+                    revision: "abc".to_owned(),
+                    git_ref: None,
+                    trigger: None,
+                },
+            );
+            run.metadata.creation_timestamp = Some(
+                k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Timestamp::UNIX_EPOCH),
+            );
+            let mut values = BTreeMap::from([(
+                annotations::BUILD_GENERATION.to_owned(),
+                generation.to_owned(),
+            )]);
+            if let Some(value) = sequence {
+                values.insert(annotations::RUN_SEQUENCE.to_owned(), value.to_owned());
+            }
+            run.metadata.annotations = Some(values);
+            run
+        };
+        for (older, newer) in [
+            (attempt("a", "1", None), attempt("z", "1", None)),
+            (attempt("z", "1", None), attempt("a", "2", None)),
+            (attempt("z", "2", None), attempt("a", "1", Some("9"))),
+            (attempt("z", "1", Some("9")), attempt("a", "1", Some("10"))),
+            (attempt("z", "1", Some("9")), attempt("a", "2", Some("10"))),
+        ] {
+            for runs in [[&older, &newer], [&newer, &older]] {
+                assert_eq!(
+                    runs.into_iter()
+                        .max_by_key(|r| creation_order(r))
+                        .unwrap()
+                        .metadata
+                        .name,
+                    newer.metadata.name
+                );
+            }
+        }
     }
 }
