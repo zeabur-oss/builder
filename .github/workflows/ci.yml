@@ -96,11 +96,14 @@ jobs:
     steps:
       - uses: zeabur-oss/website/.github/actions/docs-check@43c0b648716afccca4e641b276d497d1d2a2991e # main
 
+  release-dependencies:
+    uses: zeabur-oss/.github/.github/workflows/release-check.yml@442e671a54e634544f1608c93ad1ed62f72e3ff6 # main
+
   # The check rulesets require.
   ok:
     name: ci / ok
     if: always()
-    needs: [lint, test, kubernetes, docs]
+    needs: [release-dependencies, lint, test, kubernetes, docs]
     runs-on: ubuntu-slim
     timeout-minutes: 5
     steps:
