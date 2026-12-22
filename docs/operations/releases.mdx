@@ -14,7 +14,7 @@ A `v<version>` tag triggers the release workflow, `.github/workflows/release.yml
 - Pin these image digests in the chart, and push the chart to `oci://ghcr.io/zeabur-oss/charts/zeabur-builder`.
 - Sign all images and the chart with Sigstore's keyless signing, and attest their build provenance.
 
-After the workflow completes, maintainers publish the draft release.
+The workflow publishes the release after both architectures pass verification.
 
 ## Find the digests
 

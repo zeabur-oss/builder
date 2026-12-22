@@ -14,7 +14,7 @@ description: 了解發行流程會產出的映像檔、chart 與 Sigstore 簽章
 - 在 chart 中固定這些映像檔的 digest，再將 chart 推送到 `oci://ghcr.io/zeabur-oss/charts/zeabur-builder`。
 - 用 Sigstore 的無金鑰簽章功能，為所有映像檔與 chart 簽章，並證明其建置來源（provenance）。
 
-流程完成後，維護者再發布草稿版本。
+兩種架構都通過驗證後，工作流程會自動發布版本。
 
 ## 找到 digest
 

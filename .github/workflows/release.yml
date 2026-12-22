@@ -2,7 +2,8 @@ name: Release
 
 # Tag vX.Y.Z or vX.Y.Z-<pre-release> on main: build and smoke the images on both architectures,
 # push them and the chart by digest, sign and attest them, create the draft release with the
-# assets, and verify the draft. A maintainer publishes the draft. Manual run: rehearse, which
+# assets, and verify the draft. The workflow then
+# publishes the verified release. Manual run: rehearse, which
 # builds and smokes and publishes nothing.
 on:
   push:
@@ -105,6 +106,7 @@ jobs:
           retention-days: 7
 
   publish:
+    name: Push images and chart
     if: github.event_name == 'push'
     needs: build
     runs-on: ubuntu-26.04
@@ -186,6 +188,7 @@ jobs:
           subject-digest: ${{ matrix.digest }}
 
   release:
+    name: Create draft release
     needs: [publish, attest]
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -217,6 +220,7 @@ jobs:
           docs: https://oss.zeabur.com/docs/builder/
 
   verify:
+    name: Verify draft
     needs: release
     runs-on: ubuntu-26.04
     timeout-minutes: 30
@@ -252,3 +256,9 @@ jobs:
           release verify-chart --digests downloaded/digests.txt "$chart"
           helm template builder "$chart" --set registry.host=registry.example:5000 \
             --set registry.tokenSecretRef.namespace=zot --set registry.tokenSecretRef.name=zot-token-signer >/dev/null
+
+  publish-release:
+    needs: verify
+    permissions:
+      contents: write
+    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@89908012fba446e41eaf03cc7307ba319e2af913 # main

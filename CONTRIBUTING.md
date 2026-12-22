@@ -166,14 +166,12 @@ becomes the release body as it is.
 
 To release:
 
-1. Run the Release pull request workflow, with `prerelease: rc` for a release candidate. knope
-   turns the change files into the next `CHANGELOG.md` section and sets the version in
-   `Cargo.toml`, `Cargo.lock` and the chart's `Chart.yaml`, and zeabur-oss-bot opens
-   `chore(release): vX.Y.Z`. Edit `CHANGELOG.md` on that branch if the section should read
-   differently.
+1. Review the bot's `release/next` PR and its dependency table. Knope updates Cargo, the chart
+   and the changelog from changesets on main. Edit those changesets to change the notes.
+   For a release candidate, run **Release pull request** manually with `prerelease: rc`.
 2. Optionally rehearse: run the Release workflow by hand with the version. It builds and smokes
    the images and publishes nothing.
 3. Merge the release pull request. zeabur-oss-bot tags the merge commit, and the Release workflow
-   creates the draft release with its assets and verifies them. When the run has passed, check
-   the draft and publish it. If the verify job fails because of the check itself, fix the check
+   creates the draft release with its assets and verifies them. After verification, the workflow
+   publishes the release. If the verify job fails because of the check itself, fix the check
    and run the failed jobs again.
