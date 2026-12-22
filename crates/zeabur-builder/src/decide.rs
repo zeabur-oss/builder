@@ -16,7 +16,8 @@ use zeabur_builder_api::build::{
 };
 use zeabur_builder_api::build_run::{
     self as run_api, BuildRun, BuildRunStatus, CacheStats, DockerfileSource, Phase, PlanReport,
-    PlanSource, PlanStop, Reason, StepState, Trigger,
+    PlanSource, PlanStop, Reason, StepState, Trigger, creation_order, recorded_generation,
+    sequence,
 };
 use zeabur_builder_api::cluster_builder::{
     BuildCeiling, BuildDefaults, BuildQuantities, ClusterBuilder, ClusterBuilderSpec,
@@ -458,15 +459,6 @@ fn finished_at(run: &BuildRun) -> Option<Timestamp> {
         .or_else(|| run.metadata.creation_timestamp.as_ref().map(|t| t.0))
 }
 
-fn sequence(run: &BuildRun) -> Option<u64> {
-    run.metadata
-        .annotations
-        .as_ref()?
-        .get(annotations::RUN_SEQUENCE)?
-        .parse()
-        .ok()
-}
-
 /// The next run only needs to sort after the runs still present for this Build.
 pub(crate) fn next_sequence(runs: &[BuildRun]) -> u64 {
     runs.iter()
@@ -474,17 +466,6 @@ pub(crate) fn next_sequence(runs: &[BuildRun]) -> u64 {
         .max()
         .unwrap_or_default()
         .saturating_add(1)
-}
-
-// For older or manual runs without a sequence, prefer the higher generation. Names
-// make otherwise indistinguishable runs stable across list order and status updates.
-fn creation_order(run: &BuildRun) -> (Option<Timestamp>, Option<u64>, Option<i64>, Option<&str>) {
-    (
-        run.metadata.creation_timestamp.as_ref().map(|t| t.0),
-        sequence(run),
-        recorded_generation(run),
-        run.metadata.name.as_deref(),
-    )
 }
 
 /// The successful run created last, the image `status.latestImage` names and Keel is told of.
@@ -497,31 +478,23 @@ pub(crate) fn latest_success(runs: &[BuildRun]) -> Option<&BuildRun> {
         .max_by_key(|r| creation_order(r))
 }
 
-/// The newest finished run of `runs`.
-fn latest_finished<'a>(runs: impl Iterator<Item = &'a BuildRun>) -> Option<&'a BuildRun> {
-    runs.filter(|r| is_finished(phase(r)))
-        .max_by_key(|r| finished_at(r))
-}
-
 /// Whether `run` was created for the `Build`'s `generation`.
 fn built_from(run: &BuildRun, generation: Option<i64>) -> bool {
     recorded_generation(run) == generation
 }
 
-fn recorded_generation(run: &BuildRun) -> Option<i64> {
-    run.metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get(annotations::BUILD_GENERATION))
-        .and_then(|g| g.parse::<i64>().ok())
-}
-
-/// Finished runs beyond the `Build`'s history limit, oldest first. The newest success is kept
-/// whatever its age, since `status.latestImage` points at it, and so is the run that answered the
-/// last rebuild, without which the same request would look new.
-pub(crate) fn prune(runs: &[BuildRun], limit: usize) -> Vec<String> {
-    let keep = [latest_success(runs), answered_rebuild(runs)]
-        .map(|r| r.and_then(|r| r.metadata.name.as_deref()));
+/// Prune oldest completions first, preserving the evidence for the run reference,
+/// current conditions, latest image and last answered rebuild.
+pub(crate) fn prune(runs: &[BuildRun], limit: usize, generation: Option<i64>) -> Vec<String> {
+    let keep = [
+        latest_success(runs),
+        answered_rebuild(runs),
+        runs.iter().max_by_key(|r| creation_order(r)),
+        runs.iter()
+            .filter(|r| built_from(r, generation))
+            .max_by_key(|r| creation_order(r)),
+    ]
+    .map(|r| r.and_then(|r| r.metadata.name.as_deref()));
     let mut finished: Vec<&BuildRun> = runs.iter().filter(|r| is_finished(phase(r))).collect();
     finished.sort_by_key(|r| std::cmp::Reverse(finished_at(r)));
     let mut names: Vec<String> = finished
@@ -1345,7 +1318,8 @@ pub(crate) fn summarise(
         .max_by_key(|r| creation_order(r))
         .and_then(|r| r.metadata.name.clone());
     let current = || runs.iter().filter(|r| built_from(r, generation));
-    let (ready, reason, message) = latest_finished(current()).map_or_else(
+    let newest = current().max_by_key(|r| creation_order(r));
+    let (ready, reason, message) = newest.map_or_else(
         || {
             (
                 ConditionStatus::Unknown,
@@ -1356,7 +1330,13 @@ pub(crate) fn summarise(
         |run| {
             let s = run.status.clone().unwrap_or_default();
             let name = run.metadata.name.clone().unwrap_or_default();
-            if s.phase == Some(Phase::Succeeded) {
+            if !is_finished(s.phase) {
+                (
+                    ConditionStatus::Unknown,
+                    ConditionReason::Building.to_string(),
+                    format!("{name} is in progress"),
+                )
+            } else if s.phase == Some(Phase::Succeeded) {
                 (
                     ConditionStatus::True,
                     ConditionReason::Succeeded.to_string(),
@@ -1381,17 +1361,23 @@ pub(crate) fn summarise(
         now,
         generation,
     );
-    if current().any(|r| !is_finished(phase(r))) {
+    if let Some(active) = current()
+        .filter(|r| !is_finished(phase(r)))
+        .max_by_key(|r| creation_order(r))
+    {
         set_condition(
             &mut status.conditions,
             ConditionType::Reconciling,
             ConditionStatus::True,
             ConditionReason::Building,
-            "",
+            &format!(
+                "{} is in progress",
+                active.metadata.name.as_deref().unwrap_or_default()
+            ),
             now,
             generation,
         );
-    } else if latest_finished(current()).is_some() {
+    } else if newest.is_some() {
         set_condition(
             &mut status.conditions,
             ConditionType::Reconciling,

@@ -535,7 +535,7 @@ fn pruning_keeps_the_answer_to_the_last_rebuild() {
         run("api-2", A, Some(Phase::Failed), "2026-10-22T02:00:00Z"),
         run("api-3", A, Some(Phase::Failed), "2026-10-22T03:00:00Z"),
     ];
-    assert_eq!(prune(&runs, 1), ["api-2"]);
+    assert_eq!(prune(&runs, 1, Some(1)), ["api-2"]);
 }
 
 #[test]
@@ -547,9 +547,9 @@ fn pruning_keeps_the_newest_success() {
         run("api-4", B, Some(Phase::Cancelled), "2026-10-22T04:00:00Z"),
         run("api-5", B, Some(Phase::Building), "2026-10-22T05:00:00Z"),
     ];
-    assert_eq!(prune(&runs, 2), ["api-2"]);
-    assert_eq!(prune(&runs, 1), ["api-2", "api-3"]);
-    assert_eq!(prune(&runs, 10), Vec::<String>::new());
+    assert_eq!(prune(&runs, 2, Some(1)), ["api-2"]);
+    assert_eq!(prune(&runs, 1, Some(1)), ["api-2", "api-3"]);
+    assert_eq!(prune(&runs, 10, Some(1)), Vec::<String>::new());
 }
 
 #[test]
@@ -1143,7 +1143,7 @@ fn an_older_commit_finishing_late_does_not_replace_the_newer_image() {
             .create
             .is_none()
     );
-    assert_eq!(prune(&runs, 0), ["api-1"]);
+    assert_eq!(prune(&runs, 0, Some(1)), ["api-1"]);
 }
 
 #[test]
@@ -1163,7 +1163,7 @@ fn equal_creation_times_keep_the_newer_generation_even_if_it_finished_first() {
         let mut status = BuildStatus::default();
         summarise(&mut status, &runs, now(), Some(2));
         assert_eq!(status.latest_revision.as_deref(), Some(B));
-        assert_eq!(prune(&runs, 0), ["api-z"]);
+        assert_eq!(prune(&runs, 0, Some(2)), ["api-z"]);
     }
 }
 
@@ -2309,7 +2309,7 @@ fn the_longest_idle_daemon_goes_first() {
 }
 
 #[test]
-fn ready_names_the_outcome_of_the_latest_finished_run() {
+fn ready_names_the_outcome_of_the_newest_attempt() {
     let ready = |runs: &[BuildRun]| {
         let mut status = BuildStatus::default();
         summarise(&mut status, runs, now(), Some(1));
@@ -2801,4 +2801,106 @@ fn daemon_out_of_memory_says_when_a_new_limit_applies() {
             "{message}"
         );
     }
+}
+
+#[test]
+fn newest_attempt_controls_ready_independently_of_the_artifact() {
+    use ConditionStatus::{False, True, Unknown};
+    let mut build = build();
+    build.spec.notify.push(NotifyTarget {
+        kind: NotifyType::Keel,
+        url: "http://keel".to_owned(),
+        secret_ref: None,
+    });
+    let early = "2026-10-22T01:00:00Z";
+    let later = "2026-10-22T02:00:00Z";
+    let old = succeeded("api-old", A, early, &["old"]);
+    let failed = run("api-new", B, Some(Phase::Failed), later);
+    let pending = run("api-new", B, None, later);
+    let success = succeeded("api-new", B, later, &["new"]);
+    for (mut first, second, ready, reason, active, tag) in [
+        (old.clone(), failed, False, "Failed", False, "old"),
+        (
+            run("api-old", A, Some(Phase::Failed), early),
+            success.clone(),
+            True,
+            "Succeeded",
+            False,
+            "new",
+        ),
+        (old.clone(), pending, Unknown, "Building", True, "old"),
+        (
+            run("api-old", A, Some(Phase::Building), early),
+            success,
+            True,
+            "Succeeded",
+            True,
+            "new",
+        ),
+    ] {
+        if is_finished(phase(&first)) {
+            first.status.as_mut().unwrap().completion_time = Some(ts("2026-10-22T03:00:00Z"));
+        }
+        for runs in [[first.clone(), second.clone()], [second, first]] {
+            let mut status = BuildStatus::default();
+            summarise(&mut status, &runs, now(), Some(1));
+            assert_eq!(status.last_build_run_ref.as_deref(), Some("api-new"));
+            let [outcome, work] = status.conditions.as_slice() else {
+                panic!("expected Ready and Reconciling")
+            };
+            assert_eq!(
+                (outcome.kind, outcome.status, outcome.reason.as_str()),
+                (ConditionType::Ready, ready, reason)
+            );
+            assert!(outcome.message.starts_with("api-new"));
+            assert_eq!(
+                (work.kind, work.status),
+                (ConditionType::Reconciling, active)
+            );
+            let working = if tag == "new" && active == True {
+                "api-old"
+            } else {
+                "api-new"
+            };
+            assert!(work.message.starts_with(working));
+            assert_eq!(
+                work.reason,
+                if active == True { "Building" } else { reason }
+            );
+            assert_eq!(
+                status.latest_revision.as_deref(),
+                Some(if tag == "new" { B } else { A })
+            );
+            assert_eq!(
+                status.latest_image,
+                Some(format!("r/team-a/api:{tag}@{DIGEST}"))
+            );
+            assert_eq!(
+                notify_due(&build, &runs).unwrap().metadata.name,
+                Some(format!("api-{tag}"))
+            );
+            assert!(!prune(&runs, 1, Some(1)).contains(&"api-new".to_owned()));
+        }
+    }
+
+    // The previous generation completes after a spec edit.
+    let mut status = BuildStatus::default();
+    let mut old = old;
+    old.status.as_mut().unwrap().completion_time = Some(ts("2026-10-22T03:00:00Z"));
+    let runs = [old];
+    summarise(&mut status, &runs, now(), Some(2));
+    assert_eq!(status.last_build_run_ref.as_deref(), Some("api-old"));
+    let [ready] = status.conditions.as_slice() else {
+        panic!("no current work")
+    };
+    assert_eq!(
+        (ready.kind, ready.status, ready.reason.as_str()),
+        (ConditionType::Ready, Unknown, "NotBuilt")
+    );
+    assert_eq!(ready.message, "");
+    assert_eq!(
+        status.latest_image,
+        Some(format!("r/team-a/api:old@{DIGEST}"))
+    );
+    assert_eq!(notify_due(&build, &runs).unwrap().spec.revision, A);
 }

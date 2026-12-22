@@ -641,7 +641,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         .history_limit
         .and_then(|l| usize::try_from(l).ok())
         .unwrap_or(decide::DEFAULT_HISTORY);
-    for old in decide::prune(&runs, limit) {
+    for old in decide::prune(&runs, limit, generation) {
         runs_api
             .delete(&old, &DeleteParams::background())
             .await
