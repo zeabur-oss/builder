@@ -26,13 +26,16 @@ env:
 
 jobs:
   lint:
+    name: Lint and static analysis
     runs-on: ubuntu-26.04
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@504fcd8ea660e3472c75ced3b1ecfb45f6618cf0 # main
+      - name: Set up Nix
+        uses: zeabur-oss/.github/actions/ci-setup@504fcd8ea660e3472c75ced3b1ecfb45f6618cf0 # main
         with:
           rust-cache: true
       - parallel:
@@ -42,20 +45,24 @@ jobs:
             run: nix develop -c scripts/ci/lint.sh cargo
 
   test:
+    name: Rust tests
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@504fcd8ea660e3472c75ced3b1ecfb45f6618cf0 # main
+      - name: Set up Nix
+        uses: zeabur-oss/.github/actions/ci-setup@504fcd8ea660e3472c75ced3b1ecfb45f6618cf0 # main
         with:
           rust-cache: true
       - name: Test
         run: nix develop -c scripts/ci/test.sh
 
   kubernetes:
-    if: github.event_name != 'pull_request' && !(github.event_name == 'push' && github.ref_type == 'branch')
+    name: Kubernetes (${{ matrix.rbac }})
+    if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
     strategy:
@@ -64,10 +71,12 @@ jobs:
         # The chart's rbac.clusterWide=true, and false with a RoleBinding per namespace.
         rbac: [clusterWide, namespaced]
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check out source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@504fcd8ea660e3472c75ced3b1ecfb45f6618cf0 # main
+      - name: Set up Nix
+        uses: zeabur-oss/.github/actions/ci-setup@504fcd8ea660e3472c75ced3b1ecfb45f6618cf0 # main
         with:
           rust-cache: true
       - parallel:
@@ -82,7 +91,8 @@ jobs:
       - name: GitHub Actions stages with the job image
         if: matrix.rbac == 'clusterWide'
         run: nix develop -c scripts/ci/actions-smoke.sh ci
-      - if: always()
+      - name: Upload diagnostics
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kubernetes-${{ matrix.rbac }}
@@ -91,10 +101,12 @@ jobs:
           retention-days: 14
 
   docs:
+    name: Documentation
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     steps:
-      - uses: zeabur-oss/website/.github/actions/docs-check@43c0b648716afccca4e641b276d497d1d2a2991e # main
+      - name: Validate documentation
+        uses: zeabur-oss/website/.github/actions/docs-check@43c0b648716afccca4e641b276d497d1d2a2991e # main
 
   release-dependencies:
     uses: zeabur-oss/.github/.github/workflows/release-check.yml@6ca074e8b4c52c23895d5b0d8bbe03c35539c0a2 # main
