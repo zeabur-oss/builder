@@ -14,7 +14,7 @@ description: 了解发行流程会生成的镜像、chart 和 Sigstore 签名，
 - 在 chart 中固定这些镜像的 digest，并将 chart 推送到 `oci://ghcr.io/zeabur-oss/charts/zeabur-builder`。
 - 使用 Sigstore，以无密钥方式为所有镜像和 chart 签名，并证明其构建来源（provenance）。
 
-流程完成后，维护者再发布草稿版本。
+两种架构都通过验证后，工作流会自动发布版本。
 
 ## 找到 digest
 

@@ -174,6 +174,6 @@ To release:
 2. Optionally rehearse: run the Release workflow by hand with the version. It builds and smokes
    the images and publishes nothing.
 3. Merge the release pull request. zeabur-oss-bot tags the merge commit, and the Release workflow
-   creates the draft release with its assets and verifies them. When the run has passed, check
-   the draft and publish it. If the verify job fails because of the check itself, fix the check
+   creates the draft release with its assets and verifies them. After verification, the workflow
+   publishes the release. If the verify job fails because of the check itself, fix the check
    and run the failed jobs again.

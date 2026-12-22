@@ -2,7 +2,8 @@ name: Release
 
 # Tag vX.Y.Z or vX.Y.Z-<pre-release> on main: build and smoke the images on both architectures,
 # push them and the chart by digest, sign and attest them, create the draft release with the
-# assets, and verify the draft. A maintainer publishes the draft. Manual run: rehearse, which
+# assets, and verify the draft. The workflow then
+# publishes the verified release. Manual run: rehearse, which
 # builds and smokes and publishes nothing.
 on:
   push:
@@ -252,3 +253,17 @@ jobs:
           release verify-chart --digests downloaded/digests.txt "$chart"
           helm template builder "$chart" --set registry.host=registry.example:5000 \
             --set registry.tokenSecretRef.namespace=zot --set registry.tokenSecretRef.name=zot-token-signer >/dev/null
+
+  publish-release:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Publish the verified draft
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "$VERSION" --repo "$GITHUB_REPOSITORY" --tag "$VERSION" --verify-tag --draft=false
