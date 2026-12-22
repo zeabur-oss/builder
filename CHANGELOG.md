@@ -2,6 +2,26 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.3.10 (2026-12-22)
+
+### Fixes
+
+#### A Builder skill for agents, and kubectl steps on the build pages
+
+`npx skills add zeabur-oss/builder` adds the zeabur-builder skill, which tells an agent how to create a Build, wait for its run with `kubectl wait --for=condition=Reconciling=False`, and read why a run failed, without printing a Secret. The pages on triggers, private repositories, external registries and rollouts each gain a "Do the same with kubectl" section with the objects to apply, and "Create your first Build" now waits for the run instead of the Build.
+
+#### Build readiness follows the newest attempt of the current generation
+
+An older build finishing late can no longer hide a newer failure. While the newest attempt is in progress, `Ready` is `Unknown`. The last successful image remains available.
+
+#### Keel receives the repository that the build pushed to
+
+Changing the output repository before notification no longer pairs an old tag with a new repository. A run missing the repository reports a failed notification.
+
+#### An older build finishing late no longer replaces the latest image when creation times tie
+
+The controller records the order of new runs for each Build. For existing runs with equal creation times it uses the Build generation and then the run name. Finishing later no longer changes which successful run supplies the image or the Keel notification.
+
 ## 0.3.9 (2026-12-19)
 
 ### Fixes
