@@ -65,7 +65,6 @@ jobs:
         uses: zeabur-oss/.github/actions/ci-test@89908012fba446e41eaf03cc7307ba319e2af913 # main
 
   kubernetes:
-    name: Kubernetes (${{ matrix.rbac }})
     if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-26.04-arm
     timeout-minutes: 45
