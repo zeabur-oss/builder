@@ -532,10 +532,10 @@ impl GitHub {
         let message = match Grant::find(&entries, namespace, &uid) {
             Grant::Allowed => return Ok(()),
             Grant::OtherUid => format!(
-                "the grant of GitHub App installation {installation} to namespace `{namespace}` has no UID or another UID; an administrator must save it again on Zeabur's GitHub page (Cluster settings → GitHub), or write `{namespace}/<UID>` under `{installation}` in the ConfigMap `{grants}`"
+                "the grant of GitHub App installation {installation} to namespace `{namespace}` has no UID or another UID; an administrator must save it again in Zeabur (Cluster → Settings → Deploy from GitHub), or write `{namespace}/<UID>` under `{installation}` in the ConfigMap `{grants}`"
             ),
             Grant::Absent => format!(
-                "namespace `{namespace}` has no grant of GitHub App installation {installation}; an administrator must add it on Zeabur's GitHub page (Cluster settings → GitHub), or write `{namespace}/<UID>` under `{installation}` in the ConfigMap `{grants}`"
+                "namespace `{namespace}` has no grant of GitHub App installation {installation}; an administrator must add it in Zeabur (Cluster → Settings → Deploy from GitHub), or write `{namespace}/<UID>` under `{installation}` in the ConfigMap `{grants}`"
             ),
         };
         Err(Refusal::new(
@@ -938,7 +938,7 @@ mod tests {
         ))
     }
 
-    const SAVE_AGAIN: &str = "the grant of GitHub App installation 12345678 to namespace `team-a` has no UID or another UID; an administrator must save it again on Zeabur's GitHub page (Cluster settings → GitHub), or write `team-a/<UID>` under `12345678` in the ConfigMap `github-app-installations`";
+    const SAVE_AGAIN: &str = "the grant of GitHub App installation 12345678 to namespace `team-a` has no UID or another UID; an administrator must save it again in Zeabur (Cluster → Settings → Deploy from GitHub), or write `team-a/<UID>` under `12345678` in the ConfigMap `github-app-installations`";
 
     #[tokio::test]
     async fn an_entry_without_a_uid_must_be_saved_again() {
@@ -955,7 +955,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_namespace_outside_the_list_must_be_added() {
-        let add = "namespace `team-a` has no grant of GitHub App installation 12345678; an administrator must add it on Zeabur's GitHub page (Cluster settings → GitHub), or write `team-a/<UID>` under `12345678` in the ConfigMap `github-app-installations`";
+        let add = "namespace `team-a` has no grant of GitHub App installation 12345678; an administrator must add it in Zeabur (Cluster → Settings → Deploy from GitHub), or write `team-a/<UID>` under `12345678` in the ConfigMap `github-app-installations`";
         for entries in [
             String::new(),
             format!("team-ab/{UID}"),

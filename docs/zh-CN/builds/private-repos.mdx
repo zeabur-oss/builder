@@ -162,4 +162,4 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `CredentialsMissing` | 在 Build 所在的 Namespace 中创建 Secret，名称与 `credentialsRef` 一致，并带有 `builder.zeabur.com/git-credentials: "true"` 标签。 |
 | `CredentialsInvalid` | `https://` 网址使用 `kubernetes.io/basic-auth` 类型的 Secret，SSH 网址使用 `kubernetes.io/ssh-auth` 类型的 Secret。 |
 | `HostKeyMismatch` | 把 Git 服务器的主机密钥添加到 `known_hosts`。 |
-| `InstallationNotAllowed` | 这个 Namespace 不在 installation 的列表中，或列表中的条目没有 UID，或 UID 不符；Build 的 `SourceReady` 条件会写明是哪一种。请集群管理员添加这个 Namespace，或重新保存授权：在 Zeabur 开源版的**集群设置 → GitHub** 保存，或在 `github-app-installations` 的 installation ID 下写入 `<namespace>/<UID>`。 |
+| `InstallationNotAllowed` | 这个 Namespace 不在 installation 的列表中，或列表中的条目没有 UID，或 UID 不符；Build 的 `SourceReady` 条件会写明是哪一种。请集群管理员添加这个 Namespace，或重新保存授权：在 Zeabur 开源版的**集群 → 设置 → 从 GitHub 部署** 保存，或在 `github-app-installations` 的 installation ID 下写入 `<namespace>/<UID>`。 |
