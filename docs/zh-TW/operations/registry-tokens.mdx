@@ -105,7 +105,7 @@ oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./f
 
 控制器只刪除它替這個 Build 推送過的倉庫。發出能推送到某個倉庫的權杖前，控制器會先把倉庫記在自己 Namespace 的 ConfigMap 裡，每個 Build 一個。沒有紀錄的倉庫會留著，即使路徑相符也一樣。
 
-紀錄裡還有 Build 的 UID 和映像檔倉庫的位址。同名的新 Build 會刪除前一個 Build 留下的映像檔，並保留自己的。更換預設的映像檔倉庫後，控制器不會再刪除舊倉庫裡的映像檔。
+紀錄裡還有 Build 的 UID 和 registry 的位址。同名的新 Build 會刪除前一個 Build 留下的映像檔，並保留自己的。更換預設 registry 後，控制器不會再刪除舊 registry 裡的映像檔。
 
 控制器會處理刪除事件，也會在啟動時及每 10 分鐘檢查這些紀錄，清理先前遺漏的資料。因此，刪除 Build 後，控制器會在一個掃描週期內移除映像檔。
 
