@@ -193,18 +193,18 @@ type Images = Arc<Mutex<BTreeSet<String>>>;
 fn registry_answer(images: &Images, method: &Method, path: &str) -> Response<Full<Bytes>> {
     let path = path.trim_start_matches("/v2/");
     let digest = |image: &str| zeabur_builder_core::archive::sha256(image.as_bytes());
-    let mut images = lock(images);
     let mut response = Response::builder();
     let mut body = json!({});
     if let Some(repository) = path.strip_suffix("/tags/list") {
-        let tags: Vec<_> = images
+        let tags: Vec<_> = lock(images)
             .iter()
             .filter_map(|image| image.strip_prefix(repository)?.strip_prefix(':'))
+            .map(str::to_owned)
             .collect();
         body = json!({"name": repository, "tags": tags});
     } else if let Some((repository, reference)) = path.split_once("/manifests/") {
         if *method == Method::DELETE {
-            images.retain(|image| digest(image) != reference);
+            lock(images).retain(|image| digest(image) != reference);
             response = response.status(202);
         } else {
             let image = format!("{repository}:{reference}");
@@ -541,7 +541,7 @@ async fn images_stay_when_the_record_is_of_another_registry(world: &World) {
     world.run_pushes(&new, "new").await;
     world.delete_build().await;
     sweep_registry(&world.ctx).await.unwrap();
-    assert!(world.tags().is_empty());
+    assert_eq!(world.tags(), Vec::<String>::new());
 }
 
 async fn images_stay_when_the_record_names_no_uid(world: &World) {
