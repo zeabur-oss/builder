@@ -116,24 +116,6 @@ pub(crate) async fn ensure(
         if buildkitd::of_deleted_namespace(&existing.metadata, &owner.uid) {
             return Ok(None);
         }
-        if !existing
-            .owner_references()
-            .iter()
-            .any(|o| o.uid == owner.uid)
-        {
-            // Made before Secrets had an owner.
-            let adopted = Secret {
-                metadata: ObjectMeta {
-                    name: Some(secret.to_owned()),
-                    resource_version: existing.metadata.resource_version.clone(),
-                    owner_references: Some(vec![owner.clone()]),
-                    ..ObjectMeta::default()
-                },
-                ..Secret::default()
-            };
-            let existing = write::merge_at(&api, &adopted).await?;
-            return client_pems(&existing).map(Some).ok_or_else(invalid);
-        }
         return client_pems(&existing).map(Some).ok_or_else(invalid);
     }
     let (server, client_pair) = generate(service, daemon_namespace)

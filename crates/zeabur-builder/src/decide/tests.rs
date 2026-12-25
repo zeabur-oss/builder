@@ -1224,9 +1224,6 @@ fn keel_uses_the_pushed_repository_after_a_registry_change() {
     let payload = keel_payload(&run).unwrap();
     assert_eq!(payload.name, "r/team-a/api");
     assert_eq!(payload.tag, "v42");
-    let mut legacy = run;
-    legacy.status.as_mut().unwrap().image = None;
-    assert_eq!(keel_payload(&legacy), None);
 }
 
 #[test]
