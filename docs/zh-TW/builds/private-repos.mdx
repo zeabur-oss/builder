@@ -32,23 +32,38 @@ builder.zeabur.com/git-credentials: "true"
 
 ### 建立 GitHub App 並設定可用的 Namespace
 
-執行以下指令。`zeabur-builder github-app create` 會在 127.0.0.1 開啟 manifest 流程：
+`zeabur-builder github-app create` 會在 127.0.0.1 開啟一個頁面，帶你到 GitHub 建立 App，再把 App 的私密金鑰寫進只有你能讀取的 `github-app.json`。金鑰存進叢集後，下面的指令就會刪除這個檔案。
+
+`kubectl apply` 失敗時，檔案會留著。排除原因後，只要重新執行 `apply` 和 `rm`；再執行一次 `create` 會建立另一個 App。把 `builder.example.com` 換成控制器接收 webhook 的主機名稱：
 
 ```sh
-zeabur-builder github-app create --webhook-url https://<host>/hooks/github-app \
-  > github-app.json   # opens the manifest flow on 127.0.0.1
-kubectl -n builder-system apply -f github-app.json
-team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
-team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
-kubectl -n builder-system create configmap github-app-installations \
-  --from-literal=12345678="team-a/$team_a,team-b/$team_b"   # installation id: namespaces allowed to use it
+(
+  set -euo pipefail
+  umask 077
+  zeabur-builder github-app create --webhook-url https://builder.example.com/hooks/github-app \
+    > github-app.json
+  kubectl -n builder-system apply -f github-app.json
+  rm github-app.json
+)
+```
+
+把 App 安裝到擁有要建置儲存庫的帳號。installation ID 是安裝設定頁網址 `https://github.com/settings/installations/<id>` 最後的數字。
+
+接著設定哪些 Namespace 可以使用這個 installation。把 `12345678` 換成 installation ID，`team-a` 和 `team-b` 換成你的 Namespace：
+
+```sh
+(
+  set -euo pipefail
+  team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
+  team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
+  kubectl -n builder-system create configmap github-app-installations \
+    --from-literal=12345678="team-a/$team_a,team-b/$team_b"
+)
 ```
 
 在 `github-app-installations` ConfigMap 中，鍵是 installation ID，值是允許使用這個 installation 的 Namespace，每個都寫成 `<namespace>/<UID>`，以逗號或空白分隔。上例允許 `team-a` 與 `team-b` 使用 installation 12345678。填入 `*` 會允許所有 Namespace。
 
 Namespace 刪除後重新建立，UID 會改變，需要重新授權。
-
-把 App 安裝到擁有要建置儲存庫的帳號。installation ID 是安裝設定頁網址 `https://github.com/settings/installations/<id>` 最後的數字。
 
 </Step>
 
