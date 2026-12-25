@@ -24,7 +24,8 @@ rules:
   - apiGroups: [""]
     resources: [pods]
     verbs: [get, list, watch]
-  # A namespace's build annotations, and its UID, the owner of its buildkitd.
+  # A namespace's build annotations, and its UID: the owner of its buildkitd, and what a grant of
+  # a GitHub App installation names.
   - apiGroups: [""]
     resources: [namespaces]
     verbs: [get]

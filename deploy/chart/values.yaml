@@ -172,8 +172,9 @@ tolerations: []
 affinity: {}
 
 githubApp:
-  # The App's Secret and the ConfigMap that grants installations to namespaces, both in this
-  # namespace. Create them with `zeabur-builder github-app create`.
+  # The App's Secret and the ConfigMap that grants installations to namespaces, each as
+  # <namespace>/<UID>, both in this namespace. `zeabur-builder github-app create` prints the
+  # Secret; docs/builds/private-repos.mdx shows how to create both.
   secretRef:
     name: github-app
   grantsConfigMapRef:
