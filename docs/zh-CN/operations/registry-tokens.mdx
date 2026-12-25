@@ -105,6 +105,8 @@ oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./f
 
 控制器只删除它为这个 Build 推送过的仓库。发出能推送到某个仓库的令牌前，控制器会先把仓库记在自己 Namespace 的 ConfigMap 里，每个 Build 一个。没有记录的仓库会保留，即使路径相符也一样。
 
+记录里还有 Build 的 UID 和镜像仓库的地址。同名的新 Build 会删除前一个 Build 留下的镜像，并保留自己的。更换默认镜像仓库后，控制器不会再删除旧仓库里的镜像。
+
 控制器会处理删除事件，也会在启动时及每 10 分钟检查这些记录，补上遗漏的清理。因此，控制器会在 Build 删除后的一个扫描周期内移除镜像。
 
 控制器运行期间，管理员可以使用 `registry-token --delete` 获取令牌，再用 `DELETE /v2/<repository>/manifests/<digest>` 手动删除镜像。
@@ -166,6 +168,13 @@ Helm chart 会在密钥所在的 Namespace 中添加 Role，只授予该 Secret 
 控制器使用现有的 Secret 权限写入 `<build>-upload` Secret。
 
 记录是控制器 Namespace 中带有 `builder.zeabur.com/repositories: "true"` 标签的 ConfigMap。Build 删除后，记录会保留到它的令牌全部过期为止。
+
+v0.3.10 及更早版本的记录没有 UID，控制器不会根据这些记录删除任何镜像。Build 下次推送时，记录会补上 UID。用这个命令列出记录和 UID：
+
+```sh
+kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true \
+  -o custom-columns=RECORD:.metadata.name,NAMESPACE:.data.namespace,BUILD:.data.name,UID:.data.uid
+```
 
 ## 已知限制
 

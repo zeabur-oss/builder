@@ -29,7 +29,7 @@
 //! it pushes to is recorded ([`crate::record`]). The recorded repositories of a deleted `Build`
 //! are deleted on its delete event and by a sweep of the records at start and every [`SWEEP`], so
 //! a namespace never waits for the controller to go. A new `Build` first deletes what an earlier
-//! `Build` of its name left, before any token names those repositories.
+//! `Build` of its name, one of another UID, left, before any token names those repositories.
 //!
 //! Only the holder of the Lease reconciles ([`crate::leader`]). The other replicas watch and
 //! receive webhooks.
@@ -47,7 +47,9 @@ use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{
     ConfigMap, Namespace, ObjectReference, Pod, Secret, ServiceAccount,
 };
-use kube::api::{Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, PropagationPolicy};
+use kube::api::{
+    Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, Preconditions, PropagationPolicy,
+};
 use kube::runtime::WatchStreamExt as _;
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::events::{Event, EventType, Recorder, Reporter};
@@ -161,6 +163,8 @@ struct Context {
     github: Arc<GitHub>,
     /// Held from a run's admission until its slot is recorded.
     admitting: tokio::sync::Mutex<()>,
+    /// Held while repositories are deleted, so a new `Build` of the name waits before it pushes.
+    clearing: tokio::sync::Mutex<()>,
     /// The `BuildRun`s the reconciler watches.
     runs: Store<BuildRun>,
 }
@@ -417,6 +421,7 @@ async fn run_replica(
         runs: store,
         leader: leader.clone(),
         admitting: tokio::sync::Mutex::new(()),
+        clearing: tokio::sync::Mutex::new(()),
         github: Arc::clone(&github),
         recorder: Recorder::new(
             client.clone(),
@@ -932,12 +937,28 @@ async fn create_run(
     }
 }
 
+/// Deletes the run's own Job, then records that the run is cancelled. While the deletion fails, the
+/// run stays active and the next reconcile cancels it again.
 async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), ControllerError> {
     let namespace = &build.namespace().unwrap_or_default();
     let runs: Api<BuildRun> = Api::namespaced(ctx.client.clone(), namespace);
     let Some(run) = runs.get_opt(name).await? else {
         return Ok(());
     };
+    let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), namespace);
+    if let Some(job) = jobs.get_opt(name).await?
+        && decide::controls(&run, &job)
+    {
+        let own = DeleteParams {
+            propagation_policy: Some(PropagationPolicy::Background),
+            preconditions: Some(Preconditions {
+                uid: job.metadata.uid,
+                resource_version: None,
+            }),
+            ..DeleteParams::default()
+        };
+        jobs.delete(name, &own).await.map(drop).or_else(not_found)?;
+    }
     let mut status = run.status.clone().unwrap_or_default();
     status.phase = Some(Phase::Cancelled);
     status.reason = Some(Reason::Cancelled);
@@ -952,17 +973,7 @@ async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), Cont
         "replaced by a newer commit",
     )
     .await;
-    Api::<Job>::namespaced(ctx.client.clone(), namespace)
-        .delete(
-            name,
-            &DeleteParams {
-                propagation_policy: Some(PropagationPolicy::Background),
-                ..DeleteParams::default()
-            },
-        )
-        .await
-        .map(drop)
-        .or_else(not_found)
+    Ok(())
 }
 
 async fn reconcile_run(run: Arc<BuildRun>, ctx: Arc<Context>) -> Result<Action, ControllerError> {
@@ -1867,7 +1878,7 @@ async fn push_credentials(
 
 /// For a `Build` the controller has not acted on yet, deletes what an earlier `Build` of the same
 /// name left in its repositories, before any token names them. Its first status write records
-/// that it is done.
+/// that it is done. Until then the record of its own pushes, under its UID, keeps them.
 async fn claim_repositories(ctx: &Context, build: &Build) -> Result<(), ControllerError> {
     let new = build
         .status
@@ -1878,7 +1889,12 @@ async fn claim_repositories(ctx: &Context, build: &Build) -> Result<(), Controll
         return Ok(());
     }
     let namespace = build.namespace().unwrap_or_default();
-    clear_repositories(ctx, &namespace, &build.name_any())
+    let uid = build
+        .metadata
+        .uid
+        .as_deref()
+        .ok_or(ControllerError::NoUid)?;
+    clear_repositories(ctx, &namespace, &build.name_any(), Some(uid))
         .await
         .map(drop)
 }
@@ -2028,10 +2044,15 @@ async fn record_push(
     until: Timestamp,
 ) -> Result<(), ControllerError> {
     let namespace = build.namespace().unwrap_or_default();
+    let owner = record::Owner {
+        uid: build.metadata.uid.clone().ok_or(ControllerError::NoUid)?,
+        registry: decide::registry_host(&ctx.settings.default_registry).to_owned(),
+    };
     record::add(
         &records(ctx),
         &namespace,
         &build.name_any(),
+        &owner,
         repository,
         until,
     )
@@ -2039,17 +2060,32 @@ async fn record_push(
     Ok(())
 }
 
-/// Deletes the repositories recorded for the `Build` `namespace/name` in the default registry,
-/// and says whether it had a record. The record goes once no token pushes to them any more.
+/// Deletes the repositories in the default registry that an earlier `Build` `namespace/name`
+/// pushed to, and says whether it did. `claimant` is the UID of the `Build` of that name now, or
+/// `None` when there is none; if the API server knows another one, nothing is deleted. The record
+/// goes once no token pushes to them any more. Until then it becomes the claimant's.
 async fn clear_repositories(
     ctx: &Context,
     namespace: &str,
     name: &str,
+    claimant: Option<&str>,
 ) -> Result<bool, ControllerError> {
+    let _clearing = ctx.clearing.lock().await;
     let records = records(ctx);
-    let Some((record, version)) = record::get(&records, namespace, name).await? else {
+    let host = decide::registry_host(&ctx.settings.default_registry);
+    let Some((record, version)) = record::get(&records, namespace, name)
+        .await?
+        .filter(|(record, _)| record.left_by_another(claimant, host))
+    else {
         return Ok(false);
     };
+    let now_there = Api::<Build>::namespaced(ctx.client.clone(), namespace)
+        .get_metadata_opt(name)
+        .await?
+        .and_then(|b| b.metadata.uid);
+    if now_there.as_deref() != claimant {
+        return Ok(false);
+    }
     // A push token the registry still accepted when the pass started could add a tag it misses.
     let started = now();
     if !record.repositories.is_empty() {
@@ -2067,24 +2103,21 @@ async fn clear_repositories(
     }
     if decide::tokens_expired(record.tokens_until, started) {
         record::remove(&records, namespace, name, &version).await?;
+    } else if let Some(uid) = claimant {
+        record::hand_over(&records, record, version, uid).await?;
     }
     Ok(true)
 }
 
 /// Clears the repositories of a `Build` unless one of that name exists again.
 async fn clear_if_gone(ctx: &Context, namespace: &str, name: &str) -> Result<(), ControllerError> {
-    let exists = Api::<Build>::namespaced(ctx.client.clone(), namespace)
-        .get_opt(name)
-        .await?
-        .is_some();
-    if exists || !clear_repositories(ctx, namespace, name).await? {
-        return Ok(());
+    if clear_repositories(ctx, namespace, name, None).await? {
+        tracing::info!(
+            namespace,
+            build = name,
+            "deleted the repositories of a deleted Build"
+        );
     }
-    tracing::info!(
-        namespace,
-        build = name,
-        "deleted the repositories of a deleted Build"
-    );
     Ok(())
 }
 
@@ -2221,6 +2254,9 @@ async fn ensure_registry_secret(
     };
     create_if_missing(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await
 }
+
+#[cfg(test)]
+mod owned_tests;
 
 #[cfg(test)]
 mod tests {

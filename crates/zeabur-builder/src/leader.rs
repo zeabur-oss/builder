@@ -39,6 +39,12 @@ pub(crate) enum LeaderError {
 pub(crate) struct Leader(watch::Receiver<bool>);
 
 impl Leader {
+    /// A replica that holds the Lease.
+    #[cfg(test)]
+    pub(crate) fn held() -> Self {
+        Self(watch::channel(true).1)
+    }
+
     /// Whether this replica holds the Lease now.
     pub(crate) fn is_leader(&self) -> bool {
         *self.0.borrow()
