@@ -480,7 +480,7 @@ impl std::fmt::Display for Reason {
     }
 }
 
-/// Numeric controller sequence, absent on older or manual runs.
+/// Numeric controller sequence, absent on a run a person made.
 #[must_use]
 pub fn sequence(run: &BuildRun) -> Option<u64> {
     run.metadata

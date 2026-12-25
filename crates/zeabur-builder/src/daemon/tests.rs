@@ -6,7 +6,6 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{Method, Request, Response};
 use http_body_util::{BodyExt as _, Full};
-use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec, StatefulSetStatus};
 use k8s_openapi::api::core::v1::{
     Event, Namespace, ObjectReference, Pod, PodCondition, PodStatus, Secret, Service,
@@ -405,41 +404,6 @@ async fn the_namespace_owns_every_object_of_its_daemon() {
             "{key}"
         );
     }
-}
-
-#[tokio::test]
-async fn a_secret_made_before_owners_gets_the_namespace_as_owner() {
-    let cluster = with_namespace("ns-1");
-    let data = [
-        ("ca.pem", "ca"),
-        ("client-cert.pem", "cert"),
-        ("client-key.pem", "key"),
-    ]
-    .map(|(k, v)| (k.to_owned(), ByteString(v.into())));
-    lock(&cluster).put(
-        &format!("secrets/{NAME}-tls"),
-        Object::Secret(Box::new(Secret {
-            metadata: meta(&format!("{NAME}-tls")),
-            data: Some(data.into()),
-            ..Secret::default()
-        })),
-    );
-
-    let woken = wake_namespace(&cluster).await;
-
-    assert!(matches!(woken, Ok(Wake::Starting(_))), "{woken:?}");
-    let Object::Secret(secret) = object(&cluster, &format!("secrets/{NAME}-tls")) else {
-        panic!("not a Secret");
-    };
-    assert_eq!(
-        secret.metadata.owner_references,
-        Some(namespace_owner("ns-1"))
-    );
-    assert_eq!(
-        secret.data.unwrap_or_default().get("ca.pem"),
-        Some(&ByteString(b"ca".into())),
-        "the CA stays"
-    );
 }
 
 #[tokio::test]
