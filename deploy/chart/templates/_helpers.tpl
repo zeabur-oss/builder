@@ -1,6 +1,7 @@
 {{- define "builder.labels" -}}
 app.kubernetes.io/name: zeabur-builder
 app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/version: {{ .Chart.Version | replace "+" "_" | quote }}
 {{- end }}
 
 {{- define "builder.selector" -}}
