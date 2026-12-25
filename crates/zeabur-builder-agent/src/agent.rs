@@ -498,7 +498,7 @@ fn page(log: &str, page: usize) -> String {
     }
     let pages = log.len().div_ceil(LOG_PAGE);
     let start = floor(log, page.saturating_mul(LOG_PAGE));
-    let end = floor(log, start.saturating_add(LOG_PAGE));
+    let end = floor(log, page.saturating_add(1).saturating_mul(LOG_PAGE));
     match log.get(start..end) {
         Some(text) if !text.is_empty() => format!("{text}\n[page {page} of {pages}]"),
         _ => format!("There are {pages} pages, from 0."),
@@ -780,5 +780,13 @@ mod tests {
         assert!(page(&log, 1).starts_with("xxxxxxxxxx\n"));
         assert_eq!(page(&log, 2), "There are 2 pages, from 0.");
         assert_eq!(page("", 0), "No build has failed yet.");
+
+        // `é` is on the border of the first two pages and moves only that border.
+        let log = format!("x{}{}", "é".repeat(LOG_PAGE / 2), "x".repeat(LOG_PAGE));
+        let pages: String = (0..3)
+            .map(|n| page(&log, n))
+            .filter_map(|p| p.split_once("\n[page").map(|(text, _)| text.to_owned()))
+            .collect();
+        assert_eq!(pages, log);
     }
 }

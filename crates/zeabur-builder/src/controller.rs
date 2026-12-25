@@ -16,7 +16,7 @@
 //!
 //! A webhook ([`crate::webhook`]), received by any replica, writes `status.lastWebhookAt` with its
 //! own field manager; the reconcile asks the Git server when that is later than `lastResolvedAt`,
-//! at least [`decide::WAKE_GAP`] after the last answer ([`decide::wake`]). The reconcile never
+//! at least [`decide::MIN_POLL`] after the last answer ([`decide::wake`]). The reconcile never
 //! writes `lastWebhookAt`, so its apply cannot put back an older time. A `githubApp` source is
 //! resolved and fetched with installation tokens and gets commit statuses ([`crate::github`]).
 //!
@@ -201,7 +201,12 @@ impl Lookup for ClusterLookup {
         })
     }
 
-    fn touch<'a>(&'a self, namespace: &'a str, name: &'a str, at: Timestamp) -> BoxFuture<'a, ()> {
+    fn touch<'a>(
+        &'a self,
+        namespace: &'a str,
+        name: &'a str,
+        at: Timestamp,
+    ) -> BoxFuture<'a, bool> {
         Box::pin(async move {
             let status = WebhookStatus {
                 last_webhook_at: at,
@@ -214,9 +219,10 @@ impl Lookup for ClusterLookup {
                     &Patch::Apply(patch),
                 )
                 .await;
-            if let Err(e) = patched {
+            if let Err(e) = &patched {
                 tracing::warn!(%namespace, build = name, error = %e, "webhook wake not written");
             }
+            patched.is_ok()
         })
     }
 
@@ -585,13 +591,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     claim_repositories(&ctx, &build).await?;
     let mut status = build.status.clone().unwrap_or_default();
     status.source_mode = Some(build.spec.source.mode());
-    let interval = build
-        .spec
-        .triggers
-        .poll_interval
-        .as_deref()
-        .and_then(decide::parse_duration)
-        .unwrap_or_else(|| decide::default_poll(&build, ctx.settings.webhook.is_some()));
+    let interval = decide::poll_interval(&build, ctx.settings.webhook.is_some());
     let (woken, wake_after) = match decide::wake(build.status.as_ref(), at) {
         Wake::Idle => (false, None),
         Wake::Now => (true, None),
@@ -928,7 +928,7 @@ async fn create_run(
         return Ok(existing);
     }
     run.metadata.name = None;
-    run.metadata.generate_name = Some(format!("{}-", run.spec.build_ref));
+    run.metadata.generate_name = Some(decide::run_prefix(build));
     match write::create_once(api, &run).await? {
         Created::New(created) => Ok(created),
         Created::Exists => Err(ControllerError::Kube(kube::Error::Service(
@@ -1539,7 +1539,7 @@ fn static_checks(
 ) -> Result<(Vec<String>, decide::Owned), Refusal<Reason>> {
     let infra = |e: &dyn std::fmt::Display| Refusal::new(Reason::InfraError, e.to_string());
     if let Some(git) = build.spec.source.git() {
-        RepoKey::parse(&git.url).map_err(|e| infra(&e))?;
+        RepoKey::of_build(&git.url).map_err(|e| infra(&e))?;
     }
     let tags = decide::tags(build, run).map_err(|e| infra(&e))?;
     Ok((tags, decide::owned(build, &settings.default_registry)?))

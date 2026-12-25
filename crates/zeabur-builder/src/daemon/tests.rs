@@ -8,16 +8,19 @@ use http::{Method, Request, Response};
 use http_body_util::{BodyExt as _, Full};
 use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec, StatefulSetStatus};
+use k8s_openapi::api::autoscaling::v1::Scale;
 use k8s_openapi::api::core::v1::{
     Event, Namespace, ObjectReference, Pod, PodCondition, PodStatus, Secret, Service,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{
-    DeleteOptions, ObjectMeta, OwnerReference, Status, Time,
+    DeleteOptions, ListMeta, ObjectMeta, OwnerReference, Status, Time,
 };
+use kube::core::{ObjectList, TypeMeta};
 use kube::{Client, ResourceExt as _};
 use serde::Serialize;
 use zeabur_builder_api::annotations;
+use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, BuildRunStatus};
 use zeabur_builder_core::archive::sha256;
 use zeabur_builder_jobspec::buildkitd::Resources;
 use zeabur_builder_jobspec::{JobMemory, Placement};
@@ -81,10 +84,10 @@ impl Object {
     }
 }
 
-/// An in-memory API server for the objects [`wake`](super::wake) reads and writes. It keeps `uid`,
-/// `resourceVersion` and delete preconditions as kube-apiserver does, refuses an update to
-/// `volumeClaimTemplates` with 422, and deletes in the foreground: the object stays with a
-/// `deletionTimestamp` until [`Cluster::collect`].
+/// An in-memory API server for the objects [`wake`](super::wake) and [`sweep`](super::sweep) read
+/// and write. It keeps `uid`, `resourceVersion` and delete preconditions as kube-apiserver does,
+/// refuses an update to `volumeClaimTemplates` with 422, and deletes in the foreground: the object
+/// stays with a `deletionTimestamp` until [`Cluster::collect`].
 #[derive(Debug, Default)]
 struct Cluster {
     /// By `<resource>/<name>`.
@@ -96,6 +99,8 @@ struct Cluster {
     scale_up_before_delete: bool,
     /// The Warning events a list of events returns.
     warnings: Vec<Event>,
+    /// The runs a list of `BuildRun`s returns.
+    runs: Vec<BuildRun>,
     calls: Vec<Call>,
 }
 
@@ -155,6 +160,49 @@ impl Cluster {
     /// The garbage collector finishes deleting `key`.
     fn collect(&mut self, key: &str) {
         self.objects.remove(key);
+    }
+
+    /// The answer to a list, or to a write of `scale`; `None` for any other request.
+    fn list_or_scale(&mut self, method: &Method, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+        fn list<K: k8s_openapi::ListableResource + Default + Serialize>(items: Vec<K>) -> Vec<u8> {
+            let list = k8s_openapi::List {
+                items,
+                ..k8s_openapi::List::default()
+            };
+            serde_json::to_vec(&list).unwrap()
+        }
+        if let Some(path) = path.strip_suffix("/scale") {
+            let key = format!("statefulsets/{}", path.rsplit('/').next()?);
+            let Some(Object::StatefulSet(mut set)) = self.objects.get(&key).cloned() else {
+                return None;
+            };
+            let scale: Scale = serde_json::from_slice(body).unwrap();
+            set.spec.get_or_insert_default().replicas = scale.spec.as_ref()?.replicas;
+            self.put(&key, Object::StatefulSet(set));
+            return Some(serde_json::to_vec(&scale).unwrap());
+        }
+        match (method.as_str(), path.rsplit('/').next()?) {
+            ("GET", "events") => Some(list(self.warnings.clone())),
+            ("GET", "buildruns") => {
+                let runs = ObjectList {
+                    types: TypeMeta::list::<BuildRun>(),
+                    metadata: ListMeta::default(),
+                    items: self.runs.clone(),
+                };
+                Some(serde_json::to_vec(&runs).unwrap())
+            }
+            ("GET", "statefulsets") => {
+                let sets = self.objects.values().filter_map(|o| match o {
+                    Object::StatefulSet(set) => Some(set.as_ref().clone()),
+                    Object::Namespace(_)
+                    | Object::Service(_)
+                    | Object::NetworkPolicy(_)
+                    | Object::Secret(_) => None,
+                });
+                Some(list(sets.collect()))
+            }
+            _ => None,
+        }
     }
 
     fn answer(&mut self, method: &Method, path: &str, body: &[u8]) -> Answer {
@@ -273,15 +321,11 @@ fn client(cluster: &Shared) -> Client {
                     method: method.clone(),
                     body: body.clone(),
                 });
-                if method == Method::GET && path.ends_with("/events") {
-                    let list = k8s_openapi::List::<Event> {
-                        items: cluster.warnings.clone(),
-                        ..k8s_openapi::List::default()
-                    };
+                if let Some(answer) = cluster.list_or_scale(&method, &path, &body) {
                     let response = Response::builder()
                         .status(200)
                         .header("content-type", "application/json")
-                        .body(Full::new(Bytes::from(serde_json::to_vec(&list).unwrap())))
+                        .body(Full::new(Bytes::from(answer)))
                         .unwrap_or_default();
                     return Ok::<_, Infallible>(response);
                 }
@@ -761,6 +805,37 @@ fn only_a_ready_pod_of_the_current_statefulset_is_ready() {
         !ready(&pod("new", false, "True", "r2"), &unseen),
         "the update is not observed yet"
     );
+}
+
+/// The cache of runs, empty here, can lag behind the API server.
+#[tokio::test]
+async fn the_sweep_keeps_the_daemon_of_a_run_that_its_cache_misses() {
+    let cluster = daemon_at(1, false).await;
+    let mut run = BuildRun::new(
+        "api-x7k2p",
+        BuildRunSpec {
+            build_ref: "api".to_owned(),
+            revision: "3e1a9c2d4f0b5a6c7d8e9f0a1b2c3d4e5f6a7b8c".to_owned(),
+            git_ref: None,
+            trigger: None,
+        },
+    );
+    run.status = Some(BuildRunStatus {
+        buildkitd_instance: Some("pod-1".to_owned()),
+        ..BuildRunStatus::default()
+    });
+    lock(&cluster).runs = vec![run];
+    let (cache, _) = kube::runtime::reflector::store();
+    let sweep = async || {
+        super::sweep(&client(&cluster), &settings(), &cache)
+            .await
+            .unwrap();
+        stored_set(&cluster).spec.and_then(|s| s.replicas)
+    };
+    assert_eq!(sweep().await, Some(1));
+
+    lock(&cluster).runs.clear();
+    assert_eq!(sweep().await, Some(0));
 }
 
 #[tokio::test]
