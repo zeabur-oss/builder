@@ -105,6 +105,8 @@ When you delete a Build, either on its own or along with its Namespace, the cont
 
 The controller deletes only the repositories it pushed to for that Build. Before it issues a token that pushes to a repository, it records the repository in a ConfigMap in its own Namespace, one per Build. A repository without a record stays, even if its path matches.
 
+The record also names the Build's UID and the registry. A new Build of the same name deletes what the earlier Build left, and keeps its own images. After you change the default registry, the controller no longer deletes images in the old one.
+
 The controller handles deletion events. It also checks its records at startup and every 10 minutes to catch missed cleanup. Images are therefore removed within one scan cycle after deletion.
 
 While the controller is running, admins can use `registry-token --delete` to get a token, then manually delete images with `DELETE /v2/<repository>/manifests/<digest>`.
@@ -166,6 +168,13 @@ The Helm chart adds a Role in the Namespace that holds the key. The Role grants 
 The controller uses its existing Secret permissions to write the `<build>-upload` Secret.
 
 The records are ConfigMaps in the controller's Namespace with the label `builder.zeabur.com/repositories: "true"`. A record stays after its Build is deleted until the Build's tokens expire.
+
+Records from v0.3.10 and earlier have no UID, and the controller deletes nothing based on them. A record gets its UID the next time the Build pushes. To list the records and their UIDs:
+
+```sh
+kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true \
+  -o custom-columns=RECORD:.metadata.name,NAMESPACE:.data.namespace,BUILD:.data.name,UID:.data.uid
+```
 
 ## Known limitations
 

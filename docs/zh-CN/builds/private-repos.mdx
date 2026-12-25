@@ -14,6 +14,8 @@ description: 使用 credentialsRef 或 GitHub App，让 Build 获取私有仓库
 | `kubernetes.io/basic-auth` | `username`，以及作为 `password` 的令牌。用于 `https://` 地址。 |
 | `kubernetes.io/ssh-auth` | `ssh-privatekey`（deploy key）和 `known_hosts`。用于 SSH 地址。 |
 
+`spec.source.git.url` 的地址不能包含用户名或密码，只有 SSH 地址可以写用户，例如 `git@`。
+
 为 Secret 添加以下标签：
 
 ```yaml
@@ -30,19 +32,38 @@ builder.zeabur.com/git-credentials: "true"
 
 ### 创建 GitHub App 并配置可用的 Namespace
 
-运行以下命令。`zeabur-builder github-app create` 会在 127.0.0.1 启动 manifest 流程：
+`zeabur-builder github-app create` 会在 127.0.0.1 打开一个页面，带你到 GitHub 创建 App，再把 App 的私钥写入只有你能读取的 `github-app.json`。密钥存入集群后，下面的命令就会删除这个文件。
+
+`kubectl apply` 失败时，文件会保留。排除原因后，只需重新运行 `apply` 和 `rm`；再运行一次 `create` 会创建另一个 App。将 `builder.example.com` 换成控制器接收 webhook 的主机名：
 
 ```sh
-zeabur-builder github-app create --webhook-url https://<host>/hooks/github-app \
-  > github-app.json   # opens the manifest flow on 127.0.0.1
-kubectl -n builder-system apply -f github-app.json
-kubectl -n builder-system create configmap github-app-installations \
-  --from-literal=12345678=team-a,team-b   # installation id: namespaces allowed to use it
+(
+  set -euo pipefail
+  umask 077
+  zeabur-builder github-app create --webhook-url https://builder.example.com/hooks/github-app \
+    > github-app.json
+  kubectl -n builder-system apply -f github-app.json
+  rm github-app.json
+)
 ```
 
-`github-app-installations` ConfigMap 以 installation ID 为键，值为允许使用该 installation 的 Namespace。上例允许 `team-a` 和 `team-b` 使用 installation 12345678。
-
 把 App 安装到拥有要构建仓库的账号。installation ID 是安装设置页地址 `https://github.com/settings/installations/<id>` 末尾的数字。
+
+接着设置哪些 Namespace 可以使用这个 installation。将 `12345678` 换成 installation ID，`team-a` 和 `team-b` 换成你的 Namespace：
+
+```sh
+(
+  set -euo pipefail
+  team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
+  team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
+  kubectl -n builder-system create configmap github-app-installations \
+    --from-literal=12345678="team-a/$team_a,team-b/$team_b"
+)
+```
+
+`github-app-installations` ConfigMap 以 installation ID 为键，值为允许使用这个 installation 的 Namespace，每个都写成 `<namespace>/<UID>`，用逗号或空白分隔。上例允许 `team-a` 和 `team-b` 使用 installation 12345678。填写 `*` 会允许所有 Namespace。
+
+Namespace 删除后重新创建，UID 会改变，需要重新授权。
 
 </Step>
 
@@ -158,4 +179,4 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `CredentialsMissing` | 在 Build 所在的 Namespace 中创建 Secret，名称与 `credentialsRef` 一致，并带有 `builder.zeabur.com/git-credentials: "true"` 标签。 |
 | `CredentialsInvalid` | `https://` 网址使用 `kubernetes.io/basic-auth` 类型的 Secret，SSH 网址使用 `kubernetes.io/ssh-auth` 类型的 Secret。 |
 | `HostKeyMismatch` | 把 Git 服务器的主机密钥添加到 `known_hosts`。 |
-| `InstallationNotAllowed` | 请集群管理员在 `github-app-installations` 中把这个 Namespace 添加到该 installation。 |
+| `InstallationNotAllowed` | 这个 Namespace 不在 installation 的列表中，或列表中的条目没有 UID，或 UID 不符；Build 的 `SourceReady` 条件会写明是哪一种。请集群管理员添加这个 Namespace，或重新保存授权：在 Zeabur 开源版的**集群 → 设置 → 从 GitHub 部署** 保存，或在 `github-app-installations` 的 installation ID 下写入 `<namespace>/<UID>`。 |

@@ -37,6 +37,9 @@ pub enum RepoUrlError {
     /// No host, or no repository path.
     #[error("the URL needs a host and a repository path")]
     Incomplete,
+    /// A user name or password; an SSH URL may name its user.
+    #[error("the URL has a user name or password in it: put them in a Secret")]
+    UserInfo,
     /// Characters that never appear in a host name.
     #[error("invalid host `{0}`")]
     Host(String),
@@ -96,6 +99,26 @@ impl RepoKey {
             path.to_owned()
         };
         Ok(Self(format!("{host_port}/{path}")))
+    }
+
+    /// The key of a `Build`'s repository, whose URL has no user name or password in it. The user
+    /// of an SSH URL is part of the address.
+    ///
+    /// # Errors
+    ///
+    /// When [`RepoKey::parse`] refuses the URL, or it has a user name or password.
+    pub fn of_build(url: &str) -> Result<Self, RepoUrlError> {
+        let key = Self::parse(url)?;
+        let user_info = url.split_once("://").is_some_and(|(scheme, rest)| {
+            let authority = rest.split('/').next().unwrap_or_default();
+            authority.rsplit_once('@').is_some_and(|(user, _)| {
+                user.contains(':') || !scheme.to_ascii_lowercase().contains("ssh")
+            })
+        });
+        if user_info {
+            return Err(RepoUrlError::UserInfo);
+        }
+        Ok(key)
     }
 
     /// The key as text.
@@ -162,6 +185,26 @@ mod tests {
                 "github.com/acme/api",
                 "{url}"
             );
+        }
+    }
+
+    #[test]
+    fn the_url_of_a_build_has_no_user_name_or_password() {
+        for url in [
+            "https://github.com/acme/api",
+            "https://git.example.com:8443/acme/@scope/api",
+            "ssh://git@git.example.com:2222/team/app",
+            "git@github.com:acme/api.git",
+        ] {
+            assert_eq!(RepoKey::of_build(url), RepoKey::parse(url), "{url}");
+        }
+        for url in [
+            "https://me@github.com/acme/api",
+            "HTTPS://me:pw@github.com/acme/api",
+            "http://:pw@git.example.com/acme/api",
+            "ssh://git:pw@git.example.com/team/app",
+        ] {
+            assert_eq!(RepoKey::of_build(url), Err(RepoUrlError::UserInfo), "{url}");
         }
     }
 

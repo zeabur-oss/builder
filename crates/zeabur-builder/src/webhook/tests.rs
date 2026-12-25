@@ -23,6 +23,8 @@ struct Fake {
     app: Option<Vec<u8>>,
     touched: Arc<Mutex<Vec<String>>>,
     reads: Arc<AtomicUsize>,
+    /// The `Build` whose next wake is not written.
+    fails: Mutex<Option<&'static str>>,
 }
 
 impl Lookup for Fake {
@@ -49,12 +51,13 @@ impl Lookup for Fake {
         Box::pin(async move { found })
     }
 
-    fn touch<'a>(&'a self, namespace: &'a str, name: &'a str, _: Timestamp) -> BoxFuture<'a, ()> {
-        self.touched
-            .lock()
-            .unwrap()
-            .push(format!("{namespace}/{name}"));
-        Box::pin(async {})
+    fn touch<'a>(&'a self, namespace: &'a str, name: &'a str, _: Timestamp) -> BoxFuture<'a, bool> {
+        let build = format!("{namespace}/{name}");
+        let failed = self.fails.lock().unwrap().take_if(|f| *f == build);
+        if failed.is_none() {
+            self.touched.lock().unwrap().push(build);
+        }
+        Box::pin(async move { failed.is_none() })
     }
 }
 
@@ -111,7 +114,7 @@ struct World {
     touched: Arc<Mutex<Vec<String>>>,
 }
 
-fn world_with(max_body: usize, burst: u32) -> World {
+fn world_with(max_body: usize, burst: u32, fails: Option<&'static str>) -> World {
     let mut paused = build("team-a", "paused", "https://github.com/acme/api", "main");
     paused.spec.suspend = true;
     let mut via_app = build("team-c", "via-app", "https://github.com/acme/api", "main");
@@ -164,6 +167,7 @@ fn world_with(max_body: usize, burst: u32) -> World {
                 app: Some(APP.to_vec()),
                 touched: Arc::clone(&touched),
                 reads: Arc::default(),
+                fails: Mutex::new(fails),
             }),
             settings(max_body, burst),
         ),
@@ -172,7 +176,7 @@ fn world_with(max_body: usize, burst: u32) -> World {
 }
 
 fn world() -> World {
-    world_with(64 * 1024, 1000)
+    world_with(64 * 1024, 1000, None)
 }
 
 impl World {
@@ -383,6 +387,24 @@ async fn replays_are_dropped() {
     assert_eq!(w.woken(), Vec::<String>::new());
 }
 
+/// The answer counts what was written, and a second delivery wakes only the `Build` that the first
+/// one missed.
+#[tokio::test]
+async fn a_wake_that_was_not_written_is_delivered_again() {
+    let w = world_with(64 * 1024, 1000, Some("team-a/api"));
+    let body = github_push("refs/heads/main");
+    let headers = github_headers(SECRET, &body, "d1", "push");
+    let (status, text) = post(&w, Provider::GitHub, headers.clone(), &body).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert!(text.starts_with("1 woken, 1 not"), "{text}");
+    assert_eq!(w.woken(), ["team-a/head"]);
+    assert_eq!(
+        post(&w, Provider::GitHub, headers, &body).await,
+        (StatusCode::ACCEPTED, "1 woken".to_owned())
+    );
+    assert_eq!(w.woken(), ["team-a/api"]);
+}
+
 #[tokio::test]
 async fn deliveries_without_a_push_wake_nothing() {
     let w = world();
@@ -556,6 +578,7 @@ async fn gitlab_tokens_and_signing_tokens() {
         app: None,
         touched: Arc::new(Mutex::new(Vec::new())),
         reads: Arc::default(),
+        fails: Mutex::default(),
     };
     let signed = Receiver::new(Box::new(fake), settings(1024, 10));
     let mut h = standard_headers(key, "msg_1", now().as_second(), &body);
@@ -672,6 +695,7 @@ fn crowd(count: usize, own_secrets: bool) -> (Receiver, Arc<Mutex<Vec<String>>>,
         app: None,
         touched: Arc::clone(&touched),
         reads: Arc::clone(&reads),
+        fails: Mutex::default(),
     };
     (
         Receiver::new(Box::new(fake), settings(64 * 1024, 1000)),
@@ -754,7 +778,7 @@ fn request(path: &str, method: Method, body: Vec<u8>, length: bool) -> Request<F
 
 #[tokio::test]
 async fn http_limits() {
-    let w = world_with(1024, 1000);
+    let w = world_with(1024, 1000, None);
     let r = &w.receiver;
     let big = vec![b' '; 2048];
     assert_eq!(
@@ -812,7 +836,7 @@ async fn http_limits() {
 
 #[tokio::test]
 async fn deliveries_are_rate_limited() {
-    let w = world_with(1024, 3);
+    let w = world_with(1024, 3, None);
     let mut statuses = Vec::new();
     for _ in 0..5 {
         statuses.push(

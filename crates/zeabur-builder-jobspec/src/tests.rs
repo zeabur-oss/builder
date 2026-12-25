@@ -296,6 +296,33 @@ fn railpack_with_secrets() {
     golden("railpack", include_str!("../golden/railpack.json"), &job);
 }
 
+/// The kubelet expands `$(HOME)` in a value, so the containers carry it escaped.
+#[test]
+fn a_build_variable_reaches_the_build_as_written() {
+    let run = build_run();
+    let env = vec![BuildEnvVar {
+        name: "PREFIX".to_owned(),
+        value: Some("$(HOME)/bin".to_owned()),
+        value_from: None,
+    }];
+    let build = build("https://github.com/acme/web", None, env);
+    let builder = railpack();
+    let tags = tags();
+    let auth = GitAuth::Anonymous;
+    let job = job(&inputs(&run, &build, "railpack", &builder, &tags, auth)).unwrap();
+    let pod = job.spec.unwrap().template.spec.unwrap();
+    let values: Vec<String> = pod
+        .init_containers
+        .into_iter()
+        .flatten()
+        .chain(pod.containers)
+        .flat_map(|container| container.env.unwrap_or_default())
+        .filter(|var| var.name.ends_with("PREFIX"))
+        .filter_map(|var| var.value)
+        .collect();
+    assert_eq!(values, ["$$(HOME)/bin", "$$(HOME)/bin"]);
+}
+
 /// The plan container gets the build variables too, for the agent's trial builds.
 #[test]
 fn agent_with_a_model_key() {

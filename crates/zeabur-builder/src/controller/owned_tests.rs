@@ -1,0 +1,746 @@
+//! What the controller deletes: only repositories an earlier `Build` of the name pushed to, and
+//! only the Job of the run it cancels. Each scenario runs against an in-memory API server. Those
+//! that need no refused request also run against a real one.
+#![expect(
+    clippy::disallowed_types,
+    reason = "the fake API server stores objects of any kind"
+)]
+
+use std::collections::BTreeSet;
+use std::convert::Infallible;
+use std::sync::{Mutex, PoisonError};
+
+use bytes::Bytes;
+use http::{Method, Request, Response};
+use http_body_util::{BodyExt as _, Full};
+use hyper::service::service_fn;
+use hyper_util::rt::TokioIo;
+use serde_json::{Value, json};
+use zeabur_builder_jobspec::Placement;
+use zeabur_builder_jobspec::buildkitd::Resources;
+
+use super::*;
+
+const NAME: &str = "api";
+/// An Ed25519 key as PKCS#8 v1.
+const KEY: &str = "-----BEGIN PRIVATE KEY-----\n\
+    MC4CAQAwBQYDK2VwBCIEIAcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcHBwcH\n\
+    -----END PRIVATE KEY-----\n";
+
+fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    shared.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// What happens to the next matching request instead of the normal handling.
+#[derive(Clone, Copy)]
+enum Fault {
+    /// It is answered with a 500.
+    Refuse,
+    /// Another object of the name takes the place of the stored one just before it.
+    Replace,
+}
+
+/// An in-memory API server. It keeps `uid`, `resourceVersion` and delete preconditions as
+/// kube-apiserver does.
+#[derive(Default)]
+struct Cluster {
+    /// By path.
+    objects: BTreeMap<String, Value>,
+    serial: u64,
+    /// The method and the end of the path of the request it applies to, once.
+    fault: Option<(Method, String, Fault)>,
+}
+
+fn failure(code: u16, reason: &str) -> (u16, Value) {
+    let status = json!({
+        "apiVersion": "v1", "kind": "Status", "status": "Failure",
+        "reason": reason, "message": reason, "code": code,
+    });
+    (code, status)
+}
+
+impl Cluster {
+    fn put(&mut self, path: String, mut object: Value) -> Value {
+        self.serial += 1;
+        object["metadata"]["resourceVersion"] = json!(self.serial.to_string());
+        self.objects.insert(path, object.clone());
+        object
+    }
+
+    fn create(&mut self, collection: &str, mut object: Value) -> (u16, Value) {
+        self.serial += 1;
+        if object["metadata"]["name"].is_null() {
+            let prefix = object["metadata"]["generateName"]
+                .as_str()
+                .unwrap_or_default();
+            object["metadata"]["name"] = json!(format!("{prefix}{}", self.serial));
+        }
+        let name = object["metadata"]["name"].as_str().unwrap_or_default();
+        let path = format!("{collection}/{name}");
+        if self.objects.contains_key(&path) {
+            return failure(409, "AlreadyExists");
+        }
+        object["metadata"]["uid"] = json!(format!("uid-{}", self.serial));
+        object["metadata"]["generation"] = json!(1);
+        (201, self.put(path, object))
+    }
+
+    /// The objects right below `collection`, of the `Build` in a `spec.buildRef` selector.
+    fn list(&self, collection: &str, query: &str) -> (u16, Value) {
+        let build = query
+            .split("spec.buildRef%3D")
+            .nth(1)
+            .map(|rest| rest.split('&').next().unwrap_or_default());
+        let items: Vec<&Value> = self
+            .objects
+            .iter()
+            .filter(|(path, _)| {
+                path.rsplit_once('/')
+                    .is_some_and(|(up, _)| up == collection)
+            })
+            .map(|(_, object)| object)
+            .filter(|o| build.is_none_or(|b| o["spec"]["buildRef"] == b))
+            .collect();
+        let list = json!({"apiVersion": "v1", "kind": "List", "metadata": {}, "items": items});
+        (200, list)
+    }
+
+    fn answer(&mut self, method: &Method, path: &str, query: &str, body: &[u8]) -> (u16, Value) {
+        let fault = self
+            .fault
+            .take_if(|(m, end, _)| m == method && path.ends_with(end.as_str()));
+        match fault {
+            Some((.., Fault::Refuse)) => return failure(500, "InternalError"),
+            Some((.., Fault::Replace)) => {
+                if let Some(object) = self.objects.get_mut(path) {
+                    object["metadata"]["uid"] = json!("another");
+                    object["metadata"]["ownerReferences"] = json!([]);
+                }
+            }
+            None => {}
+        }
+        let sent: Value = serde_json::from_slice(body).unwrap_or_default();
+        if *method == Method::POST {
+            return self.create(path, sent);
+        }
+        let status = path.strip_suffix("/status");
+        let path = status.unwrap_or(path);
+        let Some(mut stored) = self.objects.get(path).cloned() else {
+            let collections = ["builds", "buildruns", "configmaps"];
+            let last = path.rsplit('/').next().unwrap_or_default();
+            return if *method == Method::GET && collections.contains(&last) {
+                self.list(path, query)
+            } else {
+                failure(404, "NotFound")
+            };
+        };
+        let meta = &stored["metadata"];
+        match method.as_str() {
+            "GET" => (200, stored),
+            "PATCH" if status.is_some() => {
+                stored["status"] = sent["status"].clone();
+                (200, self.put(path.to_owned(), stored))
+            }
+            "PUT" => {
+                if sent["metadata"]["resourceVersion"] != meta["resourceVersion"] {
+                    return failure(409, "Conflict");
+                }
+                stored["data"] = sent["data"].clone();
+                stored["spec"] = sent["spec"].clone();
+                (200, self.put(path.to_owned(), stored))
+            }
+            "DELETE" => {
+                let want = &sent["preconditions"];
+                if ["uid", "resourceVersion"]
+                    .iter()
+                    .any(|key| !want[key].is_null() && want[key] != meta[key])
+                {
+                    return failure(409, "Conflict");
+                }
+                self.objects.remove(path);
+                (200, stored)
+            }
+            _ => failure(405, "MethodNotAllowed"),
+        }
+    }
+}
+
+fn client(cluster: &Arc<Mutex<Cluster>>) -> Client {
+    let cluster = Arc::clone(cluster);
+    let service = tower::service_fn(move |request: Request<kube::client::Body>| {
+        let cluster = Arc::clone(&cluster);
+        async move {
+            let (parts, body) = request.into_parts();
+            let body = body.collect().await.unwrap().to_bytes();
+            let query = parts.uri.query().unwrap_or_default();
+            let (code, answer) =
+                lock(&cluster).answer(&parts.method, parts.uri.path(), query, &body);
+            let response = Response::builder()
+                .status(code)
+                .header("content-type", "application/json")
+                .body(Full::new(Bytes::from(answer.to_string())))
+                .unwrap();
+            Ok::<_, Infallible>(response)
+        }
+    });
+    Client::new(service, "default")
+}
+
+/// The tags of an image registry, as `<repository>:<tag>`.
+type Images = Arc<Mutex<BTreeSet<String>>>;
+
+/// Lists, reads and deletes one manifest per tag.
+fn registry_answer(images: &Images, method: &Method, path: &str) -> Response<Full<Bytes>> {
+    let path = path.trim_start_matches("/v2/");
+    let digest = |image: &str| zeabur_builder_core::archive::sha256(image.as_bytes());
+    let mut response = Response::builder();
+    let mut body = json!({});
+    if let Some(repository) = path.strip_suffix("/tags/list") {
+        let tags: Vec<_> = lock(images)
+            .iter()
+            .filter_map(|image| image.strip_prefix(repository)?.strip_prefix(':'))
+            .map(str::to_owned)
+            .collect();
+        body = json!({"name": repository, "tags": tags});
+    } else if let Some((repository, reference)) = path.split_once("/manifests/") {
+        if *method == Method::DELETE {
+            lock(images).retain(|image| digest(image) != reference);
+            response = response.status(202);
+        } else {
+            let image = format!("{repository}:{reference}");
+            response = response.header("docker-content-digest", digest(&image));
+        }
+    }
+    response
+        .body(Full::new(Bytes::from(body.to_string())))
+        .unwrap()
+}
+
+/// Serves an image registry on a port of its own; returns its host and its tags.
+async fn serve_registry() -> (String, Images) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let host = listener.local_addr().unwrap().to_string();
+    let images = Images::default();
+    let served = Arc::clone(&images);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let images = Arc::clone(&served);
+            let service = service_fn(move |request: Request<hyper::body::Incoming>| {
+                let answer = registry_answer(&images, request.method(), request.uri().path());
+                async move { Ok::<_, Infallible>(answer) }
+            });
+            tokio::spawn(
+                hyper::server::conn::http1::Builder::new()
+                    .serve_connection(TokioIo::new(stream), service),
+            );
+        }
+    });
+    (host, images)
+}
+
+fn settings(namespace: &str, default_registry: &str) -> Settings {
+    let resources = Resources::default();
+    Settings {
+        namespace: namespace.to_owned(),
+        daemon: Arc::new(daemon::Settings {
+            namespace: namespace.to_owned(),
+            image: "moby/buildkit".to_owned(),
+            config_map: "buildkitd".to_owned(),
+            cache_size: "20Gi".to_owned(),
+            storage_class: None,
+            runtime_class: None,
+            resources,
+            idle_after: Duration::from_mins(10),
+            placement: Placement::default(),
+        }),
+        max_concurrent: 1,
+        max_cluster_builds: 1,
+        ceiling: decide::Ceiling {
+            cpu: None,
+            memory: None,
+        },
+        pending_grace: Duration::from_mins(1),
+        default_registry: default_registry.to_owned(),
+        registry_ca: None,
+        registry_http: true,
+        registry_token_key: (namespace.to_owned(), "registry-key".to_owned()),
+        job_image: "builder-job".to_owned(),
+        job_memory: JobMemory {
+            request: "128Mi".to_owned(),
+            limit: "512Mi".to_owned(),
+        },
+        job_deadline_seconds: 3600,
+        job_ttl_seconds: 600,
+        github_app_secret: "github-app".to_owned(),
+        github_app_grants: "github-app-installations".to_owned(),
+        namespace_role: None,
+        webhook: None,
+    }
+}
+
+fn context(client: &Client, namespace: &str, default_registry: &str) -> Arc<Context> {
+    let http = remote::http_client().unwrap();
+    let settings = settings(namespace, default_registry);
+    let github = GitHub::new(
+        client,
+        http.clone(),
+        namespace,
+        settings.github_app_secret.clone(),
+        settings.github_app_grants.clone(),
+    );
+    Arc::new(Context {
+        client: client.clone(),
+        leader: Leader::held(),
+        resolver: Resolver::new(http.clone()),
+        http,
+        registry_ca: None,
+        recorder: Recorder::new(client.clone(), MANAGER.into()),
+        settings,
+        github: Arc::new(github),
+        admitting: tokio::sync::Mutex::new(()),
+        clearing: tokio::sync::Mutex::new(()),
+        runs: kube::runtime::reflector::store().0,
+    })
+}
+
+/// A controller, its API server and its registry.
+struct World {
+    ctx: Arc<Context>,
+    namespace: String,
+    builder: String,
+    images: Images,
+    /// The API server, when it is the fake one.
+    fake: Option<Arc<Mutex<Cluster>>>,
+}
+
+impl World {
+    async fn new(client: Client, fake: Option<Arc<Mutex<Cluster>>>, namespace: &str) -> Self {
+        let (host, images) = serve_registry().await;
+        let world = Self {
+            ctx: context(&client, namespace, &host),
+            namespace: namespace.to_owned(),
+            builder: namespace.to_owned(),
+            images,
+            fake,
+        };
+        let builder: ClusterBuilder = serde_json::from_value(json!({
+            "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "ClusterBuilder",
+            "metadata": {"name": world.builder},
+            "spec": {"type": "dockerfile", "frontend": {"type": "dockerfile.v0"}},
+        }))
+        .unwrap();
+        write::create_once(&Api::all(client.clone()), &builder)
+            .await
+            .unwrap();
+        let key = Secret {
+            metadata: ObjectMeta {
+                name: Some("registry-key".to_owned()),
+                ..ObjectMeta::default()
+            },
+            data: Some(BTreeMap::from([(
+                "tls.key".to_owned(),
+                ByteString(KEY.as_bytes().to_vec()),
+            )])),
+            ..Secret::default()
+        };
+        write::create_once(&world.api::<Secret>(), &key)
+            .await
+            .unwrap();
+        world
+    }
+
+    async fn in_memory() -> Self {
+        let cluster = Arc::<Mutex<Cluster>>::default();
+        Self::new(client(&cluster), Some(cluster), "team-a").await
+    }
+
+    fn api<K>(&self) -> Api<K>
+    where
+        K: kube::Resource<DynamicType = (), Scope = k8s_openapi::NamespaceResourceScope>,
+    {
+        Api::namespaced(self.ctx.client.clone(), &self.namespace)
+    }
+
+    /// The next `method` request to a path that ends with `path` meets `fault`, on the fake server.
+    fn fault(&self, method: Method, path: &str, fault: Fault) {
+        lock(self.fake.as_ref().unwrap()).fault = Some((method, path.to_owned(), fault));
+    }
+
+    async fn create_build(&self) -> Build {
+        let build: Build = serde_json::from_value(json!({
+            "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "Build",
+            "metadata": {"name": NAME, "namespace": self.namespace},
+            "spec": {
+                "source": {"type": "archive", "archive": {"digest": digest('a')}},
+                "builderRef": self.builder,
+            },
+        }))
+        .unwrap();
+        match write::create_once(&self.api(), &build).await.unwrap() {
+            Created::New(build) => build,
+            Created::Exists => panic!("the Build exists"),
+        }
+    }
+
+    async fn delete_build(&self) {
+        self.api::<Build>()
+            .delete(NAME, &DeleteParams::default())
+            .await
+            .unwrap();
+    }
+
+    fn repository(&self) -> String {
+        format!("{}/{NAME}", self.namespace)
+    }
+
+    /// Someone pushes `tag` to the `Build`'s repository.
+    fn put_image(&self, tag: &str) {
+        lock(&self.images).insert(format!("{}:{tag}", self.repository()));
+    }
+
+    /// A run of `build` gets its token and pushes `tag` with it.
+    async fn run_pushes(&self, build: &Build, tag: &str) {
+        let owned = decide::owned(build, &self.ctx.settings.default_registry).unwrap();
+        registry_auth(&self.ctx, build, &owned)
+            .await
+            .unwrap()
+            .unwrap();
+        self.put_image(tag);
+    }
+
+    fn tags(&self) -> Vec<String> {
+        let prefix = format!("{}:", self.repository());
+        lock(&self.images)
+            .iter()
+            .filter_map(|image| image.strip_prefix(&prefix).map(str::to_owned))
+            .collect()
+    }
+
+    async fn runs(&self) -> Vec<BuildRun> {
+        self.api::<BuildRun>()
+            .list(&ListParams::default())
+            .await
+            .unwrap()
+            .items
+    }
+
+    async fn phase(&self, run: &BuildRun) -> Option<Phase> {
+        let run = self.api::<BuildRun>().get(&run.name_any()).await.unwrap();
+        run.status.and_then(|s| s.phase)
+    }
+
+    /// A Job under the name of `run`, controlled by `run` when it is its `own`.
+    async fn create_job(&self, run: &BuildRun, own: bool) {
+        let job: Job = serde_json::from_value(json!({
+            "apiVersion": "batch/v1", "kind": "Job",
+            "metadata": {
+                "name": run.name_any(),
+                "ownerReferences": own.then(|| run.controller_owner_ref(&())).into_iter()
+                    .flatten().collect::<Vec<_>>(),
+            },
+            "spec": {"suspend": true, "template": {"spec": {
+                "restartPolicy": "Never",
+                "containers": [{"name": "build", "image": "builder-job"}],
+            }}},
+        }))
+        .unwrap();
+        write::create_once(&self.api(), &job).await.unwrap();
+    }
+
+    async fn has_job(&self, run: &BuildRun) -> bool {
+        self.api::<Job>()
+            .get_opt(&run.name_any())
+            .await
+            .unwrap()
+            .is_some()
+    }
+
+    /// A `Build` with its first run, which has not ended.
+    async fn build_with_run(&self) -> (Build, BuildRun) {
+        let build = self.create_build().await;
+        reconcile_build(Arc::new(build.clone()), Arc::clone(&self.ctx))
+            .await
+            .unwrap();
+        let [run] = <[BuildRun; 1]>::try_from(self.runs().await).unwrap();
+        (build, run)
+    }
+}
+
+fn digest(of: char) -> String {
+    format!("sha256:{}", of.to_string().repeat(64))
+}
+
+async fn a_build_made_again_clears_only_the_earlier_ones_images(world: &World) {
+    let old = world.create_build().await;
+    world.run_pushes(&old, "old").await;
+    world.delete_build().await;
+    let new = world.create_build().await;
+    let namespace = &world.namespace;
+
+    claim_repositories(&world.ctx, &new).await.unwrap();
+    assert!(world.tags().is_empty(), "the earlier Build's image stays");
+    let (record, _) = record::get(&records(&world.ctx), namespace, NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.owner.map(|o| o.uid), new.metadata.uid);
+
+    world.run_pushes(&new, "new").await;
+    // The delete event of the earlier Build, and a reconcile of it from a cache that is behind.
+    clear_if_gone(&world.ctx, namespace, NAME).await.unwrap();
+    claim_repositories(&world.ctx, &old).await.unwrap();
+    assert_eq!(world.tags(), ["new"]);
+
+    world.delete_build().await;
+    sweep_registry(&world.ctx).await.unwrap();
+    assert!(world.tags().is_empty(), "the deleted Build's image stays");
+}
+
+/// `failing`: the status write after the run is made fails. Otherwise the second reconcile only
+/// starts from the `Build` as it was before that write.
+async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
+    let old = world.create_build().await;
+    world.run_pushes(&old, "old").await;
+    world.delete_build().await;
+    let new = Arc::new(world.create_build().await);
+
+    if failing {
+        world.fault(
+            Method::PATCH,
+            &format!("builds/{NAME}/status"),
+            Fault::Refuse,
+        );
+    }
+    let first = reconcile_build(Arc::clone(&new), Arc::clone(&world.ctx)).await;
+    assert_eq!(first.is_err(), failing, "{first:?}");
+    assert!(world.tags().is_empty(), "the earlier Build's image stays");
+    assert_eq!(world.runs().await.len(), 1);
+
+    world.run_pushes(&new, "new").await;
+    reconcile_build(new, Arc::clone(&world.ctx)).await.unwrap();
+    assert_eq!(world.tags(), ["new"]);
+}
+
+async fn images_stay_when_the_record_is_of_another_registry(world: &World) {
+    let before = context(&world.ctx.client, &world.namespace, "registry.example.com");
+    let old = world.create_build().await;
+    let until = now() + Duration::from_mins(10);
+    record_push(&before, &old, &world.repository(), until)
+        .await
+        .unwrap();
+    world.put_image("by-hand");
+    world.delete_build().await;
+
+    sweep_registry(&world.ctx).await.unwrap();
+    assert_eq!(world.tags(), ["by-hand"]);
+    let new = world.create_build().await;
+    claim_repositories(&world.ctx, &new).await.unwrap();
+    assert_eq!(world.tags(), ["by-hand"]);
+
+    // The new Build's own push is recorded for this registry.
+    world.run_pushes(&new, "new").await;
+    world.delete_build().await;
+    sweep_registry(&world.ctx).await.unwrap();
+    assert_eq!(world.tags(), Vec::<String>::new());
+}
+
+async fn images_stay_when_the_record_names_no_uid(world: &World) {
+    let record: ConfigMap = serde_json::from_value(json!({
+        "metadata": {
+            "name": record::object_name(&world.namespace, NAME),
+            "labels": {"builder.zeabur.com/repositories": "true"},
+        },
+        "data": {
+            "namespace": world.namespace,
+            "name": NAME,
+            "repositories": format!("{0}\n{0}/source", world.repository()),
+            "tokensUntil": "2026-12-01T00:00:00Z",
+        },
+    }))
+    .unwrap();
+    write::create_once(&records(&world.ctx), &record)
+        .await
+        .unwrap();
+    world.put_image("old");
+
+    sweep_registry(&world.ctx).await.unwrap();
+    assert_eq!(world.tags(), ["old"]);
+    let new = world.create_build().await;
+    claim_repositories(&world.ctx, &new).await.unwrap();
+    assert_eq!(world.tags(), ["old"]);
+
+    world.run_pushes(&new, "new").await;
+    let (record, _) = record::get(&records(&world.ctx), &world.namespace, NAME)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.owner.map(|o| o.uid), new.metadata.uid);
+    assert_eq!(record.repositories, BTreeSet::from([world.repository()]));
+}
+
+async fn a_cancelled_run_takes_its_own_job_along(world: &World) {
+    let (build, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+
+    assert!(!world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+}
+
+async fn a_cancelled_run_leaves_a_job_it_does_not_control(world: &World) {
+    let (build, run) = world.build_with_run().await;
+    world.create_job(&run, false).await;
+
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+
+    assert!(world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+}
+
+#[tokio::test]
+async fn a_build_made_again_clears_only_the_earlier_ones_images_in_memory() {
+    a_build_made_again_clears_only_the_earlier_ones_images(&World::in_memory().await).await;
+}
+
+#[tokio::test]
+async fn images_stay_when_the_status_write_failed_after_the_run_was_made() {
+    images_stay_when_a_reconcile_runs_again(&World::in_memory().await, true).await;
+}
+
+#[tokio::test]
+async fn images_stay_when_the_record_is_of_another_registry_in_memory() {
+    images_stay_when_the_record_is_of_another_registry(&World::in_memory().await).await;
+}
+
+#[tokio::test]
+async fn images_stay_when_the_record_names_no_uid_in_memory() {
+    images_stay_when_the_record_names_no_uid(&World::in_memory().await).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_run_takes_its_own_job_along_in_memory() {
+    a_cancelled_run_takes_its_own_job_along(&World::in_memory().await).await;
+}
+
+#[tokio::test]
+async fn a_cancelled_run_leaves_a_job_it_does_not_control_in_memory() {
+    a_cancelled_run_leaves_a_job_it_does_not_control(&World::in_memory().await).await;
+}
+
+#[tokio::test]
+async fn a_job_that_took_the_name_before_the_deletion_stays() {
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    let path = format!("jobs/{}", run.name_any());
+    world.fault(Method::DELETE, &path, Fault::Replace);
+
+    let first = cancel_run(&world.ctx, &build, &run.name_any()).await;
+    assert!(first.is_err(), "the precondition holds for another Job");
+    assert!(world.has_job(&run).await);
+
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+    assert!(world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+}
+
+#[tokio::test]
+async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
+    let world = World::in_memory().await;
+    let (mut build, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    build.spec.source.kind = serde_json::from_value(json!({
+        "type": "archive", "archive": {"digest": digest('b')},
+    }))
+    .unwrap();
+    let build = Arc::new(build);
+    let path = format!("jobs/{}", run.name_any());
+    world.fault(Method::DELETE, &path, Fault::Refuse);
+
+    let first = reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx)).await;
+    assert!(first.is_err());
+    assert!(world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, None);
+
+    reconcile_build(build, Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert!(!world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+    assert_eq!(world.runs().await.len(), 2);
+}
+
+/// Runs `scenario` in a namespace of its own, which it deletes afterwards.
+async fn on_a_cluster(name: &str, scenario: impl AsyncFnOnce(&World)) {
+    let client = Client::try_default().await.unwrap();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let namespaces: Api<Namespace> = Api::all(client.clone());
+    let namespace = Namespace {
+        metadata: ObjectMeta {
+            name: Some(format!("{name}-{nanos}")),
+            ..ObjectMeta::default()
+        },
+        ..Namespace::default()
+    };
+    write::create_once(&namespaces, &namespace).await.unwrap();
+    let world = World::new(client.clone(), None, &namespace.name_any()).await;
+    scenario(&world).await;
+    Api::<ClusterBuilder>::all(client)
+        .delete(&world.builder, &DeleteParams::default())
+        .await
+        .unwrap();
+    namespaces
+        .delete(&world.namespace, &DeleteParams::default())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a disposable cluster in KUBECONFIG (scripts/ci/kubernetes.sh)"]
+async fn deletes_only_its_own_on_a_cluster() {
+    use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+    use kube::runtime::wait::{await_condition, conditions};
+
+    let definitions: Api<CustomResourceDefinition> = Api::all(Client::try_default().await.unwrap());
+    for definition in zeabur_builder_api::definitions() {
+        write::apply(&definitions, &definition).await.unwrap();
+        let name = definition.name_any();
+        let established =
+            await_condition(definitions.clone(), &name, conditions::is_crd_established());
+        tokio::time::timeout(Duration::from_secs(30), established)
+            .await
+            .unwrap()
+            .unwrap();
+    }
+    on_a_cluster(
+        "made-again",
+        a_build_made_again_clears_only_the_earlier_ones_images,
+    )
+    .await;
+    on_a_cluster("runs-again", async |world: &World| {
+        images_stay_when_a_reconcile_runs_again(world, false).await;
+    })
+    .await;
+    on_a_cluster(
+        "registry",
+        images_stay_when_the_record_is_of_another_registry,
+    )
+    .await;
+    on_a_cluster("no-uid", images_stay_when_the_record_names_no_uid).await;
+    on_a_cluster("own-job", a_cancelled_run_takes_its_own_job_along).await;
+    on_a_cluster(
+        "other-job",
+        a_cancelled_run_leaves_a_job_it_does_not_control,
+    )
+    .await;
+}

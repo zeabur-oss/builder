@@ -178,7 +178,7 @@ pub struct Env {
 /// An environment variable's value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum EnvValue {
-    /// Text written here or a value passed as the user wrote it.
+    /// Text written here, passed unchanged.
     Raw(String),
     /// A value from a user, kept literal by a backend that expands variables.
     Value(String),
@@ -329,7 +329,7 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
     let revision = &inputs.build_run.spec.revision;
     let source = &inputs.build.spec.source;
     let repo = match &source.kind {
-        SourceKind::Git { git } if is_commit_sha(revision) => Some(RepoKey::parse(&git.url)?),
+        SourceKind::Git { git } if is_commit_sha(revision) => Some(RepoKey::of_build(&git.url)?),
         SourceKind::Archive { .. } if is_digest(revision) => None,
         SourceKind::Git { .. } | SourceKind::Archive { .. } => {
             return Err(JobError::Revision(revision.clone()));
@@ -890,8 +890,7 @@ fn frontend_args(
 
 /// The image a build pushes, with `tags`; with none, it is pushed by digest only.
 fn output(inputs: &RunInputs<'_>, repo: Option<&RepoKey>, tags: Vec<String>) -> Output {
-    // The source annotation is the repository key, never the URL, which may carry a token
-    // (`https://token@host/…`).
+    // The source annotation is the repository key: an `https` address for an SSH URL too.
     let mut annotations = std::collections::BTreeMap::from([(
         "org.opencontainers.image.revision".to_owned(),
         inputs.build_run.spec.revision.clone(),
@@ -962,11 +961,10 @@ fn value_env(name: &str, value: &str) -> Env {
     }
 }
 
-/// A `Build.spec.env` variable under [`SECRET_ENV_PREFIX`]. Its value is passed as the user
-/// wrote it.
+/// A `Build.spec.env` variable under [`SECRET_ENV_PREFIX`].
 fn secret_env(var: &BuildEnvVar) -> Env {
     let value = var.value_from.as_ref().map_or_else(
-        || EnvValue::Raw(var.value.clone().unwrap_or_default()),
+        || EnvValue::Value(var.value.clone().unwrap_or_default()),
         |from| EnvValue::Secret {
             name: from.secret_key_ref.name.clone(),
             key: from.secret_key_ref.key.clone(),

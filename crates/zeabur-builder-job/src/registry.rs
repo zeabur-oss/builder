@@ -83,13 +83,13 @@ pub(crate) enum RegistryError {
     Status { url: String, status: StatusCode },
     #[error("{url} answered {status} without a Location")]
     RedirectWithoutLocation { url: String, status: StatusCode },
-    #[error("redirect to {next}: {source}")]
-    RedirectTarget {
+    #[error("cannot read the address {next}: {source}")]
+    Address {
         next: String,
         source: http::uri::InvalidUri,
     },
-    #[error("{url} redirects to {next}, which is not https")]
-    Downgrade { url: String, next: String },
+    #[error("{url} answered with the address {next}, which is not https")]
+    NotHttps { url: String, next: String },
     #[error("{0}: too many redirects")]
     TooManyRedirects(String),
     #[error("cannot read the token: {0}")]
@@ -466,15 +466,7 @@ impl Repository {
                 } else {
                     location.to_owned()
                 };
-                let next_uri: http::Uri =
-                    next.parse()
-                        .map_err(|source| RegistryError::RedirectTarget {
-                            next: next.clone(),
-                            source,
-                        })?;
-                if self.scheme == "https" && next_uri.scheme_str() != Some("https") {
-                    return Err(RegistryError::Downgrade { url, next });
-                }
+                let next_uri = self.address(&url, &next)?;
                 same_host &= next_uri.authority().map(http::uri::Authority::as_str)
                     == Some(self.host.as_str());
                 url = next;
@@ -488,8 +480,24 @@ impl Repository {
         Err(RegistryError::TooManyRedirects(first))
     }
 
+    /// `next`, an address `url` answered with, which has to be HTTPS when the registry is.
+    fn address(&self, url: &str, next: &str) -> Result<http::Uri, RegistryError> {
+        let uri: http::Uri = next.parse().map_err(|source| RegistryError::Address {
+            next: next.to_owned(),
+            source,
+        })?;
+        if self.scheme == "https" && uri.scheme_str() != Some("https") {
+            return Err(RegistryError::NotHttps {
+                url: url.to_owned(),
+                next: next.to_owned(),
+            });
+        }
+        Ok(uri)
+    }
+
     /// A token for `actions` (`pull`, or `pull,push`) from the challenge's realm.
     async fn token(&self, challenge: &Challenge, actions: &str) -> Result<String, RegistryError> {
+        self.address(&self.host, &challenge.realm)?;
         let service = challenge
             .service
             .as_deref()
@@ -1052,6 +1060,31 @@ mod tests {
         pull(addr, &digest, &to).await.unwrap();
         assert_eq!(std::fs::read(&to).unwrap(), blob);
         std::fs::remove_file(&to).unwrap();
+    }
+
+    /// The address for the token has to be HTTPS, as a redirect has to.
+    #[tokio::test]
+    async fn the_address_for_the_token_is_https_when_the_registry_is() {
+        let addr = serve(Vec::new(), Vec::new()).await;
+        let token = async |plain_http| {
+            let repository = Repository::new(
+                client(None).unwrap(),
+                &format!("{addr}/{NAME}"),
+                plain_http,
+                Some(Credentials::Basic(BASIC.to_owned())),
+            )
+            .unwrap();
+            let challenge = Challenge {
+                realm: format!("http://{addr}/token"),
+                service: Some("fake".to_owned()),
+            };
+            repository.token(&challenge, "pull").await
+        };
+        assert!(matches!(
+            token(false).await,
+            Err(RegistryError::NotHttps { .. })
+        ));
+        token(true).await.unwrap();
     }
 
     #[tokio::test]

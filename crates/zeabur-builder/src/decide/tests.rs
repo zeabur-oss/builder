@@ -361,10 +361,23 @@ fn webhooks_wake_from_status_and_wait_out_the_gap() {
 #[test]
 fn app_sources_poll_less_when_webhooks_arrive() {
     let mut build = build();
-    assert_eq!(default_poll(&build, true), DEFAULT_POLL);
+    assert_eq!(poll_interval(&build, true), DEFAULT_POLL);
     git(&mut build).github_app = Some(GitHubAppSource { installation_id: 1 });
-    assert_eq!(default_poll(&build, true), APP_POLL);
-    assert_eq!(default_poll(&build, false), DEFAULT_POLL);
+    assert_eq!(poll_interval(&build, true), APP_POLL);
+    assert_eq!(poll_interval(&build, false), DEFAULT_POLL);
+}
+
+#[test]
+fn a_short_poll_interval_counts_as_five_seconds() {
+    let mut build = build();
+    for (own, seconds) in [("0s", 5), ("10ms", 5), ("5s", 5), ("90s", 90)] {
+        build.spec.triggers.poll_interval = Some(own.to_owned());
+        assert_eq!(
+            poll_interval(&build, true),
+            Duration::from_secs(seconds),
+            "{own}"
+        );
+    }
 }
 
 #[test]
@@ -1809,6 +1822,27 @@ fn a_run_name_follows_the_build_the_commit_and_the_rebuild_value() {
     let mut recreated = build;
     recreated.metadata.uid = Some("uid-2".to_owned());
     assert_ne!(name, run_name(&recreated, A), "a Build created again");
+}
+
+/// A run's name is its Job's too, which takes 63 characters.
+#[test]
+fn a_long_build_name_is_cut_in_the_name_of_its_run() {
+    let named = |name: &str, uid: &str| {
+        let mut build = build();
+        build.metadata.name = Some(name.to_owned());
+        build.metadata.uid = Some(uid.to_owned());
+        run_name(&build, A)
+    };
+    let kept = "n".repeat(57);
+    assert!(named(&kept, "uid-1").starts_with(&format!("{kept}-")));
+
+    let long = "n".repeat(63);
+    let name = named(&long, "uid-1");
+    assert_eq!(name.len(), 63);
+    assert_ne!(name, named(&format!("{kept}-other"), "uid-2"));
+
+    let dotted = format!("{}.example", "n".repeat(56));
+    assert!(named(&dotted, "uid-1").starts_with(&format!("{}-", "n".repeat(56))));
 }
 
 #[test]

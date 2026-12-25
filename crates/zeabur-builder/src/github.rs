@@ -13,11 +13,12 @@
 //!
 //! Every installation can reach repositories its account owns, whoever writes the `Build`. So a
 //! `Build` may name an installation only when the `ConfigMap` of grants, also in the controller's
-//! namespace, lists the `Build`'s namespace under the installation's id:
+//! namespace, lists the `Build`'s namespace, by name and UID, under the installation's id:
 //!
 //! ```yaml
 //! data:
-//!   "12345678": "team-a, team-b"   # or "*" for every namespace
+//!   # <namespace>/<UID>, separated by commas or whitespace, or "*" for every namespace
+//!   "12345678": "team-a/3c1f7a52-8d0e-4b7e-9a35-6f2d1c0b9e48"
 //! ```
 //!
 //! Only cluster admins write either object, so a team cannot grant itself another team's
@@ -50,7 +51,7 @@ use bytes::Bytes;
 use http::{Method, Request, StatusCode, Uri, header};
 use http_body_util::{BodyExt as _, Full, Limited};
 use jiff::Timestamp;
-use k8s_openapi::api::core::v1::{ConfigMap, Secret};
+use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kube::Api;
 use serde::{Deserialize, Serialize};
@@ -262,11 +263,34 @@ fn web_host(api_url: &str) -> Result<String, AppError> {
     })
 }
 
-/// Whether a grant (`"team-a, team-b"` or `"*"`) covers `namespace`.
-pub(crate) fn granted(grant: &str, namespace: &str) -> bool {
-    grant
-        .split(|c: char| c == ',' || c.is_whitespace())
-        .any(|n| n == "*" || n == namespace)
+/// What an installation's grants say about one namespace.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Grant {
+    /// They name it by name and UID, or allow every namespace.
+    Allowed,
+    /// They have its name without a UID, or with another UID.
+    OtherUid,
+    /// They do not have its name.
+    Absent,
+}
+
+impl Grant {
+    /// Looks for the namespace in `entries` (`"team-a/<UID>, team-b/<UID>"` or `"*"`).
+    fn find(entries: &str, namespace: &str, uid: &str) -> Self {
+        let mut found = Self::Absent;
+        for entry in entries.split(|c: char| c == ',' || c.is_whitespace()) {
+            let (name, entry_uid) = entry
+                .split_once('/')
+                .map_or((entry, None), |(name, uid)| (name, Some(uid)));
+            if entry == "*" || (name == namespace && entry_uid == Some(uid)) {
+                return Self::Allowed;
+            }
+            if name == namespace {
+                found = Self::OtherUid;
+            }
+        }
+        found
+    }
 }
 
 /// What a token may do.
@@ -411,6 +435,7 @@ pub(crate) struct GitHub {
     http: HttpClient,
     secrets: Api<Secret>,
     config_maps: Api<ConfigMap>,
+    namespaces: Api<Namespace>,
     secret_name: String,
     grants_name: String,
     app: Mutex<Option<(String, Arc<AppConfig>)>>,
@@ -440,6 +465,7 @@ impl GitHub {
             http,
             secrets: Api::namespaced(client.clone(), namespace),
             config_maps: Api::namespaced(client.clone(), namespace),
+            namespaces: Api::all(client.clone()),
             secret_name,
             grants_name,
             app: Mutex::new(None),
@@ -478,35 +504,44 @@ impl GitHub {
         Ok(app)
     }
 
-    /// Whether `namespace` may use `installation`.
+    /// Whether `namespace` may use `installation`. An object that cannot be read is
+    /// [`ConditionReason::ResolveFailed`], which the caller tries again.
     pub(crate) async fn allowed(
         &self,
         installation: i64,
         namespace: &str,
     ) -> Result<(), Refusal<ConditionReason>> {
-        let grants = self
+        let unread = |m: String| Refusal::new(ConditionReason::ResolveFailed, m);
+        let grants = &self.grants_name;
+        let entries = self
             .config_maps
-            .get_opt(&self.grants_name)
+            .get_opt(grants)
             .await
-            .map_err(|e| {
-                Refusal::new(
-                    ConditionReason::ResolveFailed,
-                    format!("the GitHub App's grants: {e}"),
-                )
-            })?;
-        let grant = grants
+            .map_err(|e| unread(format!("the GitHub App's grants: {e}")))?
             .and_then(|c| c.data)
-            .and_then(|mut d| d.remove(&installation.to_string()));
-        if grant.is_some_and(|g| granted(&g, namespace)) {
-            Ok(())
-        } else {
-            Err(Refusal::new(
-                ConditionReason::InstallationNotAllowed,
-                format!(
-                    "a cluster admin has not allowed namespace `{namespace}` to use GitHub App installation {installation}"
-                ),
-            ))
-        }
+            .and_then(|mut d| d.remove(&installation.to_string()))
+            .unwrap_or_default();
+        let uid = self
+            .namespaces
+            .get(namespace)
+            .await
+            .map_err(|e| unread(format!("namespace `{namespace}`: {e}")))?
+            .metadata
+            .uid
+            .ok_or_else(|| unread(format!("namespace `{namespace}` has no UID")))?;
+        let message = match Grant::find(&entries, namespace, &uid) {
+            Grant::Allowed => return Ok(()),
+            Grant::OtherUid => format!(
+                "the grant of GitHub App installation {installation} to namespace `{namespace}` has no UID or another UID; an administrator must save it again in Zeabur (Cluster → Settings → Deploy from GitHub), or write `{namespace}/<UID>` under `{installation}` in the ConfigMap `{grants}`"
+            ),
+            Grant::Absent => format!(
+                "namespace `{namespace}` has no grant of GitHub App installation {installation}; an administrator must add it in Zeabur (Cluster → Settings → Deploy from GitHub), or write `{namespace}/<UID>` under `{installation}` in the ConfigMap `{grants}`"
+            ),
+        };
+        Err(Refusal::new(
+            ConditionReason::InstallationNotAllowed,
+            message,
+        ))
     }
 
     /// A token of `installation` for the repository `key`.
@@ -678,14 +713,17 @@ mod tests {
     )]
 
     use std::collections::BTreeMap;
+    use std::convert::Infallible;
 
     use aws_lc_rs::encoding::AsDer as _;
     use aws_lc_rs::rsa::KeySize;
     use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
+    use http::Response;
     use k8s_openapi::ByteString;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::remote::http_client;
 
     fn pkcs8_pem() -> (String, Vec<u8>) {
         let key = RsaKeyPair::generate(KeySize::Rsa2048).unwrap();
@@ -828,13 +866,121 @@ mod tests {
         );
     }
 
-    #[test]
-    fn grants() {
-        assert!(granted("team-a, team-b", "team-b"));
-        assert!(granted("team-a\nteam-b", "team-a"));
-        assert!(granted("*", "anyone"));
-        assert!(!granted("team-a", "team-ab"));
-        assert!(!granted("", "team-a"));
+    const UID: &str = "3c1f7a52-8d0e-4b7e-9a35-6f2d1c0b9e48";
+    const OTHER_UID: &str = "b2a90d14-51c7-4c0f-8e6b-7d3f5a1e2c60";
+
+    /// The App of a cluster where `entries` are the grants of installation 12345678. The API
+    /// server answers a read of the Namespace `team-a` with `code` and `namespace`.
+    fn cluster(entries: &str, code: u16, namespace: &Value) -> GitHub {
+        let grants = json!({
+            "apiVersion": "v1",
+            "kind": "ConfigMap",
+            "metadata": {"name": "github-app-installations"},
+            "data": {"12345678": entries},
+        });
+        let answers = BTreeMap::from([
+            (
+                "/api/v1/namespaces/builder-system/configmaps/github-app-installations",
+                (200, grants.to_string()),
+            ),
+            ("/api/v1/namespaces/team-a", (code, namespace.to_string())),
+        ]);
+        let service = tower::service_fn(move |request: Request<kube::client::Body>| {
+            let (code, body) = answers[request.uri().path()].clone();
+            async move {
+                Ok::<_, Infallible>(
+                    Response::builder()
+                        .status(code)
+                        .header("content-type", "application/json")
+                        .body(Full::new(Bytes::from(body)))
+                        .unwrap(),
+                )
+            }
+        });
+        GitHub::new(
+            &kube::Client::new(service, "default"),
+            http_client().unwrap(),
+            "builder-system",
+            "github-app".to_owned(),
+            "github-app-installations".to_owned(),
+        )
+    }
+
+    /// Whether `team-a`, whose UID is [`UID`], may use an installation granted to `entries`.
+    async fn asked(entries: &str) -> Result<(), Refusal<ConditionReason>> {
+        let namespace = json!({
+            "apiVersion": "v1",
+            "kind": "Namespace",
+            "metadata": {"name": "team-a", "uid": UID},
+        });
+        cluster(entries, 200, &namespace)
+            .allowed(12_345_678, "team-a")
+            .await
+    }
+
+    #[tokio::test]
+    async fn a_grant_names_a_namespace_by_name_and_uid() {
+        for entries in [
+            format!("team-a/{UID}"),
+            format!("team-b/{OTHER_UID}, team-a/{UID}"),
+            format!("team-b/{OTHER_UID}\nteam-a/{UID}"),
+            format!("team-a, team-a/{UID}"),
+            "*".to_owned(),
+        ] {
+            assert_eq!(asked(&entries).await, Ok(()), "{entries}");
+        }
+    }
+
+    fn not_allowed(message: &str) -> Result<(), Refusal<ConditionReason>> {
+        Err(Refusal::new(
+            ConditionReason::InstallationNotAllowed,
+            message,
+        ))
+    }
+
+    const SAVE_AGAIN: &str = "the grant of GitHub App installation 12345678 to namespace `team-a` has no UID or another UID; an administrator must save it again in Zeabur (Cluster → Settings → Deploy from GitHub), or write `team-a/<UID>` under `12345678` in the ConfigMap `github-app-installations`";
+
+    #[tokio::test]
+    async fn an_entry_without_a_uid_must_be_saved_again() {
+        for entries in ["team-a", "team-b, team-a", "team-a/"] {
+            assert_eq!(asked(entries).await, not_allowed(SAVE_AGAIN), "{entries}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_entry_with_another_uid_must_be_saved_again() {
+        let entries = format!("team-a/{OTHER_UID}");
+        assert_eq!(asked(&entries).await, not_allowed(SAVE_AGAIN));
+    }
+
+    #[tokio::test]
+    async fn a_namespace_outside_the_list_must_be_added() {
+        let add = "namespace `team-a` has no grant of GitHub App installation 12345678; an administrator must add it in Zeabur (Cluster → Settings → Deploy from GitHub), or write `team-a/<UID>` under `12345678` in the ConfigMap `github-app-installations`";
+        for entries in [
+            String::new(),
+            format!("team-ab/{UID}"),
+            format!("team-b/{UID}"),
+            UID.to_owned(),
+        ] {
+            assert_eq!(asked(&entries).await, not_allowed(add), "{entries}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_namespace_that_cannot_be_read_is_asked_again() {
+        let failure = json!({
+            "apiVersion": "v1",
+            "kind": "Status",
+            "status": "Failure",
+            "message": "etcdserver: request timed out",
+            "reason": "InternalError",
+            "code": 500,
+        });
+        let refusal = cluster(&format!("team-a/{UID}"), 500, &failure)
+            .allowed(12_345_678, "team-a")
+            .await
+            .unwrap_err();
+        assert_eq!(refusal.reason, ConditionReason::ResolveFailed);
     }
 
     #[test]

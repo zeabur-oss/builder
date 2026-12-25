@@ -14,6 +14,8 @@ Point `spec.source.git.credentialsRef` to the Secret that holds the credentials.
 | `kubernetes.io/basic-auth` | `username`, and the token as `password`. For `https://` URLs. |
 | `kubernetes.io/ssh-auth` | `ssh-privatekey` (the deploy key) and `known_hosts`. For SSH URLs. |
 
+The address in `spec.source.git.url` has no user name or password in it. Only an SSH URL names its user, such as `git@`.
+
 Add the following label to the Secret:
 
 ```yaml
@@ -30,19 +32,38 @@ A cluster administrator creates a GitHub App once and stores its configuration i
 
 ### Create a GitHub App and configure the allowed Namespaces
 
-Run the following commands. `zeabur-builder github-app create` opens the manifest flow on 127.0.0.1:
+`zeabur-builder github-app create` opens a page on 127.0.0.1 that takes you to GitHub to create the App. It writes the App's private key to `github-app.json`, which only you can read, and the block deletes the file once the key is in the cluster.
+
+If `kubectl apply` fails, the file stays. Fix the cause and run `apply` and `rm` again, not `create`, which makes another App. Replace `builder.example.com` with the controller's webhook host:
 
 ```sh
-zeabur-builder github-app create --webhook-url https://<host>/hooks/github-app \
-  > github-app.json   # opens the manifest flow on 127.0.0.1
-kubectl -n builder-system apply -f github-app.json
-kubectl -n builder-system create configmap github-app-installations \
-  --from-literal=12345678=team-a,team-b   # installation id: namespaces allowed to use it
+(
+  set -euo pipefail
+  umask 077
+  zeabur-builder github-app create --webhook-url https://builder.example.com/hooks/github-app \
+    > github-app.json
+  kubectl -n builder-system apply -f github-app.json
+  rm github-app.json
+)
 ```
 
-The `github-app-installations` ConfigMap uses installation IDs as keys. Each value lists the Namespaces permitted to use that installation. The example above permits `team-a` and `team-b` to use installation 12345678.
-
 Install the App on the accounts that own the repositories you build. The installation ID is the number at the end of the installation's settings URL, `https://github.com/settings/installations/<id>`.
+
+Then permit Namespaces to use the installation. Replace `12345678` with the installation ID, and `team-a` and `team-b` with your Namespaces:
+
+```sh
+(
+  set -euo pipefail
+  team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
+  team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
+  kubectl -n builder-system create configmap github-app-installations \
+    --from-literal=12345678="team-a/$team_a,team-b/$team_b"
+)
+```
+
+The `github-app-installations` ConfigMap uses installation IDs as keys. Each value lists the Namespaces permitted to use that installation, each written as `<namespace>/<UID>` and separated by commas or whitespace. The example above permits `team-a` and `team-b` to use installation 12345678. `*` permits every Namespace.
+
+A Namespace that you delete and create again has a new UID, so grant the installation to it again.
 
 </Step>
 
@@ -158,4 +179,4 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `CredentialsMissing` | Create the Secret in the Build's Namespace, with the name in `credentialsRef` and the label `builder.zeabur.com/git-credentials: "true"`. |
 | `CredentialsInvalid` | Use a `kubernetes.io/basic-auth` Secret for an `https://` URL and a `kubernetes.io/ssh-auth` Secret for an SSH URL. |
 | `HostKeyMismatch` | Add the Git server's host key to `known_hosts`. |
-| `InstallationNotAllowed` | Ask the cluster administrator to add the Namespace to the installation in `github-app-installations`. |
+| `InstallationNotAllowed` | The Namespace isn't in the installation's list, or its entry has no UID or another UID; the Build's `SourceReady` condition says which. Ask the cluster administrator to add the Namespace or save its grant again: in Zeabur OSS under **Cluster → Settings → Deploy from GitHub**, or by writing `<namespace>/<UID>` under the installation ID in `github-app-installations`. |

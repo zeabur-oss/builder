@@ -368,11 +368,20 @@ struct Replicas {
     replicas: i32,
 }
 
+/// Scales the daemon of `namespace` to zero, unless a live list shows an admitted run there: the
+/// cache that made it look idle can lag. Returns whether it did.
 async fn scale_to_zero(
     client: &Client,
     settings: &Settings,
     set: &StatefulSet,
-) -> Result<(), kube::Error> {
+    namespace: &str,
+) -> Result<bool, kube::Error> {
+    let live = Api::<BuildRun>::namespaced(client.clone(), namespace)
+        .list(&ListParams::default())
+        .await?;
+    if live.items.iter().any(decide::holds_slot) {
+        return Ok(false);
+    }
     Api::<StatefulSet>::namespaced(client.clone(), &settings.namespace)
         .patch_scale(
             &set.name_any(),
@@ -381,13 +390,12 @@ async fn scale_to_zero(
                 spec: Replicas { replicas: 0 },
             }),
         )
-        .await
-        .map(drop)
+        .await?;
+    Ok(true)
 }
 
 /// Scales to zero the daemon of the namespace that has been idle longest, other than `mine`, and
-/// returns the namespace, unless a live list shows it has an admitted run. Called while `mine`
-/// waits for memory or CPU.
+/// returns the namespace. Called while `mine` waits for memory or CPU.
 pub(crate) async fn free_one(
     client: &Client,
     settings: &Settings,
@@ -408,19 +416,16 @@ pub(crate) async fn free_one(
     let Some(namespace) = decide::idlest(&up, runs, mine, Timestamp::now(), quiet) else {
         return Ok(None);
     };
-    let live = Api::<BuildRun>::namespaced(client.clone(), namespace)
-        .list(&ListParams::default())
-        .await?;
-    if live.items.iter().any(decide::holds_slot) {
-        return Ok(None);
-    }
+    let mut freed = None;
     for set in &sets.items {
-        if set.labels().get(labels::NAMESPACE).map(String::as_str) == Some(namespace) {
-            scale_to_zero(client, settings, set).await?;
+        if set.labels().get(labels::NAMESPACE).map(String::as_str) == Some(namespace)
+            && scale_to_zero(client, settings, set, namespace).await?
+        {
             tracing::info!(%namespace, waiting = %mine, "buildkitd scaled to zero to free memory");
+            freed = Some(namespace.to_owned());
         }
     }
-    Ok(Some(namespace.to_owned()))
+    Ok(freed)
 }
 
 /// The namespaces whose daemon Pod is ready.
@@ -469,8 +474,10 @@ async fn sweep(
         let runs = runs_by_namespace
             .get(namespace)
             .map_or(&[][..], Vec::as_slice);
-        if replicas > 0 && decide::idle(runs.iter().map(AsRef::as_ref), now, settings.idle_after) {
-            scale_to_zero(client, settings, set).await?;
+        if replicas > 0
+            && decide::idle(runs.iter().map(AsRef::as_ref), now, settings.idle_after)
+            && scale_to_zero(client, settings, set, namespace).await?
+        {
             tracing::info!(%namespace, statefulset = %set.name_any(), "idle; buildkitd scaled to zero");
         }
     }

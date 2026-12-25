@@ -459,6 +459,13 @@ async fn main() -> ExitCode {
 mod tests {
     use std::collections::BTreeMap;
 
+    use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
+    use kube::api::{Patch, PatchParams};
+    use kube::runtime::wait::{await_condition, conditions};
+    use kube::{Api, Client, CustomResourceExt as _};
+    use zeabur_builder_api::build::Build;
+    use zeabur_builder_api::cluster_builder::ClusterBuilder;
+
     use super::*;
 
     #[test]
@@ -552,20 +559,10 @@ mod tests {
         assert!(toleration("key=x").is_err());
     }
 
-    #[tokio::test]
-    #[ignore = "needs a disposable cluster in KUBECONFIG (scripts/ci/kubernetes.sh)"]
-    async fn the_api_server_refuses_a_planner_memory_that_is_not_a_quantity() {
-        use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
-        use kube::api::{Patch, PatchParams};
-        use kube::runtime::wait::{await_condition, conditions};
-        use kube::{Api, Client, CustomResourceExt as _};
-        use zeabur_builder_api::cluster_builder::ClusterBuilder;
-
-        let client = Client::try_default().await.unwrap();
+    /// Applies `definition` and waits until the API server serves it.
+    async fn establish(client: &Client, definition: &CustomResourceDefinition) {
         let definitions: Api<CustomResourceDefinition> = Api::all(client.clone());
-        let definition = write::apply(&definitions, &ClusterBuilder::crd())
-            .await
-            .unwrap();
+        let definition = write::apply(&definitions, definition).await.unwrap();
         let name = definition.metadata.name.unwrap();
         tokio::time::timeout(
             Duration::from_secs(30),
@@ -574,6 +571,55 @@ mod tests {
         .await
         .unwrap()
         .unwrap();
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a disposable cluster in KUBECONFIG (scripts/ci/kubernetes.sh)"]
+    async fn the_api_server_checks_the_name_and_the_url_of_a_build() {
+        let client = Client::try_default().await.unwrap();
+        establish(&client, &Build::crd()).await;
+        let builds: Api<Build> = Api::namespaced(client, "default");
+        let dry_run = PatchParams::apply(write::MANAGER).dry_run();
+        let apply = async |name: &str, url: &str| {
+            let build: Build = serde_json::from_value(serde_json::json!({
+                "apiVersion": "builder.zeabur.com/v1alpha1",
+                "kind": "Build",
+                "metadata": {"name": name},
+                "spec": {
+                    "source": {"type": "git", "git": {"url": url}},
+                    "builderRef": "railpack",
+                },
+            }))
+            .unwrap();
+            builds.patch(name, &dry_run, &Patch::Apply(build)).await
+        };
+        let longest = "n".repeat(63);
+        for url in [
+            "https://git.example.com:8443/acme/@scope/api",
+            "ssh://git@git.example.com:2222/acme/api",
+            "git@github.com:acme/api.git",
+        ] {
+            apply(&longest, url).await.unwrap();
+        }
+        for (name, url) in [
+            ("n".repeat(64).as_str(), "https://github.com/acme/api"),
+            ("api", "https://me@github.com/acme/api"),
+            ("api", "HTTPS://me:pw@github.com/acme/api"),
+            ("api", "ssh://git:pw@git.example.com/acme/api"),
+        ] {
+            let refused = apply(name, url).await;
+            assert!(
+                matches!(&refused, Err(kube::Error::Api(status)) if status.is_invalid()),
+                "{name} {url}: {refused:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    #[ignore = "needs a disposable cluster in KUBECONFIG (scripts/ci/kubernetes.sh)"]
+    async fn the_api_server_refuses_a_planner_memory_that_is_not_a_quantity() {
+        let client = Client::try_default().await.unwrap();
+        establish(&client, &ClusterBuilder::crd()).await;
         let builders: Api<ClusterBuilder> = Api::all(client);
         let dry_run = PatchParams::apply(write::MANAGER).dry_run();
         let with_memory = |memory: &str| -> ClusterBuilder {

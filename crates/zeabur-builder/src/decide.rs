@@ -42,16 +42,18 @@ pub(crate) const DEFAULT_POLL: Duration = Duration::from_mins(1);
 /// Polling interval for a GitHub App source whose push events reach the controller: only a safety
 /// net, since GitHub does not deliver a failed webhook again.
 pub(crate) const APP_POLL: Duration = Duration::from_mins(10);
-/// The shortest time between two polls a webhook asks for, so a flood of deliveries, genuine or
-/// replayed, cannot turn into a flood of requests to the Git server.
-pub(crate) const WAKE_GAP: Duration = Duration::from_secs(5);
+/// The shortest time between two polls, whether `pollInterval` or a webhook asks for them, so
+/// neither a small interval nor a flood of deliveries, genuine or replayed, turns into a flood of
+/// requests to the Git server.
+pub(crate) const MIN_POLL: Duration = Duration::from_secs(5);
 
-/// The polling interval of a `Build` that sets none.
-pub(crate) fn default_poll(build: &Build, receiving: bool) -> Duration {
-    if receiving && build.spec.source.github_app().is_some() {
-        APP_POLL
-    } else {
-        DEFAULT_POLL
+/// The polling interval of a `Build`: its own, [`MIN_POLL`] at the least, or the default.
+pub(crate) fn poll_interval(build: &Build, receiving: bool) -> Duration {
+    let own = build.spec.triggers.poll_interval.as_deref();
+    match own.and_then(parse_duration) {
+        Some(interval) => interval.max(MIN_POLL),
+        None if receiving && build.spec.source.github_app().is_some() => APP_POLL,
+        None => DEFAULT_POLL,
     }
 }
 
@@ -62,7 +64,7 @@ pub(crate) enum Wake {
     Idle,
     /// Ask the Git server now.
     Now,
-    /// Ask once this has passed, [`WAKE_GAP`] after the last answer.
+    /// Ask once this has passed, [`MIN_POLL`] after the last answer.
     After(Duration),
 }
 
@@ -86,7 +88,7 @@ pub(crate) fn wake(status: Option<&BuildStatus>, now: Timestamp) -> Wake {
         return Wake::Idle;
     }
     let age = now.duration_since(last);
-    match SignedDuration::try_from(WAKE_GAP) {
+    match SignedDuration::try_from(MIN_POLL) {
         Ok(gap) if age < gap => Wake::After((gap - age).unsigned_abs()),
         _ => Wake::Now,
     }
@@ -359,7 +361,19 @@ pub(crate) fn pending_rebuild<'a>(build: &'a Build, runs: &[BuildRun]) -> Option
 /// The characters of a generated name suffix, as the API server uses for `generateName`.
 const NAME_ALPHABET: &[u8] = b"bcdfghjklmnpqrstvwxz2456789";
 
-/// The name of the run the `Build` reconciler creates for `revision`: `<build>-` and five
+/// The longest name of a run: its Job has the same name, which takes 63 characters.
+const MAX_RUN_NAME: usize = 63;
+const SUFFIX: usize = 5;
+
+/// What the names of a `Build`'s runs start with: `<build>-`, cut to leave room for the suffix.
+/// The cut ends in a letter or digit, since a `-` may not follow a `.`.
+pub(crate) fn run_prefix(build: &Build) -> String {
+    let name = build.metadata.name.as_deref().unwrap_or_default();
+    let head = name.get(..MAX_RUN_NAME - SUFFIX - 1).unwrap_or(name);
+    format!("{}-", head.trim_end_matches(['-', '.']))
+}
+
+/// The name of the run the `Build` reconciler creates for `revision`: [`run_prefix`] and five
 /// characters from a SHA-256 of the `Build`'s UID and generation, the commit and the `rebuild`
 /// value, so two replicas that decide the same run give it the same name and the second create
 /// gets `409 Conflict`.
@@ -380,15 +394,14 @@ pub(crate) fn run_name(build: &Build, revision: &str) -> String {
         .take(8)
         .fold(0_u64, |h, &b| (h << 8) | u64::from(b));
     let base = NAME_ALPHABET.len() as u64;
-    let suffix: String = (0..5)
+    let suffix: String = (0..SUFFIX)
         .map(|_| {
             let i = usize::try_from(seed % base).unwrap_or_default();
             seed /= base;
             NAME_ALPHABET.get(i).map_or('b', |&c| char::from(c))
         })
         .collect();
-    let name = build.metadata.name.as_deref().unwrap_or_default();
-    format!("{name}-{suffix}")
+    run_prefix(build) + &suffix
 }
 
 /// What the `Build` reconciler does about the commit the ref points at.
