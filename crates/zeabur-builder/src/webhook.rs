@@ -26,7 +26,7 @@
 //!
 //! - Replays: a delivery id seen for a `Build` in the replica's last [`SEEN`] verified deliveries
 //!   is dropped. A replay that reaches another replica, or comes after a restart, only causes one
-//!   more poll, at least [`crate::decide::WAKE_GAP`] after the last, which asks the Git server; it
+//!   more poll, at least [`crate::decide::MIN_POLL`] after the last, which asks the Git server; it
 //!   can never build a commit the ref has moved away from.
 //! - A token bucket bounds deliveries per second per replica, so the whole receiver admits the rate
 //!   times the replicas. Bodies over the limit are refused before they are read in full.
@@ -120,8 +120,10 @@ pub(crate) trait Lookup: Send + Sync {
     ) -> BoxFuture<'a, Option<Vec<u8>>>;
     /// The GitHub App webhook's secret.
     fn app_secret(&self) -> BoxFuture<'_, Option<Vec<u8>>>;
-    /// Sets a `Build`'s `status.lastWebhookAt`, which its reconciler watches.
-    fn touch<'a>(&'a self, namespace: &'a str, name: &'a str, at: Timestamp) -> BoxFuture<'a, ()>;
+    /// Sets a `Build`'s `status.lastWebhookAt`, which its reconciler watches; false when the write
+    /// failed.
+    fn touch<'a>(&'a self, namespace: &'a str, name: &'a str, at: Timestamp)
+    -> BoxFuture<'a, bool>;
 }
 
 /// A token bucket.
@@ -177,6 +179,12 @@ impl Seen {
         self.order.push_back(id.clone());
         self.set.insert(id);
         true
+    }
+
+    /// Forgets `id`, so the delivery may come again.
+    fn remove(&mut self, id: &str) {
+        self.order.retain(|known| known != id);
+        self.set.remove(id);
     }
 }
 
@@ -488,41 +496,72 @@ impl Receiver {
             verified
         };
         // Per Build: GitLab gives every webhook of one event the same id.
-        let verified: Vec<Arc<Build>> =
-            match header_str(headers, provider.delivery_header()).filter(|i| !i.is_empty()) {
-                None => verified,
-                Some(id) => {
-                    let any = !verified.is_empty();
-                    let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
-                    let fresh: Vec<Arc<Build>> = verified
-                        .into_iter()
-                        .filter(|b| {
-                            let namespace = b.namespace().unwrap_or_default();
-                            seen.insert(format!("{provider:?}/{id}/{namespace}/{}", b.name_any()))
-                        })
-                        .collect();
-                    drop(seen);
-                    if any && fresh.is_empty() {
-                        return (StatusCode::ACCEPTED, "already received".to_owned());
-                    }
-                    fresh
+        let id = header_str(headers, provider.delivery_header()).filter(|i| !i.is_empty());
+        let key = |id: &str, b: &Build| {
+            let namespace = b.namespace().unwrap_or_default();
+            format!("{provider:?}/{id}/{namespace}/{}", b.name_any())
+        };
+        let verified: Vec<Arc<Build>> = match id {
+            None => verified,
+            Some(id) => {
+                let any = !verified.is_empty();
+                let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+                let fresh: Vec<Arc<Build>> = verified
+                    .into_iter()
+                    .filter(|b| seen.insert(key(id, b)))
+                    .collect();
+                drop(seen);
+                if any && fresh.is_empty() {
+                    return (StatusCode::ACCEPTED, "already received".to_owned());
                 }
-            };
+                fresh
+            }
+        };
         if delivery.event != Event::Push {
             return (StatusCode::ACCEPTED, "ignored".to_owned());
         }
-        let woken: Vec<&Arc<Build>> = verified
-            .iter()
+        let pushed: Vec<Arc<Build>> = verified
+            .into_iter()
             .filter(|b| pushed(b, &delivery.refs))
             .collect();
-        futures_util::stream::iter(&woken)
-            .for_each_concurrent(MAX_TOUCHES, |build| async move {
+        let missed = self.wake(&pushed, provider, now).await;
+        let woken = pushed.len() - missed.len();
+        if missed.is_empty() {
+            return (StatusCode::ACCEPTED, format!("{woken} woken"));
+        }
+        if let Some(id) = id {
+            let mut seen = self.seen.lock().unwrap_or_else(PoisonError::into_inner);
+            for build in &missed {
+                seen.remove(&key(id, build));
+            }
+        }
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("{woken} woken, {} not: deliver it again", missed.len()),
+        )
+    }
+
+    /// Wakes `builds` and returns those whose wake was not written.
+    async fn wake(
+        &self,
+        builds: &[Arc<Build>],
+        provider: Provider,
+        now: Timestamp,
+    ) -> Vec<Arc<Build>> {
+        futures_util::stream::iter(builds.to_vec())
+            .map(|build| async move {
                 let namespace = build.namespace().unwrap_or_default();
-                tracing::info!(build = %build.name_any(), %namespace, ?provider, "woken by a webhook");
-                self.lookup.touch(&namespace, &build.name_any(), now).await;
+                let name = build.name_any();
+                let written = self.lookup.touch(&namespace, &name, now).await;
+                if written {
+                    tracing::info!(build = %name, %namespace, ?provider, "woken by a webhook");
+                }
+                (!written).then_some(build)
             })
-            .await;
-        (StatusCode::ACCEPTED, format!("{} woken", woken.len()))
+            .buffer_unordered(MAX_TOUCHES)
+            .filter_map(std::future::ready)
+            .collect()
+            .await
     }
 }
 

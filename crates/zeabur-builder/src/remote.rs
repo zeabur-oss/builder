@@ -21,6 +21,7 @@ use rustls::pki_types::pem::PemObject as _;
 use thiserror::Error;
 use zeabur_builder_api::build::ConditionReason;
 use zeabur_builder_core::git::{self, Advertisement, GitError, MAX_RESPONSE_BYTES};
+use zeabur_builder_core::repo::{RepoKey, RepoUrlError};
 use zeabur_builder_core::ssh::SshRemote;
 
 use crate::credentials::GitCredentials;
@@ -33,6 +34,9 @@ const USER_AGENT: &str = concat!("git/zeabur-builder-", env!("CARGO_PKG_VERSION"
 /// Why a ref could not be resolved.
 #[derive(Debug, Error)]
 pub(crate) enum ResolveError {
+    /// The URL is not one of a repository, or has a user name or password in it.
+    #[error(transparent)]
+    Url(#[from] RepoUrlError),
     /// Neither an HTTP nor an SSH URL.
     #[error("cannot poll `{0}`: use an http, https or ssh URL")]
     Scheme(String),
@@ -72,7 +76,7 @@ impl ResolveError {
                 ConditionReason::AuthFailed
             }
             Self::Denied(_) => ConditionReason::AuthFailed,
-            Self::Scheme(_) => ConditionReason::UnsupportedURL,
+            Self::Url(_) | Self::Scheme(_) => ConditionReason::UnsupportedURL,
             Self::NoCredentials(_) => ConditionReason::CredentialsMissing,
             Self::Credentials(_) => ConditionReason::CredentialsInvalid,
             Self::HostKey(_) => ConditionReason::HostKeyMismatch,
@@ -189,6 +193,7 @@ impl Resolver {
         git_ref: &str,
         credentials: Option<&GitCredentials>,
     ) -> Result<git::Resolved, ResolveError> {
+        RepoKey::of_build(url)?;
         let http = url.starts_with("https://") || url.starts_with("http://");
         if !http {
             let remote =
@@ -311,6 +316,10 @@ mod tests {
             ),
             (ResolveError::Denied(text()), ConditionReason::AuthFailed),
             (
+                ResolveError::Url(RepoUrlError::UserInfo),
+                ConditionReason::UnsupportedURL,
+            ),
+            (
                 ResolveError::Scheme(text()),
                 ConditionReason::UnsupportedURL,
             ),
@@ -422,5 +431,11 @@ mod tests {
             reason("file:///srv/api.git", None).await,
             Err(ConditionReason::UnsupportedURL)
         );
+        let refused = resolver
+            .resolve("https://me@127.0.0.1:1/acme/api", "main", None)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.reason(), ConditionReason::UnsupportedURL);
+        assert_eq!(refused.to_string(), RepoUrlError::UserInfo.to_string());
     }
 }

@@ -97,6 +97,9 @@ pub const RELATIVE_PATH_PATTERN: &str =
     doc = "A Git ref or an uploaded archive that Zeabur Builder keeps built into a container image."
 )]
 #[cfg_attr(not(feature = "schema"), kube(schema = "disabled"))]
+#[cfg_attr(feature = "schema", kube(
+    validation = Rule::new("self.metadata.name.size() <= 63").message("the name of a Build has at most 63 characters")
+))]
 #[cfg_attr(feature = "schema", x_kube(
     validation = Rule::new("self.source.type != 'archive' || !has(self.triggers.webhook)").message("an archive source has no webhook trigger")
 ))]
@@ -225,10 +228,12 @@ pub struct GitHubAppSource {
 #[cfg_attr(feature = "schema", x_kube(
     validation = Rule::new("!(has(self.credentialsRef) && has(self.githubApp))").message("set at most one of credentialsRef and githubApp"),
     validation = Rule::new("!has(self.githubApp) || self.url.startsWith('https://')").message("a githubApp source needs an https URL"),
+    validation = Rule::new(r"!self.url.matches('(?i)^(https?://[^/]*|[^/]*://[^/]*:[^/]*)@')").message("url has a user name or password in it: put them in a Secret and name it in credentialsRef"),
 ))]
 #[serde(rename_all = "camelCase")]
 pub struct GitSource {
-    /// `https://`, `ssh://` or `user@host:path`.
+    /// `https://`, `ssh://` or `user@host:path`, without a user name or password for `https` and
+    /// without a password for SSH: those go in the Secret of `credentialsRef`.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAX_URL)))]
     pub url: String,
     /// A branch or tag; no wildcards. Default `HEAD`: the repository's default branch, which is
@@ -336,7 +341,7 @@ pub struct TriggerSpec {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub webhook: Option<WebhookTrigger>,
     /// How often to check the ref. Default `1m`; `10m`, as a safety net, for a `githubApp`
-    /// source when the controller receives webhooks.
+    /// source when the controller receives webhooks. Less than `5s` counts as `5s`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 32), regex(pattern = DURATION_PATTERN)))]
     pub poll_interval: Option<String>,

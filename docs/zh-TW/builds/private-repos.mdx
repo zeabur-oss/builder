@@ -14,6 +14,8 @@ description: 使用 credentialsRef 或 GitHub App，讓 Build 取得私有儲存
 | `kubernetes.io/basic-auth` | `username`，以及當作 `password` 的權杖。用於 `https://` 網址。 |
 | `kubernetes.io/ssh-auth` | `ssh-privatekey`（deploy key）與 `known_hosts`。用於 SSH 網址。 |
 
+`spec.source.git.url` 的網址不能包含使用者名稱或密碼，只有 SSH 網址可以寫使用者，例如 `git@`。
+
 在 Secret 加上以下標籤：
 
 ```yaml

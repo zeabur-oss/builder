@@ -14,6 +14,8 @@ Point `spec.source.git.credentialsRef` to the Secret that holds the credentials.
 | `kubernetes.io/basic-auth` | `username`, and the token as `password`. For `https://` URLs. |
 | `kubernetes.io/ssh-auth` | `ssh-privatekey` (the deploy key) and `known_hosts`. For SSH URLs. |
 
+The address in `spec.source.git.url` has no user name or password in it. Only an SSH URL names its user, such as `git@`.
+
 Add the following label to the Secret:
 
 ```yaml
