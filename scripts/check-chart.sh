@@ -43,6 +43,8 @@ require() { # $1 = rendered chart, $2 = what is checked, then patterns it must h
 }
 
 plain=$(helm template builder "$chart" "${base[@]}")
+deployment=$(yq 'select(.kind == "Deployment" and .metadata.name == "zeabur-builder")' <<<"$off")
+require "$deployment" "the Deployment" "app.kubernetes.io/version: \"$version\"$"
 require "$plain" "default install" 'name: dockerfile$' 'name: railpack$' 'name: buildkitd$' \
   'name: buildkitd-egress$' '- 169.254.0.0/16$' 'ghcr.io/railwayapp/railpack-frontend",$' \
   "image: \"ghcr.io/zeabur-oss/builder:$version\"\$" 'kind: ValidatingAdmissionPolicy$' \
