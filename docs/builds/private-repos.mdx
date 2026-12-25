@@ -36,11 +36,15 @@ Run the following commands. `zeabur-builder github-app create` opens the manifes
 zeabur-builder github-app create --webhook-url https://<host>/hooks/github-app \
   > github-app.json   # opens the manifest flow on 127.0.0.1
 kubectl -n builder-system apply -f github-app.json
+team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
+team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
 kubectl -n builder-system create configmap github-app-installations \
-  --from-literal=12345678=team-a,team-b   # installation id: namespaces allowed to use it
+  --from-literal=12345678="team-a/$team_a,team-b/$team_b"   # installation id: namespaces allowed to use it
 ```
 
-The `github-app-installations` ConfigMap uses installation IDs as keys. Each value lists the Namespaces permitted to use that installation. The example above permits `team-a` and `team-b` to use installation 12345678.
+The `github-app-installations` ConfigMap uses installation IDs as keys. Each value lists the Namespaces permitted to use that installation, each written as `<namespace>/<UID>` and separated by commas or whitespace. The example above permits `team-a` and `team-b` to use installation 12345678. `*` permits every Namespace.
+
+A Namespace that you delete and create again has a new UID, so grant the installation to it again.
 
 Install the App on the accounts that own the repositories you build. The installation ID is the number at the end of the installation's settings URL, `https://github.com/settings/installations/<id>`.
 
@@ -158,4 +162,4 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `CredentialsMissing` | Create the Secret in the Build's Namespace, with the name in `credentialsRef` and the label `builder.zeabur.com/git-credentials: "true"`. |
 | `CredentialsInvalid` | Use a `kubernetes.io/basic-auth` Secret for an `https://` URL and a `kubernetes.io/ssh-auth` Secret for an SSH URL. |
 | `HostKeyMismatch` | Add the Git server's host key to `known_hosts`. |
-| `InstallationNotAllowed` | Ask the cluster administrator to add the Namespace to the installation in `github-app-installations`. |
+| `InstallationNotAllowed` | The Namespace isn't in the installation's list, or its entry has no UID or another UID; the Build's `SourceReady` condition says which. Ask the cluster administrator to add the Namespace or save its grant again: in Zeabur OSS under **Cluster settings → GitHub**, or by writing `<namespace>/<UID>` under the installation ID in `github-app-installations`. |

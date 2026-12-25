@@ -36,11 +36,15 @@ builder.zeabur.com/git-credentials: "true"
 zeabur-builder github-app create --webhook-url https://<host>/hooks/github-app \
   > github-app.json   # opens the manifest flow on 127.0.0.1
 kubectl -n builder-system apply -f github-app.json
+team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
+team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
 kubectl -n builder-system create configmap github-app-installations \
-  --from-literal=12345678=team-a,team-b   # installation id: namespaces allowed to use it
+  --from-literal=12345678="team-a/$team_a,team-b/$team_b"   # installation id: namespaces allowed to use it
 ```
 
-`github-app-installations` ConfigMap 以 installation ID 为键，值为允许使用该 installation 的 Namespace。上例允许 `team-a` 和 `team-b` 使用 installation 12345678。
+`github-app-installations` ConfigMap 以 installation ID 为键，值为允许使用这个 installation 的 Namespace，每个都写成 `<namespace>/<UID>`，用逗号或空白分隔。上例允许 `team-a` 和 `team-b` 使用 installation 12345678。填写 `*` 会允许所有 Namespace。
+
+Namespace 删除后重新创建，UID 会改变，需要重新授权。
 
 把 App 安装到拥有要构建仓库的账号。installation ID 是安装设置页地址 `https://github.com/settings/installations/<id>` 末尾的数字。
 
@@ -158,4 +162,4 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `CredentialsMissing` | 在 Build 所在的 Namespace 中创建 Secret，名称与 `credentialsRef` 一致，并带有 `builder.zeabur.com/git-credentials: "true"` 标签。 |
 | `CredentialsInvalid` | `https://` 网址使用 `kubernetes.io/basic-auth` 类型的 Secret，SSH 网址使用 `kubernetes.io/ssh-auth` 类型的 Secret。 |
 | `HostKeyMismatch` | 把 Git 服务器的主机密钥添加到 `known_hosts`。 |
-| `InstallationNotAllowed` | 请集群管理员在 `github-app-installations` 中把这个 Namespace 添加到该 installation。 |
+| `InstallationNotAllowed` | 这个 Namespace 不在 installation 的列表中，或列表中的条目没有 UID，或 UID 不符；Build 的 `SourceReady` 条件会写明是哪一种。请集群管理员添加这个 Namespace，或重新保存授权：在 Zeabur 开源版的**集群设置 → GitHub** 保存，或在 `github-app-installations` 的 installation ID 下写入 `<namespace>/<UID>`。 |

@@ -421,7 +421,7 @@ async fn create(args: CreateArgs) -> Result<String, GithubAppError> {
     let secret = converted.secret(&args.secret, &args.namespace, &args.api_url);
     output::stderr_line(&format!(
         "Created {}. Install it on the accounts whose repositories you build, then allow \
-         namespaces in the ConfigMap github-app-installations.",
+         namespaces, each as <namespace>/<UID>, in the ConfigMap github-app-installations.",
         if converted.html_url.is_empty() {
             "the App"
         } else {
