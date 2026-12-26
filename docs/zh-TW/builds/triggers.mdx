@@ -41,7 +41,7 @@ spec:
 
 ### 設定儲存庫的 webhook
 
-將儲存庫的 webhook 網址設為 `https://<host>/hooks/<provider>`，並使用與 Secret 相同的金鑰。`generic` 的金鑰是 Standard Webhooks 金鑰，開頭為 `whsec_`。
+將儲存庫的 webhook 網址設為 `https://<host>/hooks/<provider>`，並使用與 Secret 相同的金鑰。`generic` 可使用以 `whsec_` 開頭的 Standard Webhooks 金鑰，也可以直接使用不含這個前綴的原始簽章金鑰。
 
 依照你使用的 Git 服務選擇 `<provider>`：
 
@@ -62,19 +62,30 @@ spec:
 
 ## 手動重建與暫停自動建置
 
-將 Build 的 `builder.zeabur.com/rebuild` annotation 改為新值，就能重新建置目前的 commit。
+將 Build 的 `builder.zeabur.com/rebuild` annotation 改為新值，就能重新建置目前的 commit。若 `spec.suspend` 為 `true`，控制器會等到你恢復 Build 後才處理重建要求。
 
-回應這次要求的 BuildRun 會在 `status.observedRebuild` 顯示這個值，前提是值不超過 1024 個字元。BuildRun 成功時會回報 `Ready`，失敗或取消時回報 `Stalled`。不論結果如何，結束時 `Reconciling` 都會變成 `False`，所以成功、失敗和取消都能結束這個等待。下面的指令先設定 annotation，再找出 `REBUILD` 欄顯示這個值的建置，等它結束後讀取結果：
+重建要求的值不超過 1,024 個字元時，BuildRun 會將它記在 `status.observedRebuild`。下列指令會依時間戳記找出對應的建置，等到 `Reconciling` 變成 `False`。建置成功時會回報 `Ready`，失敗或取消時則回報 `Stalled`。
 
 ```sh
-kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-kubectl -n team-a get buildruns -l builder.zeabur.com/build=api --sort-by=.metadata.creationTimestamp \
-  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase
-kubectl -n team-a wait --for=condition=Reconciling=False buildrun/api-x7k2p --timeout=15m
-kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+(
+  set -eu
+  request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+  kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$request"
+  for attempt in $(seq 1 60); do
+    run=$(kubectl -n team-a get buildruns -l builder.zeabur.com/build=api \
+      -o jsonpath="{.items[?(@.status.observedRebuild==\"$request\")].metadata.name}")
+    if [ -n "$run" ]; then break; fi
+    sleep 2
+  done
+  test -n "$run"
+  kubectl -n team-a wait "buildrun/$run" \
+    --for=condition=Reconciling=False --timeout=15m
+  kubectl -n team-a get buildrun "$run" \
+    -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+)
 ```
 
-新的建置可能要過幾秒才會出現在清單裡。
+如果等了約兩分鐘還沒有新的建置，請確認 Build 是否已暫停。
 
 你可以用 `spec.suspend` 停止自動建置。手動建立的 BuildRun 仍會執行。
 
@@ -125,10 +136,14 @@ spec:
 接著照[建立第一個 Build](../get-started/first-build.mdx) 的方式等待第一次建置：
 
 ```sh
-kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/api \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build api \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二個指令會印出這次建置的名稱，把後面指令裡的 `api-x7k2p` 換成這個名稱。push 到儲存庫後，可以用 `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` 檢視 webhook 最後一次喚醒這個 Build 的時間。
+push 到儲存庫後，可以用 `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` 檢視 webhook 最後一次喚醒這個 Build 的時間。

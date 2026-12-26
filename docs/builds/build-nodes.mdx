@@ -3,7 +3,7 @@ title: Run builds on a build node
 description: Set a node aside for builds with a label and a taint, so builds stay off the nodes that run your apps.
 ---
 
-A build takes up to 1 CPU and 1 GiB of memory by default (`buildkitd.resources.limits`). On a cluster of small nodes, that CPU and memory come out of what your apps can use. If you have a spare machine, you can make it a build node: every namespace's buildkitd and every build Job run there, and nothing else does. Your apps keep their CPU and memory, and each namespace's build cache stays on that node's disk.
+By default, buildkitd's limits are 1 CPU and 1 GiB of memory per allowed concurrent build (`buildkitd.resources.limits`). Build Job containers have separate resource settings (`jobResources`). On a cluster of small nodes, that CPU and memory come out of what your apps can use. If you have a spare machine, you can make it a build node: every namespace's buildkitd and every build Job run there, and the scheduler keeps new Pods without a matching toleration off the node. Your apps keep their CPU and memory, and each namespace's build cache uses a persistent volume whose location depends on the StorageClass.
 
 A build node must have the same CPU architecture as the nodes that run your apps. buildkitd builds images for the architecture of the node it runs on.
 
@@ -13,7 +13,7 @@ A build node must have the same CPU architecture as the nodes that run your apps
 
 ### Label and taint the node
 
-The taint keeps other workloads off the node. The label keeps builds on it. Builds need both: with the toleration alone, a build can still land on any node, and with the node selector alone, a build can't start on the tainted node.
+The taint keeps the scheduler from placing new Pods there unless they tolerate it. The label keeps builds on it. Builds need both: with the toleration alone, a build can still land on any node, and with the node selector alone, a build can't start on the tainted node.
 
 ```sh
 kubectl label node build-1 builder.zeabur.com/builds=true

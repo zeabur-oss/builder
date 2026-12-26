@@ -1,9 +1,9 @@
 ---
 title: 创建第一个 Build
-description: 创建指向 Git 仓库的 Build，查看每个新 commit 构建出的镜像和构建结果。
+description: 创建指向 Git 仓库的 Build，查看构建结果和最近一次成功构建的镜像。
 ---
 
-创建一个 `Build` 指向 Git 仓库，控制器就会为每个新 commit 构建镜像，并将结果写入 `status.latestImage`。
+创建一个 `Build` 指向 Git 仓库，控制器会为跟踪的 ref 当前指向的新 commit 构建镜像，并将最近一次成功构建的镜像写入 `status.latestImage`。
 
 <Steps>
 
@@ -60,20 +60,24 @@ kubectl -n team-a get builds -o wide
 
 `kubectl get buildruns` 显示每次构建的阶段、原因、开始时间和结束时间。
 
-接下来等待第一次构建完成，构建缓存为空时可能需要几分钟。先等 Build 产生第一次构建，打印这次构建的名称，再等它结束、读取结果：
+接下来等待第一次构建完成，再查看结果。缓存为空时，构建可能需要几分钟。
 
 ```sh
-kubectl -n team-a wait build/whoami --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build whoami -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/whoami-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/whoami \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build whoami \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二条命令会打印这次构建的名称，例如 `whoami-x7k2p`，后两条命令使用这个名称。构建结束时会把 `Reconciling` 设为 `False`，所以无论成功、失败还是取消，等待都会结束，这时 `.status.phase` 为 `Succeeded`、`Failed` 或 `Cancelled`，失败的原因则写在 `.status.reason` 中。构建失败时，Build 的 `Ready` 不会变成 `True`，所以不要等待 `Ready`。
+构建结束时，`Reconciling` 会变为 `False`。最后一条命令会输出构建阶段，例如 `Succeeded`、`Failed` 或 `Cancelled`，以及记录的原因。构建失败时，Build 的 `Ready` 不会变为 `True`，所以不要等待 `Ready`。
 
-如果第一个等待超时，说明 Build 还没有任何构建，这时运行 `kubectl -n team-a describe build whoami`，就能看到 Build 的 `Stalled` condition 和原因，例如 `RefNotFound`。
+如果第一次等待超时，请运行 `kubectl -n team-a describe build whoami`。如果源代码或构建器有问题，可能会看到 `Stalled` 条件及其原因，例如 `RefNotFound`。
 
-构建日志位于该次构建 Job 的 Pod 日志中。构建步骤每行输出一个 JSON 事件，包含步骤名称、耗时秒数，以及该行来自 stdout 还是 stderr。想当作文本读，运行 `kubectl -n team-a logs <pod> | jq -r '.text // .message // .name'`。
+构建日志位于该次构建 Job 的 Pod 日志中。构建步骤每行输出一个 JSON 事件，包含步骤名称、耗时秒数，以及该行来自 stdout 还是 stderr。想当作文本读，运行 `kubectl -n team-a logs "job/$run" -c build | jq -r '.text // .message // .name'`。
 
 </Step>
 
@@ -81,7 +85,7 @@ kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.statu
 
 ## 确认结果
 
-构建完成后，控制器会将镜像推送到镜像仓库（registry）的以下路径：
+构建过程中，BuildKit 会将镜像推送到镜像仓库（registry）的以下路径：
 
 ```text
 <registry.host>/<namespace>/<name>
@@ -101,12 +105,12 @@ kubectl -n team-a get build whoami -o jsonpath='{.status.latestImage}{"\n"}'
 
 输出类似 `<registry.host>/team-a/whoami:main-1761058800-3e1a9c2@sha256:…`。
 
-每次构建都有自己的标签（tag），由分支、Unix 时间和 commit 组成，例如：
+默认标签（tag）由分支名、创建 BuildRun 时的 Unix 时间戳（秒）和 commit SHA 的前七个字符组成，例如：
 
 ```text
 main-1761058800-3e1a9c2
 ```
 
-部署工具可以按这个格式排序，较新的构建排在后面。你可以用 `spec.output.tagTemplate` 和 `extraTags` 调整标签。
+部署工具可以按创建时间对同一分支的标签排序，精确到秒。同一秒内创建的构建可能使用相同的标签，也可能出现乱序。你可以用 `spec.output.tagTemplate` 和 `extraTags` 调整标签。
 
 获取镜像后，你可以接着配置[部署构建好的镜像](../builds/rollout.mdx)。

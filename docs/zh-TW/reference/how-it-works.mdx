@@ -3,7 +3,7 @@ title: 運作方式
 description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及建置資源、快取與隔離方式。
 ---
 
-建立 `Build`，指定 Git 儲存庫與建置器。控制器會為新的 commit 建置映像檔，推送到 registry，再將映像檔資訊寫入 `BuildRun` 與 `Build`。
+建立 `Build`，指定 Git 儲存庫與建置器。控制器會依照 Build 的設定，為偵測到的最新 commit 建置映像檔，推送到 registry，再將映像檔資訊寫入 `BuildRun` 與 `Build`。
 
 ## 建置流程
 
@@ -15,7 +15,7 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 控制器會使用 Git 的 smart HTTP 或 SSH 協定，找出 `Build` 的 ref 對應的 commit。
 
-省略 `ref` 時，控制器會追蹤儲存庫的預設分支，並將完整的 ref 名稱（例如 `refs/heads/main`）寫入 `status.resolvedRef`。
+省略 `ref` 時，控制器會追蹤儲存庫的預設分支，並將完整的 ref 名稱（例如 `refs/heads/main`）寫入 `status.resolvedRef`。如果伺服器有提供 `HEAD`，卻沒有說明它指向哪個分支，控制器就會寫入 `HEAD`。
 
 </Step>
 
@@ -23,7 +23,7 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 ### 建立 BuildRun 與 Job
 
-控制器找到新的 commit 後，會建立 `BuildRun`，再為這次建置建立 Job。
+控制器決定建置偵測到的 commit 時，會先建立 `BuildRun`，再為這次建置建立 Job。
 
 </Step>
 
@@ -31,9 +31,9 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 ### 執行建置
 
-Job 會擷取該 commit。如果建置器提供規劃器，Job 會先執行規劃器，再執行 `buildctl`，連線到所屬 Namespace 的 buildkitd。
+Job 先抓取指定的 commit。如果建置器需要建置計畫，Job 會執行規劃器或還原先前的計畫。接著，Job 用 `buildctl` 連線到該 Namespace 專用的 buildkitd。預設情況下，buildkitd 在控制器所在的 Namespace 執行。
 
-控制器會在需要時啟動 buildkitd。Dockerfile 的 `RUN` 步驟會在 buildkitd 中執行，與 Pod、Service 和節點隔離。
+控制器會在需要時啟動 buildkitd。Dockerfile 的 `RUN` 步驟會在 buildkitd 中執行。請查看[出口流量政策](./security.mdx)，確認這些步驟可以連到哪些位址。
 
 </Step>
 
@@ -41,7 +41,7 @@ Job 會擷取該 commit。如果建置器提供規劃器，Job 會先執行規�
 
 ### 推送映像檔並記錄結果
 
-建置完成後，映像檔會推送到 `<registry.host>/<namespace>/<name>`，digest 與 tag 會寫入 `BuildRun` 和 `Build`。
+Job 會把映像檔推送到 `spec.output.image` 指定的倉庫，預設為 `<registry.host>/<namespace>/<name>`。控制器會把回報的 digest 和 tag 寫入 `BuildRun.status`，再從成功的建置中選出最後建立的那一次，用第一個 tag 和 digest 設定 `Build.status.latestImage`。
 
 `Build` 的 `status.latestImage` 會用 `<repository>:<tag>@<digest>` 格式記錄映像檔。
 
@@ -59,27 +59,27 @@ buildkitd 閒置 10 分鐘後會縮到零。
 
 刪除 Namespace 時，Kubernetes 的垃圾回收會一起刪掉它的 buildkitd、快取和 CA。
 
-執行中的 buildkitd 會沿用原本的設定。改了快取大小、儲存類別、建置節點或 Namespace 的建置資源上限後，等該 Namespace 的 buildkitd 縮到零，下一次建置會把它連同快取一起刪除，再用新設定重新建立。如果 Kubernetes 拒絕新的 buildkitd，這次建置以 `InfraError` 失敗，並附上 Kubernetes 的訊息。
+執行中的 buildkitd 通常會沿用原本的設定。只更換 registry 的 CA 時，Pod 會重新啟動，快取會保留。如果其他設定也有變更，且 buildkitd 不再信任 registry 的 CA，控制器就可能不等它閒置，直接替換 StatefulSet 並刪除快取。改了快取大小、儲存類別、建置節點或 Namespace 的建置資源上限後，等該 Namespace 的 buildkitd 縮到零，下一次建置會把它連同快取一起刪除，再用新設定重新建立。如果 API 伺服器判定 StatefulSet 設定無效（HTTP 422），建置會以 `InfraError` 失敗，並顯示 API 伺服器的錯誤訊息。
 
-建置在等 buildkitd 啟動時，訊息會寫出卡住的原因，例如磁碟區掛不上或映像檔拉不下來。如果 buildkitd 在一次建置可執行的時間內（預設 1 小時）還沒就緒，這次建置以 `BuildkitdNotStarted` 失敗，訊息一樣會寫出原因。
+建置在等 buildkitd 啟動時，訊息會寫出卡住的原因，例如磁碟區掛不上或映像檔拉不下來。控制器能判斷 buildkitd 已經多久沒就緒時，才會檢查建置期限（預設 1 小時）。達到期限後，建置會以 `BuildkitdNotStarted` 失敗，訊息會列出已知原因。如果 Pod 無法排程，建置則可能繼續等待，原因顯示為 `InsufficientResources`。
 
 ## 建置權限與隔離
 
 每次建置都有一個 Job。Job 會執行 `buildctl`，不需要特權。
 
-Job 的每個容器要 128 MiB 記憶體，最多能用 512 MiB（chart 的 `jobResources`）。`RUN` 步驟在 buildkitd 裡跑，算在 `buildkitd.resources`。如果 ClusterBuilder 的 planner 設了 `resources`，`plan` 容器就改用這些值。
+Job 的每個容器要 128 MiB 記憶體，最多能用 512 MiB（chart 的 `jobResources`）。`RUN` 步驟在 buildkitd 裡跑，算在 `buildkitd.resources`。執行 ClusterBuilder 的 planner 時，如果 `resources` 有設定記憶體請求量或上限，`plan` 容器就改用 planner 的記憶體設定。還原已儲存的建置計畫時，則沿用 Job 的記憶體設定。
 
-Namespace 的註解 `builder.zeabur.com/build-memory`（例如 `2Gi`）會同時設定一次建置在 buildkitd 上的記憶體上限，和 Job 每個容器的上限。Job 的容器或 buildkitd 記憶體不夠時，建置會以 `OutOfMemory` 失敗。調高的上限會立刻套用到 Job，但 buildkitd 要等閒置、被替換後才會套用。在那之前，`OutOfMemory` 的訊息會說明 buildkitd 還是舊的上限。
+在 Namespace 設定 `builder.zeabur.com/build-memory` 註解，例如 `2Gi`。新 Job 中沿用 Job 記憶體設定的容器會套用這個值，最高以叢集上限為準。buildkitd 閒置並重建後，共用上限為實際套用的值乘以並行建置數上限。遇到 `OutOfMemory` 時，請查看訊息。如果 buildkitd 仍沿用舊上限，請等它重建後再試。
 
 ## 自訂資源
 
 Zeabur Builder 使用 `Build`、`BuildRun` 與 `ClusterBuilder` 三種自訂資源，API 版本為 `v1alpha1`。
 
-`Build` 用來指定 Git 儲存庫與建置器。控制器會為新的 commit 建立 `BuildRun`，記錄這次建置的狀態與結果。
+`Build` 用來指定 Git 儲存庫與建置器。控制器每次嘗試建置時都會建立一個 `BuildRun`，記錄這次建置的狀態與結果。
 
 每個 `ClusterBuilder` 的狀態會列出控制器給每次建置的設定，所有建置器都一樣：`buildDefaults` 是一次建置的 `requests` 和 `limits`，各有 `cpu` 與 `memory`；`buildCeiling` 是一次建置最多能拿到的 CPU 與記憶體，不管命名空間的註解要多少都不會超過，沒有這個值就代表沒有上限；`defaultConcurrentBuilds` 是命名空間沒用註解另外設定時，同時能跑幾個建置。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。
 
-控制器會優先讓等待最久、且所在 Namespace 還有名額的建置開始執行。某個 Namespace 用完名額時，其他 Namespace 仍可使用叢集的剩餘名額。
+在所在 Namespace 還有名額的建置中，控制器會先安排沒有讓出名額的建置，越早建立的越優先。讓出名額的建置則排在後面，依上次讓出名額的時間由早到晚安排。某個 Namespace 用完名額時，其他 Namespace 仍可使用叢集的剩餘名額。
 
 ```sh
 kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'

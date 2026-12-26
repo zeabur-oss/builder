@@ -8,7 +8,7 @@ Start with [Dockerfile or Railpack](./quickstart.mdx). Neither calls a model. Tr
 The agent reads files, writes a Dockerfile and trial-builds it with BuildKit. There are two ways to use what it writes:
 
 - **Review mode** (recommended): a scheduled workflow checks that the root Dockerfile still builds. If it fails, the agent gets the failure and fixes it. If there is none, the agent writes one. The new Dockerfile arrives as a pull request. Nothing is published until you merge it, and then the standard workflow builds it without a model.
-- **Agent mode**: the publish workflow writes a Dockerfile and publishes the image right away, without review.
+- **Agent mode** uses the root Dockerfile if present. Otherwise, it publishes an image from the model's Dockerfile without review.
 
 ## Set up your model
 
@@ -42,7 +42,7 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-In **Settings → Actions → General**, allow GitHub Actions to create pull requests. Each run trial-builds the root Dockerfile with the agent's rules: official images from an allowed registry, no `RUN --network`, and a final stage that does not run as root. While it builds, the run calls no model and ends with `review: passed`. Otherwise the agent fixes it, and the run opens or updates a pull request from the `zeabur/dockerfile` branch with `Dockerfile` and `Dockerfile.dockerignore`. Review them before merging: a Dockerfile runs commands at build time and decides what the image contains.
+In **Settings → Actions → General**, allow GitHub Actions to create pull requests. Each run trial-builds the root Dockerfile with the agent's rules: images from allowed registries, no `RUN --network=host`, and a final image that runs with a numeric UID from 1 to 2147483647. While it builds, the run calls no model and ends with `review: passed`. Otherwise the agent fixes it, and the run opens or updates a pull request from the `zeabur/dockerfile` branch with `Dockerfile` and `Dockerfile.dockerignore`. Review them before merging: a Dockerfile runs commands at build time and decides what the image contains.
 
 The workflow token cannot start other workflows, so your CI does not run on that pull request. To run it, pass a GitHub App token or a fine-grained token with contents and pull request write access as the `token` secret. Set `branch` to use another branch name.
 
@@ -81,7 +81,7 @@ The two workflows work together like this:
 
 <Callout type="warn">
 
-Agent mode publishes an image built from a Dockerfile no one reviewed. The model can write a Dockerfile that copies credentials into a layer, runs unexpected commands at build time or exposes the wrong port. Each run calls the model again, so the same commit can produce a different image, and a successful run moves the same `latest` tag as the standard workflow. Use review mode unless you accept these risks.
+Without a root Dockerfile, agent mode builds and publishes an image using the model's Dockerfile without review. It may copy credentials into the image, run unexpected commands or expose the wrong port. Each run calls the model again and can produce a different image from the same commit. A successful run updates the standard workflow's `latest` tag. Use review mode to inspect the Dockerfile before publishing.
 
 </Callout>
 
@@ -89,8 +89,8 @@ Save the following as `.github/workflows/publish-agent.yml` on the default branc
 
 ```yaml
 name: Publish app with the AI builder
-# Publishes an image built from a Dockerfile the model writes, which no one reviews.
-# review-dockerfile.yml proposes it as a pull request instead.
+# Without a root Dockerfile, this publishes an image using the model's Dockerfile without review.
+# Use review-dockerfile.yml to review it in a pull request.
 on:
   workflow_dispatch:
 
@@ -110,12 +110,12 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-Open **Actions → Publish app with the AI builder → Run workflow**. Each run has two stages:
+Open **Actions → Publish app with the AI builder → Run workflow** and select the default branch. Each run has two stages:
 
 1. **Plan.** If the root Dockerfile exists, the run uses it and calls no model. Otherwise the agent writes one and trial-builds it. If the agent cannot write a Dockerfile that builds, the run fails and publishes nothing.
 2. **Build and publish.** After a successful plan, the run continues as in Dockerfile mode. It builds the image from that Dockerfile and publishes it to GHCR.
 
-The job summary shows the Dockerfile the agent wrote. Commit it, and later runs use it without calling a model.
+If the agent wrote a Dockerfile, the job summary shows it. Commit `Dockerfile` and any accompanying `Dockerfile.dockerignore` at the repository root. Later runs use the same ignore rules without calling a model.
 
 ## Ask a coding agent to adapt the workflow
 

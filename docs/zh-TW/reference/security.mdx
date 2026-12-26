@@ -13,7 +13,7 @@ Zeabur Builder 使用 Namespace 隔開各團隊的建置來源、Secret、快取
 
 ## 信任模型
 
-Zeabur Builder 以 Namespace 為隔離單位。即使多個團隊共用叢集，各團隊也無法讀取其他團隊的原始程式碼、Secret 或建置快取，也無法推送其他團隊的映像檔。
+請為各團隊建立獨立的 Namespace。授予建置權限前，請確認對方可以使用該 Namespace 中的所有 Secret。
 
 ### buildkitd、憑證與建置快取
 
@@ -35,28 +35,25 @@ Zeabur Builder 以 Namespace 為隔離單位。即使多個團隊共用叢集，
 
 ### 映像檔的讀取權限
 
-為了讓節點拉取映像檔，registry 開放所有能連線的人讀取映像檔。不要把機密資訊放進映像檔。
+範例中的 registry 允許叢集節點和任何能連線的人拉取映像檔。其他 registry 的讀取權限取決於各自的設定。不要把機密資訊放進映像檔。
 
 ### 控制器權限
 
-控制器具有等同叢集管理員的能力，能在所有 Namespace 建立 Job、寫入 Secret，並在自己的 Namespace 建立 buildkitd StatefulSet。
+請把控制器視為叢集管理員。預設的 RBAC 允許控制器在整個叢集建立 Job、寫入 Secret，仍須遵守准入政策。設定 `rbac.clusterWide=false` 後，可用 RoleBinding 限定這些權限的範圍。控制器也能在自己的 Namespace 建立 buildkitd StatefulSet。
 
-Helm chart 附的 ValidatingAdmissionPolicies 只允許控制器的 ServiceAccount 建立這兩種資源：
-
-- 建置 Job：使用 chart 指定的映像檔，以非 root 使用者執行，不具特權、不存取主機，只掛載 emptyDir 和 Secret 磁碟區、自己的建置計畫，以及模型供應商或你所列 audience 的服務帳戶權杖，拿不到 Kubernetes API 的權杖，且不得位於 `kube-*`、控制器自身或 registry 的 Namespace。
-- buildkitd StatefulSet：使用 chart 指定的 buildkitd 映像檔，只能位於控制器的 Namespace，在 user namespace 裡執行，不用特權模式，capability 只能有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`，不存取主機，也不掛載 ServiceAccount 權杖。
-
-即使有這些限制，只要攻擊者取得控制器權杖，仍能讀取每個允許執行建置的 Namespace 內的 Secret。詳見[控制器的權限](../operations/controller-permissions.mdx)。
+Helm chart 的[准入政策](../operations/controller-permissions.mdx)會限制控制器可以建立或更新的 Job 和 buildkitd StatefulSet。取得控制器權杖的人仍能讀取 RBAC 授權範圍內的 Secret。
 
 ### 建置步驟的網路存取
 
-每個 `RUN` 步驟都有自己的 network namespace，可以連到網際網路與 registry。
+每個 `RUN` 步驟都有自己的網路命名空間。CNI 必須執行 NetworkPolicy，[出口流量政策](../../../deploy/chart/templates/buildkitd.yaml)才會生效。
 
-[deploy/chart/templates/buildkitd.yaml](../../../deploy/chart/templates/buildkitd.yaml) 中的出口流量政策會阻擋 `RUN` 步驟存取 Pod、Service、節點與雲端中繼資料端點（IPv4）。
+- 政策允許連到 `buildkitd.blockedCidrs` 以外的 IPv4 位址。預設封鎖清單包含 `169.254.0.0/16`。請補上未涵蓋的 Pod、Service 和節點網段。
+- 政策也允許透過 TCP 和 UDP 連到 `kube-system` 中標有 `k8s-app: kube-dns` 的 Pod 的 53 連接埠。請確認叢集的 DNS 設定符合這項規則。
+- 設定 `registry.inCluster.namespace` 後，政策也允許透過 TCP 連到該 Namespace 內 `registry.inCluster.port` 指定的連接埠。你可以設定 `registry.inCluster.podLabels`，將這項例外限於標籤相符的 Pod。
 
 ### buildkitd 的主機隔離
 
-buildkitd 在 user namespace 內執行，設定為 `hostUsers: false`，不用特權模式。它只有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三個 capability，而且只在這個 user namespace 裡有效，也不套用 seccomp 和 AppArmor 設定檔。建置裡的 root 在節點上只是一般使用者，所以團隊之間仍然碰不到彼此。
+buildkitd 在使用者命名空間（`hostUsers: false`）中執行，不使用特權模式。建置環境中的 root 會對應到節點上沒有特權的使用者。額外授予的權限只在這個使用者命名空間內生效。seccomp 和 AppArmor 都設為 `Unconfined`。
 
 ## 執行不信任的程式碼
 

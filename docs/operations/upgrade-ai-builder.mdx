@@ -89,18 +89,36 @@ The ClusterBuilder is still there:
 kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
 ```
 
-Then start a build that calls the model. This example uses the Build `node-hello` in `team-a`:
+Choose a Build that uses `agent` and has no `Dockerfile` at the root of its build context. Watch for the row whose `REBUILD` matches the printed timestamp. Press Ctrl+C when that run ends or waits with `ModelKeyMissing`.
 
 ```sh
-kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
+NAMESPACE=team-a  # Build Namespace
+BUILD=node-hello  # Build name
+request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kubectl -n "$NAMESPACE" annotate build "$BUILD" --overwrite \
+  builder.zeabur.com/plan=fresh \
+  builder.zeabur.com/rebuild="$request"
+printf '%s\n' "$request"
+kubectl -n "$NAMESPACE" get buildruns \
+  -l "builder.zeabur.com/build=$BUILD" --watch \
+  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase,REASON:.status.reason
 ```
 
-The new run's `Phase` becomes `Planning`. If it waits with `ModelKeyMissing`, its message names the Secret that the Build's Namespace lacks. After the run has built, remove the annotation so that later runs reuse the Dockerfile:
+Set `RUN` to the matching row's `NAME` and check the run and the saved plan.
 
 ```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
+RUN=node-hello-7k9pq  # NAME from the matching row
+kubectl -n "$NAMESPACE" get buildrun "$RUN" \
+  -o jsonpath='{.status.message}{"\n"}{.status.plan.modelCalled}{"\n"}{.status.planDigest}{"\n"}'
+kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n"}'
+```
+
+For `ModelKeyMissing`, fix the Secret or ServiceAccount named in the message. After success, check that `status.plan.modelCalled` is `true`. The run's `status.planDigest` must match the digest after `@` in the Build's `status.plan.image`.
+
+If the run has no digest, look for `cannot push the plan` in `kubectl -n "$NAMESPACE" logs "job/$RUN" -c build`. Fix the problem and repeat the rebuild. Remove `plan=fresh` only after the checks pass.
+
+```sh
+kubectl -n "$NAMESPACE" annotate build "$BUILD" builder.zeabur.com/plan-
 ```
 
 </Step>

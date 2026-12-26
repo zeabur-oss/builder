@@ -32,15 +32,16 @@ builder.zeabur.com/git-credentials: "true"
 
 ### 建立 GitHub App 並設定可用的 Namespace
 
-`zeabur-builder github-app create` 會在 127.0.0.1 開啟一個頁面，帶你到 GitHub 建立 App，再把 App 的私密金鑰寫進只有你能讀取的 `github-app.json`。金鑰存進叢集後，下面的指令就會刪除這個檔案。
+請在沒有 `github-app.json` 的目錄執行下列指令。用已登入 GitHub 的瀏覽器開啟指令顯示的網址，按 **Create on GitHub**。指令會將 App 的認證資訊存成只有你能讀取的檔案，等 `kubectl apply` 成功後再刪除。
 
-`kubectl apply` 失敗時，檔案會留著。排除原因後，只要重新執行 `apply` 和 `rm`；再執行一次 `create` 會建立另一個 App。把 `builder.example.com` 換成控制器接收 webhook 的主機名稱：
+如果 `kubectl apply` 失敗，排除問題後只需重新執行 `kubectl apply` 和 `rm`。再次執行 `create` 會建立另一個 App。
 
 ```sh
 (
-  set -euo pipefail
+  set -euC
   umask 077
-  zeabur-builder github-app create --webhook-url https://builder.example.com/hooks/github-app \
+  WEBHOOK_HOST=builder.example.com  # 控制器接收 webhook 的主機名稱
+  zeabur-builder github-app create --webhook-url "https://$WEBHOOK_HOST/hooks/github-app" \
     > github-app.json
   kubectl -n builder-system apply -f github-app.json
   rm github-app.json
@@ -49,19 +50,19 @@ builder.zeabur.com/git-credentials: "true"
 
 把 App 安裝到擁有要建置儲存庫的帳號。installation ID 是安裝設定頁網址 `https://github.com/settings/installations/<id>` 最後的數字。
 
-接著設定哪些 Namespace 可以使用這個 installation。把 `12345678` 換成 installation ID，`team-a` 和 `team-b` 換成你的 Namespace：
+接著允許 `team-a` 使用這個 installation。
 
 ```sh
 (
-  set -euo pipefail
+  set -eu
+  INSTALLATION_ID=12345678  # GitHub App 的安裝 ID
   team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
-  team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
   kubectl -n builder-system create configmap github-app-installations \
-    --from-literal=12345678="team-a/$team_a,team-b/$team_b"
+    --from-literal="$INSTALLATION_ID=team-a/$team_a"
 )
 ```
 
-在 `github-app-installations` ConfigMap 中，鍵是 installation ID，值是允許使用這個 installation 的 Namespace，每個都寫成 `<namespace>/<UID>`，以逗號或空白分隔。上例允許 `team-a` 與 `team-b` 使用 installation 12345678。填入 `*` 會允許所有 Namespace。
+在 `github-app-installations` ConfigMap 中，鍵是 installation ID，值是允許使用這個 installation 的 Namespace，每個都寫成 `<namespace>/<UID>`，以逗號或空白分隔。填入 `*` 會允許所有 Namespace。
 
 Namespace 刪除後重新建立，UID 會改變，需要重新授權。
 
@@ -86,13 +87,13 @@ spec:
 
 </Steps>
 
-GitHub App 會提供短效 installation 權杖，讓 Job 以唯讀權限存取私有儲存庫。每個 commit 都會收到 commit status。想讓狀態的 **Details** 連結打開顯示這個 Build 的頁面（例如你的控制台），在 Build 加上註解 `builder.zeabur.com/details-url`，值設成該頁面的 `http` 或 `https` 網址。
+GitHub App 會提供短效 installation 權杖，讓 Job 以唯讀權限存取私有儲存庫。控制器會嘗試為每次建置的 commit 回報 commit status。想讓狀態的 **Details** 連結打開顯示這個 Build 的頁面（例如你的控制台），在 Build 加上註解 `builder.zeabur.com/details-url`，值設成該頁面的 `http` 或 `https` 網址。
 
 App 的 push 事件會喚醒對應的 Build，不需要為每個 Build 設定 Secret。控制器有接收 webhook 時，這些 Build 改為每 10 分鐘輪詢一次，而不是每分鐘。其他觸發方式請見[觸發建置](./triggers.mdx)。
 
 ## 子模組
 
-Job 會依儲存庫記錄的 commit 抓取 Git 子模組。子模組和儲存庫在同一個 `https://` 主機時，會使用同一個權杖，來源是 `credentialsRef` 或 GitHub App。其他主機上的子模組拿不到權杖，所以必須是公開的。deploy key 會用在 `known_hosts` 裡的每個 SSH 主機。
+Job 會依儲存庫記錄的 commit 抓取 Git 子模組。子模組和儲存庫在同一個 `https://` 主機時，會使用同一個權杖，來源是 `credentialsRef` 或 GitHub App。App 權杖只能讀取來源儲存庫。若同一台 HTTPS 主機上的子模組是另一個私有儲存庫，請透過 `credentialsRef` 提供能讀取兩者的權杖。其他主機上的 HTTPS 子模組拿不到權杖，所以必須是公開的。deploy key 會用在 `known_hosts` 裡的每個 SSH 主機。
 
 子模組抓取失敗時，`fetch` 步驟會失敗，訊息會寫出該子模組的路徑。
 
@@ -129,7 +130,7 @@ spec:
   builderRef: railpack
 ```
 
-要改用 deploy key，先產生一組金鑰，把公鑰 `private-api-deploy.pub` 加到儲存庫當作唯讀的 deploy key，再把私鑰和 `known_hosts` 放進 `kubernetes.io/ssh-auth` 類型的 Secret，最後把 Build 的 `url` 改成 SSH 網址 `git@github.com:acme/private-api.git`：
+如果已經建立 basic-auth Secret，請在下方兩個 `kubectl` 指令和 `credentialsRef.name` 中改用同一個新名稱。要改用 deploy key，先產生一組金鑰，把公鑰 `private-api-deploy.pub` 加到儲存庫當作唯讀的 deploy key，再把私鑰和 `known_hosts` 放進 `kubernetes.io/ssh-auth` 類型的 Secret，最後把 Build 的 `url` 改成 SSH 網址 `git@github.com:acme/private-api.git`：
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C private-api-deploy -f ./private-api-deploy
@@ -161,13 +162,17 @@ spec:
 接著照[建立第一個 Build](../get-started/first-build.mdx) 的方式等待第一次建置：
 
 ```sh
-kubectl -n team-a wait build/private-api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build private-api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/private-api-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun private-api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/private-api \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build private-api \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二個指令會印出這次建置的名稱，把後面指令裡的 `private-api-x7k2p` 換成這個名稱。如果第一個等待就逾時，表示控制器讀不到儲存庫，也就沒有開始建置，這時用下面的指令讀取原因：
+如果第一個等待逾時，可能是來源或建置器有問題，導致第一次建置無法開始。用下列指令檢查是否有 `Stalled` 的原因：
 
 ```sh
 kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.type=="Stalled")].reason}{"\n"}'
@@ -175,8 +180,8 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 
 | 原因 | 接著處理 |
 | --- | --- |
-| `AuthFailed` | Git 伺服器拒絕了權杖或金鑰，確認權杖或金鑰能讀取這個儲存庫，而且還沒過期。 |
+| `AuthFailed` | 請檢查儲存庫網址，確認權杖或金鑰有讀取權限且尚未過期。GitHub 也可能拒絕核發 App 權杖。請確認 App 仍已安裝，且能存取這個儲存庫。 |
 | `CredentialsMissing` | 在 Build 所在的 Namespace 建立 Secret，名稱要和 `credentialsRef` 一樣，並加上 `builder.zeabur.com/git-credentials: "true"` 標籤。 |
 | `CredentialsInvalid` | `https://` 網址用 `kubernetes.io/basic-auth` 類型的 Secret，SSH 網址用 `kubernetes.io/ssh-auth` 類型的 Secret。 |
 | `HostKeyMismatch` | 把 Git 伺服器的主機金鑰加進 `known_hosts`。 |
-| `InstallationNotAllowed` | 這個 Namespace 不在 installation 的清單裡，或清單裡的項目沒有 UID，或 UID 不符；Build 的 `SourceReady` 狀況會寫出是哪一種。請叢集管理員加入這個 Namespace，或重新儲存授權：在 Zeabur 開源版的**叢集 → 設定 → 從 GitHub 部署** 儲存，或在 `github-app-installations` 的 installation ID 底下寫入 `<namespace>/<UID>`。 |
+| `InstallationNotAllowed` | 查看 Build 的 `SourceReady` 訊息。請叢集管理員到 Zeabur 開源版的**叢集 → 設定 → 從 GitHub 部署**，勾選該專案或重新儲存授權。管理員也可以在 `github-app-installations` 中更新該 installation ID 底下的 `<namespace>/<UID>`。 |

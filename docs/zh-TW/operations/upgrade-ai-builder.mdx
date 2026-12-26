@@ -89,18 +89,36 @@ ClusterBuilder 應該還在：
 kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
 ```
 
-再開始一次會呼叫模型的建置。以下以 `team-a` 的 Build `node-hello` 為例：
+選擇使用 `agent` 且建置內容根目錄沒有 `Dockerfile` 的 Build。找到 `REBUILD` 與指令印出的時間相符的那一列。建置結束或停在 `ModelKeyMissing` 時，按 Ctrl+C。
 
 ```sh
-kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
+NAMESPACE=team-a  # Build 所在的 Namespace
+BUILD=node-hello  # Build 名稱
+request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+kubectl -n "$NAMESPACE" annotate build "$BUILD" --overwrite \
+  builder.zeabur.com/plan=fresh \
+  builder.zeabur.com/rebuild="$request"
+printf '%s\n' "$request"
+kubectl -n "$NAMESPACE" get buildruns \
+  -l "builder.zeabur.com/build=$BUILD" --watch \
+  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase,REASON:.status.reason
 ```
 
-新的 run 的 `Phase` 會變成 `Planning`。如果停在 `ModelKeyMissing`，訊息會指出 Build 所在的 Namespace 缺少哪個 Secret。建置完成後移除 annotation，之後的 run 就會沿用這份 Dockerfile：
+將 `RUN` 設為該列的 `NAME`，查看建置結果和儲存的計畫。
 
 ```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
+RUN=node-hello-7k9pq  # 該列的 NAME
+kubectl -n "$NAMESPACE" get buildrun "$RUN" \
+  -o jsonpath='{.status.message}{"\n"}{.status.plan.modelCalled}{"\n"}{.status.planDigest}{"\n"}'
+kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n"}'
+```
+
+如果看到 `ModelKeyMissing`，請依訊息修正 Secret 或 ServiceAccount。建置成功後，確認 `status.plan.modelCalled` 為 `true`。這次建置的 `status.planDigest` 必須與 Build 的 `status.plan.image` 中 `@` 後面的 digest 相符。
+
+如果沒有 `status.planDigest`，請執行 `kubectl -n "$NAMESPACE" logs "job/$RUN" -c build`，查看是否有 `cannot push the plan`。排除問題後，重新觸發建置。確認結果正確後再移除 `plan=fresh`。
+
+```sh
+kubectl -n "$NAMESPACE" annotate build "$BUILD" builder.zeabur.com/plan-
 ```
 
 </Step>

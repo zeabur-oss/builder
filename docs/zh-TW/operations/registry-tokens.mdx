@@ -9,7 +9,7 @@ registry 只信任一把 Ed25519 金鑰，只有控制器能讀取這把金鑰�
 
 | 類型 | 權限與範圍 | 時效 |
 | --- | --- | --- |
-| run | 推送與拉取 registry `<namespace>/<build>`，以及拉取來源封存檔倉庫 `<namespace>/<build>/source`。 | Job 的執行期限加上 10 分鐘。 |
+| run | 映像檔放在預設 registry 時，可推送及拉取 `<namespace>/<build>` 的映像檔。使用封存檔來源時，可從 `<namespace>/<build>/source` 拉取封存檔。兩個路徑都接在 `registry.host` 後面。兩者都不適用時，不會簽發 run 權杖。 | Job 的執行期限加上 10 分鐘。 |
 | upload | 推送與拉取來源封存檔倉庫 `<namespace>/<build>/source`。 | 15 分鐘。 |
 
 如果 Build 的映像檔位於 `registry.host`，但倉庫路徑不屬於這個 Build，建置就會失敗。如果映像檔位於其他 registry，則使用推送時所需的 Secret。詳見[推送到外部 registry](../builds/external-registries.mdx)。
@@ -28,7 +28,7 @@ registry 只信任一把 Ed25519 金鑰，只有控制器能讀取這把金鑰�
 
 ### 申請 upload 權杖
 
-Build 的 `spec.source.type` 必須是 `archive`。將它的 annotation `builder.zeabur.com/upload-token-request` 設為 1 到 63 個字元的新值。控制器會建立 Secret `<build>-upload`，並在 `.status.uploadToken.request` 回報這次請求的值。
+Build 的 `spec.source.type` 必須是 `archive`。將它的 annotation `builder.zeabur.com/upload-token-request` 設為新值。用 UTF-8 編碼後，長度須為 1 到 63 位元組。控制器會建立 Secret `<build>-upload`，並在 `.status.uploadToken.request` 回報這次請求的值。
 
 ```sh
 kubectl -n team-a annotate build/api --overwrite builder.zeabur.com/upload-token-request=u1
@@ -94,7 +94,7 @@ printf '{"auths":{"zot.zot.svc:5000":{"registrytoken":"%s"}}}' "$TOKEN" > auth.j
 oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./file
 ```
 
-即使路徑是 `<namespace>/<name>` 格式，控制器也不會刪除這些映像檔。控制器只刪除它替 Build 推送過的倉庫，詳見下方說明。如果之後有同名的 Build 推送到同一個倉庫，刪除那個 Build 時也會一併刪除你推送的 tag。
+即使路徑是 `<namespace>/<name>` 格式，控制器也不會刪除這些映像檔。控制器只會刪除為 Build 記錄的倉庫，詳見下方說明。如果控制器之後為某個 Build 記錄了同一個倉庫，即使該 Build 從未成功推送映像檔，刪除它時也會一併刪除你推送的 tag。
 
 ## 清理映像檔與來源
 
@@ -103,13 +103,21 @@ oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./f
 - `<namespace>/<build>/source`
 - `<namespace>/<build>`
 
-控制器只刪除它替這個 Build 推送過的倉庫。發出能推送到某個倉庫的權杖前，控制器會先把倉庫記在自己 Namespace 的 ConfigMap 裡，每個 Build 一個。沒有紀錄的倉庫會留著，即使路徑相符也一樣。
+控制器只會刪除為這個 Build 記錄的倉庫，即使從未成功推送也一樣。發出能推送到某個倉庫的權杖前，控制器會先把倉庫記在自己 Namespace 的 ConfigMap 裡，每個 Build 一個。沒有紀錄的倉庫會留著，即使路徑相符也一樣。
 
 紀錄裡還有 Build 的 UID 和 registry 的位址。同名的新 Build 會刪除前一個 Build 留下的映像檔，並保留自己的。更換預設 registry 後，控制器不會再刪除舊 registry 裡的映像檔。
 
-控制器會處理刪除事件，也會在啟動時及每 10 分鐘檢查這些紀錄，清理先前遺漏的資料。因此，刪除 Build 後，控制器會在一個掃描週期內移除映像檔。
+控制器會處理刪除事件，也會在啟動時及每 10 分鐘檢查這些紀錄，清理先前遺漏的資料。清理失敗時，控制器會重試。移除映像檔可能需要超過一個掃描週期。
 
-控制器運作期間，管理員可以使用 `registry-token --delete` 取得權杖，再用 `DELETE /v2/<repository>/manifests/<digest>` 手動刪除映像檔。
+管理員可以從控制器 Pod 取得刪除用的權杖。
+
+```sh
+REPOSITORY=team-a/api  # 要刪除映像檔的倉庫
+TOKEN=$(kubectl -n builder-system exec deploy/zeabur-builder -- \
+  /zeabur-builder registry-token --repository "$REPOSITORY" --delete)
+```
+
+呼叫 `DELETE /v2/<repository>/manifests/<digest>` 時，請帶上 `Authorization: Bearer $TOKEN` 標頭。
 
 <Callout type="warn">
 
@@ -123,7 +131,7 @@ zot 只在啟動時讀取一次公鑰。
 
 <Callout type="warn">
 
-registry 重新啟動後，舊金鑰簽發的權杖會立即失效。執行中的建置會失敗，之後可以重新建置。
+registry 重新啟動後，舊金鑰簽發的權杖會立即失效。執行中的建置如果還需要舊權杖，就可能失敗，之後可以重新建置。
 
 </Callout>
 
@@ -178,5 +186,5 @@ kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true 
 
 ## 已知限制
 
-- **刪除 Build 不會撤銷權杖**。權杖在到期前仍然有效。持有 run 權杖的人可以在清理後再次推送映像檔，控制器會在下一次掃描時刪除這些映像檔。
-- **權杖綁定倉庫名稱，不綁定 Namespace UID**。刪除 Namespace 後，如果有人建立同名 Namespace，舊 run 權杖到期前，還是能推送到新 Namespace 的倉庫。使用預設 Job 執行期限時，權杖最長可有效 70 分鐘（60 分鐘加上 10 分鐘）。將已刪除的 Namespace 名稱交給另一個團隊前，請先等待 70 分鐘。
+- **刪除 Build 不會撤銷權杖**。權杖在到期前仍然有效。持有 run 權杖的人可以在清理後再次推送映像檔，如果沒有更換 registry，且該 Namespace 裡沒有同名的 Build，控制器會在後續掃描成功時刪除這些映像檔。
+- **權杖綁定倉庫名稱，不綁定 Namespace UID**。刪除 Namespace 後，如果有人建立同名 Namespace，舊 run 權杖到期前，還是能推送到新 Namespace 的倉庫。使用預設 Job 執行期限時，run 權杖的有效期限為 70 分鐘（60 分鐘加上 10 分鐘）。還要預留 1 分鐘的時鐘誤差。刪除 Namespace 後，請等超過 71 分鐘再把名稱交給其他團隊。

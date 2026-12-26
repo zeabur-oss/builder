@@ -8,8 +8,8 @@ Package a folder and push it to a container registry, then set the OCI artifact'
 ## Before you begin
 
 - Prepare the folder to build. The client that holds the folder, such as Zeabur OSS or `zeaburctl`, handles the upload.
-- Prepare an upload token for the `Build`. The client requests a token by adding the `builder.zeabur.com/upload-token-request` annotation to the `Build`, then uses that token to push. See [Registry tokens](../operations/registry-tokens.mdx) for instructions.
-- To run the commands below, prepare [ORAS](https://oras.land) and the `auth.json` from the Secret used for `Build` uploads.
+- Install [ORAS](https://oras.land) and `kubectl`. Make sure ORAS can reach `zot.zot.svc:5000` directly and trusts its CA.
+- If the `team-a` Namespace doesn't exist, run `kubectl create namespace team-a`.
 
 ## Upload and configure the Build
 
@@ -18,6 +18,31 @@ Package a folder and push it to a container registry, then set the OCI artifact'
 <Step>
 
 ### Check the artifact's repository location
+
+Save this `Build` as `api.yaml` outside the source folder. Leave the digest unset until the upload finishes.
+
+```yaml
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata: {name: api, namespace: team-a}
+spec:
+  source: {type: archive}
+  builderRef: railpack
+```
+
+From the directory containing `api.yaml`, create the `Build` and request an [upload token](../operations/registry-tokens.mdx).
+
+```sh
+(
+  set -eu
+  kubectl apply -f api.yaml
+  request=$(date +%s)
+  kubectl -n team-a annotate build/api --overwrite \
+    builder.zeabur.com/upload-token-request="$request"
+  kubectl -n team-a wait build/api \
+    --for=jsonpath='{.status.uploadToken.request}'="$request" --timeout=1m
+)
+```
 
 The `Build` determines the artifact's repository location, which always uses this format:
 
@@ -35,8 +60,6 @@ If the registry can't find the manifest in that repository, the build fails with
 
 ### Package the folder and push the artifact
 
-The client must push the artifact before writing the digest to the `Build`. For a new `Build`, you can leave `digest` unset until the upload finishes.
-
 The artifact uses an [OCI image manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md), the same format that `oras push` writes:
 
 | Field | Value |
@@ -46,14 +69,24 @@ The artifact uses an [OCI image manifest](https://github.com/opencontainers/imag
 | `config` | Empty descriptor: `application/vnd.oci.empty.v1+json`, with `{}` as its content |
 | `layers` | Exactly one layer of type `application/vnd.oci.image.layer.v1.tar+gzip`, containing a gzip-compressed tar archive of the folder |
 
-Run the following commands from the folder to upload, using the `auth.json` from the Secret used for `Build` uploads:
+Run these commands from the source folder. Keep credentials outside it.
 
 ```sh
-tar -czf /tmp/source.tar.gz .
-cd /tmp && oras push --registry-config auth.json \
-  zot.zot.svc:5000/team-a/api/source:upload-$(date +%s) \
-  --artifact-type application/vnd.zeabur.source.v1+tar \
-  source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
+(
+  set -eu
+  umask 077
+  work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
+  trap 'rm -f "$work/auth.json" "$work/source.tar.gz"; rmdir "$work"' EXIT
+  config=$(kubectl -n team-a get secret api-upload \
+    -o jsonpath='{.data.\.dockerconfigjson}')
+  printf '%s' "$config" | base64 -d > "$work/auth.json"
+  tar -czf "$work/source.tar.gz" .
+  cd "$work"
+  oras push --registry-config auth.json \
+    "zot.zot.svc:5000/team-a/api/source:upload-$(date +%s)" \
+    --artifact-type application/vnd.zeabur.source.v1+tar \
+    source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
+)
 ```
 
 `oras push` prints the digest. [`scripts/example-archive.sh`](../../scripts/example-archive.sh) performs the same operation with `curl`.
@@ -70,7 +103,7 @@ Include a tag when pushing the manifest. Don't push by digest alone. Registries 
 
 ### Write the manifest digest to the Build
 
-Set `spec.source.archive.digest` to the manifest digest from the upload:
+In `api.yaml`, set `spec.source.archive.digest` to the manifest digest printed by `oras push`.
 
 ```yaml
 apiVersion: builder.zeabur.com/v1alpha1
@@ -83,6 +116,8 @@ spec:
   builderRef: railpack
 ```
 
+From the directory containing `api.yaml`, run `kubectl apply -f api.yaml` again.
+
 `source.type` is `git` or `archive`. Archive sources support `contextDir` and `dockerfile`, as Git sources do, but don't support webhook triggers.
 
 To build newly uploaded content, update `digest`.
@@ -93,7 +128,7 @@ To build newly uploaded content, update `digest`.
 
 ## Size limits and extraction rules
 
-- The compressed layer can be at most 256 MiB, and the decompressed tar stream can be at most 1 GiB. The Job stops extraction when it reaches either limit.
+- The compressed layer can be at most 256 MiB, and the decompressed tar stream can be at most 1 GiB. The Job rejects an oversized layer before extraction and stops extraction if the decompressed stream exceeds its limit.
 - If an archive entry's path is absolute or contains `..`, the Job stops extraction.
 - Symbolic links must use relative target paths and must not point above the folder's root directory.
 - Hard links must point to regular files that appear earlier in the archive.
@@ -102,7 +137,7 @@ To build newly uploaded content, update `digest`.
 
 ## Check the result
 
-The `BuildRun` field `revision` and the `Build` fields `status.remoteRevision` and `status.latestRevision` all record the manifest digest. `status.resolvedRef` remains empty.
+`BuildRun.spec.revision` records that run's manifest digest. `Build.status.remoteRevision` records the configured digest. `Build.status.latestRevision` records the revision of the newest successful run. `status.resolvedRef` remains empty.
 
 Image tags use `archive` as the branch name and the first seven hexadecimal digits of the digest, for example:
 

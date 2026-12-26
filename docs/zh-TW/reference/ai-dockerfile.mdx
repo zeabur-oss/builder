@@ -13,7 +13,7 @@ description: 在沒有 Dockerfile 的儲存庫執行 zeabur-builder-agent，取�
 
 ### 編譯工具並準備 BuildKit
 
-`zeabur-builder-agent` 尚未包含在發布版本中，請在 Zeabur Builder 的儲存庫裡進入開發環境，再編譯：
+`builder-job` 映像檔裡已有 `zeabur-builder-agent`，目前沒有單獨發布執行檔。請在 Zeabur Builder 的儲存庫裡進入開發環境，再編譯：
 
 ```sh
 nix develop
@@ -97,7 +97,7 @@ cp ./plan/Dockerfile ./plan/Dockerfile.dockerignore ./my-app/
 
 ## 下次沿用結果
 
-如果沒有把 Dockerfile 放進儲存庫，下次可用 `--previous` 指定上次的輸出資料夾，資料夾裡要有 `Dockerfile` 和 `Dockerfile.dockerignore`：
+如果沒有把 Dockerfile 放進儲存庫，下次可用 `--previous` 指定上次的輸出資料夾，資料夾裡要有能讀取的 `Dockerfile`，才能沿用上次的 plan。要保留上次的排除規則，請一併放入 `Dockerfile.dockerignore`：
 
 ```sh
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
@@ -194,7 +194,7 @@ spec:
 工具會在標準輸出顯示 Dockerfile，並寫入：
 
 - `<out>/Dockerfile`
-- `<out>/Dockerfile.dockerignore`，使用儲存庫原有的 Dockerfile 時不寫入此檔案
+- `<out>/Dockerfile.dockerignore`，只有使用儲存庫原有的 Dockerfile，且沒有排除檔內容可複製時，才會省略這個檔案
 - `<out>/info.json`
 
 標準輸出的最後一行與 `info.json` 內容相同，可以直接給其他程式讀取。
@@ -263,10 +263,11 @@ CMD ["node", "server.js"]
 | 項目 | 上限 |
 | --- | --- |
 | 模型呼叫 | 40 次 |
-| 建置失敗 | 4 次 |
+| agent 對話期間的建置失敗次數 | 4 次 |
 | 單次建置時間 | 10 分鐘 |
-| 整次執行時間 | 20 分鐘 |
+| agent 對話時間，不含 `--previous` 或 `--review` 事先試建置的時間 | 20 分鐘 |
 | 輸入 token | 1,000,000 |
+| 對話大小 | 200 KiB |
 
 ## 模型能讀到什麼
 
@@ -277,7 +278,7 @@ CMD ["node", "server.js"]
 - `.git`
 - `.env`、`.env.*`，但允許讀取 `.env.example`、`.env.sample`、`.env.template`
 - `.npmrc`、`.netrc`、`.pypirc`、`.git-credentials`
-- `*.pem`、`*.key` 和 SSH 金鑰
+- 副檔名為 `.pem` 或 `.key`（不分大小寫）的檔案，以及檔名以 `id_rsa`、`id_ecdsa` 或 `id_ed25519` 開頭的檔案
 - `node_modules`、`.venv`、`vendor`、`target` 等相依套件資料夾
 
 每次試建置也會排除同一組認證資訊檔案，就算 Dockerfile 寫了 `COPY . .`，這些檔案也不會進到建置。
@@ -286,4 +287,4 @@ CMD ["node", "server.js"]
 
 試建置只能從允許的 registry 拉取映像檔，其他映像檔、用 `ADD <url>` 下載的檔案和 Git 來源都不允許，`RUN --network=host` 也不允許。工具會忽略 Dockerfile 的 `# syntax=`，改用 buildkitd 內建的 Dockerfile frontend。試建置不會推送映像檔。
 
-如果映像檔以 root 或使用者名稱執行，試建置會失敗。映像檔必須以 0 以外的數字 UID 執行，例如 `USER 1000`，才能在受限的 Pod Security 設定（`runAsNonRoot`）下啟動。為了讀取映像檔的使用者，工具會從 `buildkitd` 取得映像檔，只保留它的設定。
+試建置會檢查最終映像檔的 `User` 欄位是否符合 `runAsNonRoot` 的要求。UID 必須是 1 到 2,147,483,647 之間的數字，否則試建置會失敗。你可以使用 `USER 1000`，也可以在 UID 後加上 `:群組`。

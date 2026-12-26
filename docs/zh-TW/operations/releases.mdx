@@ -39,7 +39,7 @@ sha256sum --check SHA256SUMS
 
 ## 驗證映像檔
 
-簽章記載的是簽署它的流程，也就是本儲存庫的 `release.yml`，以及它為哪個 tag 執行。v0.2.2 以前的發行版由 `zeabur-oss/.github` 的 `release.yml` 簽署，驗證時請把身分裡的路徑換成 `zeabur-oss/\.github/\.github`，signer workflow 換成 `zeabur-oss/.github/.github`。安裝前，先將 `<digest>` 換成映像檔的 digest，並將 `<version>` 換成對應的版本，再執行以下指令：
+簽章記載的是簽署它的流程，也就是本儲存庫的 `release.yml`，以及它為哪個 tag 執行。v0.2.2 及更早的發行版由 `zeabur-oss/.github` 的 `release.yml` 簽署，驗證時請把身分裡的路徑換成 `zeabur-oss/\.github/\.github`，signer workflow 換成 `zeabur-oss/.github/.github`。安裝前，先將 `<digest>` 換成映像檔的 digest，並將 `<version>` 換成對應的版本，再執行以下指令：
 
 ```sh
 cosign verify ghcr.io/zeabur-oss/builder@sha256:<digest> \

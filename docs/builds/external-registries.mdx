@@ -34,7 +34,7 @@ spec:
     pushSecretRef: {name: ghcr-push}
 ```
 
-If the Secret contains an entry for `registry.host`, the token for that run replaces the entry.
+When pushing to an external registry, a Git build keeps any `registry.host` entry in the Secret's Docker configuration. An archive build replaces that entry with its download token for the run.
 
 </Step>
 
@@ -66,13 +66,17 @@ spec:
 Wait for the first run as in [Create your first Build](../get-started/first-build.mdx):
 
 ```sh
-kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/api \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build api \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-The second command prints the run's name; use it in place of `api-x7k2p` in the commands after it. A run without usable push credentials waits instead of failing, so the third command times out and the last one prints `Pending RegistryCredentialsMissing`. After a success, `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` prints the image in `ghcr.io`.
+If the referenced Secret is missing or fails validation, the run waits. If the problem persists, the third command times out and the last one prints `Pending RegistryCredentialsMissing`. If the registry rejects the credentials during the push, the run can fail with `BuildFailed`. After a success, `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` prints the image in `ghcr.io`.
 
 ## Troubleshooting
 

@@ -8,8 +8,8 @@ description: 将文件夹上传为 OCI artifact，并在 Build 中指定 manifes
 ## 开始前
 
 - 准备要构建的文件夹。持有文件夹的客户端，例如 Zeabur 开源版或 `zeaburctl`，负责上传。
-- 准备 `Build` 的上传令牌（token）。客户端在 `Build` 上添加 `builder.zeabur.com/upload-token-request` annotation 来请求令牌，再用这个令牌推送。获取方式见 [Registry 令牌](../operations/registry-tokens.mdx)。
-- 要使用下方命令，你需要准备 [ORAS](https://oras.land)，以及 `Build` 上传用 Secret 中的 `auth.json`。
+- 安装 [ORAS](https://oras.land) 和 `kubectl`。确认 ORAS 能直接连接 `zot.zot.svc:5000`，并信任它的 CA。
+- 如果 `team-a` Namespace 不存在，请执行 `kubectl create namespace team-a`。
 
 ## 上传并配置 Build
 
@@ -18,6 +18,31 @@ description: 将文件夹上传为 OCI artifact，并在 Build 中指定 manifes
 <Step>
 
 ### 确认 artifact 的仓库位置
+
+将这份 `Build` 保存为 `api.yaml`，放在源代码目录之外。上传完成后再填写 digest。
+
+```yaml
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata: {name: api, namespace: team-a}
+spec:
+  source: {type: archive}
+  builderRef: railpack
+```
+
+在 `api.yaml` 所在目录创建 `Build`，然后申请[上传令牌](../operations/registry-tokens.mdx)。
+
+```sh
+(
+  set -eu
+  kubectl apply -f api.yaml
+  request=$(date +%s)
+  kubectl -n team-a annotate build/api --overwrite \
+    builder.zeabur.com/upload-token-request="$request"
+  kubectl -n team-a wait build/api \
+    --for=jsonpath='{.status.uploadToken.request}'="$request" --timeout=1m
+)
+```
 
 `Build` 决定 artifact 的仓库位置，格式固定为：
 
@@ -35,8 +60,6 @@ description: 将文件夹上传为 OCI artifact，并在 Build 中指定 manifes
 
 ### 打包文件夹并推送 artifact
 
-客户端必须先推送 artifact，再将 digest 写入 `Build`。新的 `Build` 可以先不设置 `digest`，等上传完成后再填入。
-
 artifact 使用 [OCI image manifest](https://github.com/opencontainers/image-spec/blob/v1.1.1/manifest.md)，格式与 `oras push` 写入的格式相同：
 
 | 字段 | 值 |
@@ -46,14 +69,24 @@ artifact 使用 [OCI image manifest](https://github.com/opencontainers/image-spe
 | `config` | 空 descriptor：`application/vnd.oci.empty.v1+json`，内容为 `{}` |
 | `layers` | 恰好一个，类型为 `application/vnd.oci.image.layer.v1.tar+gzip`，内容是用 gzip 压缩的文件夹 tar 归档文件 |
 
-在要上传的文件夹中执行以下命令，使用 `Build` 上传用 Secret 中的 `auth.json`：
+在源代码目录中执行以下命令。请将凭据文件放在该目录之外。
 
 ```sh
-tar -czf /tmp/source.tar.gz .
-cd /tmp && oras push --registry-config auth.json \
-  zot.zot.svc:5000/team-a/api/source:upload-$(date +%s) \
-  --artifact-type application/vnd.zeabur.source.v1+tar \
-  source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
+(
+  set -eu
+  umask 077
+  work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
+  trap 'rm -f "$work/auth.json" "$work/source.tar.gz"; rmdir "$work"' EXIT
+  config=$(kubectl -n team-a get secret api-upload \
+    -o jsonpath='{.data.\.dockerconfigjson}')
+  printf '%s' "$config" | base64 -d > "$work/auth.json"
+  tar -czf "$work/source.tar.gz" .
+  cd "$work"
+  oras push --registry-config auth.json \
+    "zot.zot.svc:5000/team-a/api/source:upload-$(date +%s)" \
+    --artifact-type application/vnd.zeabur.source.v1+tar \
+    source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
+)
 ```
 
 `oras push` 会输出 digest。[`scripts/example-archive.sh`](../../../scripts/example-archive.sh) 使用 `curl` 完成相同操作。
@@ -70,7 +103,7 @@ cd /tmp && oras push --registry-config auth.json \
 
 ### 将 manifest digest 写入 Build
 
-将上传后获取的 manifest digest 填入 `spec.source.archive.digest`：
+在 `api.yaml` 中，将 `spec.source.archive.digest` 设为 `oras push` 输出的 manifest digest。
 
 ```yaml
 apiVersion: builder.zeabur.com/v1alpha1
@@ -83,6 +116,8 @@ spec:
   builderRef: railpack
 ```
 
+回到 `api.yaml` 所在目录，再次执行 `kubectl apply -f api.yaml`。
+
 `source.type` 是 `git` 或 `archive`。归档文件来源和 Git 来源一样支持 `contextDir` 与 `dockerfile`，但不支持 webhook 触发。
 
 要构建新上传的内容，更新 `digest`。
@@ -93,7 +128,7 @@ spec:
 
 ## 大小限制与解压规则
 
-- layer 压缩后最大为 256 MiB，解压后的 tar 流最大为 1 GiB。达到上限时，Job 会停止解压。
+- layer 压缩后最大为 256 MiB，解压后的 tar 流最大为 1 GiB。如果压缩后的 layer 超过上限，Job 会拒绝该 layer。如果解压后的数据流超过上限，Job 会停止解压。
 - 如果归档条目的路径为绝对路径或包含 `..`，Job 会停止解压。
 - 符号链接必须使用相对目标路径，且不能向上超出文件夹根目录。
 - 硬链接必须指向归档文件中更早出现的普通文件。
@@ -102,7 +137,7 @@ spec:
 
 ## 确认结果
 
-`BuildRun` 的 `revision`，以及 `Build` 的 `status.remoteRevision` 和 `status.latestRevision`，都会记录 manifest digest。`status.resolvedRef` 保持为空。
+`BuildRun.spec.revision` 记录本次构建使用的 manifest digest。`Build.status.remoteRevision` 记录当前配置的 digest。`Build.status.latestRevision` 记录最新一次成功构建的版本。`status.resolvedRef` 保持为空。
 
 镜像标签以 `archive` 作为分支名称，并使用 digest 开头的七个十六进制数字，例如：
 

@@ -7,12 +7,12 @@ Treat the controller as a cluster admin.
 
 ## What the controller can do
 
-The controller's ServiceAccount has the following permissions:
+By default, RBAC grants the controller's ServiceAccount these permissions, subject to the admission policies below.
 
 - Create Jobs in all Namespaces.
 - Read Secrets in all Namespaces, and create them and patch them (server-side apply). It cannot delete or replace a Secret.
 - Read ServiceAccounts in all Namespaces.
-- Create StatefulSets in its own Namespace (`builder-system` in the install guide), whose Pods get the `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` capabilities.
+- Create StatefulSets in its own Namespace (`builder-system` in the install guide).
 
 Anyone who gains control of the controller or its token can perform these operations.
 
@@ -20,9 +20,9 @@ Anyone who gains control of the controller or its token can perform these operat
 
 A Namespace is the boundary between tenants. A Build can name only Secrets in its own Namespace, and the controller reads each one there. A person who may create a Build in a Namespace may use every Secret in that Namespace, as a person who may create a Pod there may. Give that right only to people you trust with the Namespace's Secrets.
 
-The controller still reads Secrets in every Namespace, so its token is as powerful as a cluster admin's.
+With the default RBAC bindings, the controller can read Secrets in every Namespace.
 
-Each Secret the controller writes into a Namespace (a run's registry, Git and client certificate copies, and a Build's upload token) has the BuildRun or Build as its owner. Kubernetes deletes it with that object, so the controller does not delete Secrets.
+Each of the following Secrets the controller writes for a build (a run's registry, Git and client certificate copies, and a Build's upload token) has the BuildRun or Build as its owner. Kubernetes deletes it with that object, so the controller does not delete Secrets.
 
 ## Limit the controller to the Namespaces that build
 
@@ -32,7 +32,7 @@ By default the chart binds the ClusterRole `<release>-zeabur-builder-namespace`,
 helm upgrade builder -n builder-system oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
 ```
 
-The chart then binds the role only in the controller's own Namespace. The controller still watches Jobs, Pods, Builds and BuildRuns in every Namespace, and reads Namespaces and ServiceAccounts, but it can read and write Secrets and create Jobs only where you bind the role. For each Namespace that builds, run:
+The chart then binds the role only in the controller's own Namespace. The controller still watches Jobs, Pods, Builds and BuildRuns in every Namespace, and reads Namespaces and ServiceAccounts, but the role grants Secret access and Job creation only where it is bound. Separate Roles still let the controller read the registry signing-key Secret and, if configured, the registry CA Secret. For each Namespace that builds, run:
 
 ```sh
 kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-namespace \
@@ -43,32 +43,33 @@ The ClusterRole is named `<release>-zeabur-builder-namespace`; the command uses 
 
 ## Limits of the two ValidatingAdmissionPolicies
 
-The Helm chart provides two ValidatingAdmissionPolicies that restrict which resources the controller's ServiceAccount can create.
+The chart's two policies check create and update requests from the controller's ServiceAccount. Container rules also apply to init containers.
 
 ### Job policy
 
-`<release>-zeabur-builder-jobs` only permits Jobs that meet the build Job requirements:
+`<release>-zeabur-builder-jobs` checks the Job's Namespace and Pod template.
 
 - Images are limited to `jobImage`, `railpackImage`, and `admissionPolicy.extraImages`.
-- Privileged mode, extra capabilities, and use of the host's network, PID, IPC, ports, or paths are prohibited.
-- Containers must run as non-root, without privilege escalation.
-- Jobs can mount only emptyDir and Secret volumes, their own build plan (a Pod annotation), and service account tokens for Anthropic, OpenAI or an audience in `admissionPolicy.extraAudiences`.
-- Jobs get no token for the Kubernetes API. Only an `agent` builder that signs in with federation runs Jobs as another ServiceAccount.
-- Jobs cannot be created in `kube-*` Namespaces, the controller's Namespace, the image registry's Namespace, or any Namespace in `admissionPolicy.extraDeniedNamespaces`.
+- Set `runAsNonRoot: true` in the Pod security context and `automountServiceAccountToken: false` in the Pod spec.
+- Each container must set `allowPrivilegeEscalation: false`. Privileged mode and `capabilities.add` are prohibited.
+- Pods cannot use host networking, host PID or IPC namespaces, or host ports.
+- Volumes are limited to `emptyDir`, Secret, `downwardAPI` for the `builder.zeabur.com/build-plan` annotation alone, and projected ServiceAccount tokens.
+- Each projected token must specify an audience of `https://api.anthropic.com`, `https://api.openai.com/v1` or a value in `admissionPolicy.extraAudiences`.
+- Jobs are denied in `kube-*` Namespaces, the controller's Namespace and any Namespace listed in `admissionPolicy.extraDeniedNamespaces`. The same restriction applies to Namespaces set in `registry.inCluster.namespace`, `registry.tokenSecretRef.namespace` and `registry.caSecretRef.namespace`.
 
 ### StatefulSet policy
 
-`<release>-zeabur-builder-buildkitd` only permits StatefulSets in the controller's Namespace:
+`<release>-zeabur-builder-buildkitd` permits StatefulSets only in the controller's Namespace.
 
 - Images are limited to `buildkitdImage`.
-- Pods run in a user namespace (`hostUsers: false`). Privileged mode and capabilities other than `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` are prohibited.
-- Use of the host's namespaces, ports, or paths is prohibited.
-- Volumes are limited to emptyDir, Secret, and ConfigMap.
-- Pods must use the Namespace's `default` ServiceAccount without a token.
+- Pods run in a user namespace (`hostUsers: false`). Privileged mode is prohibited. Only `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` may be added to the runtime's default capabilities.
+- Pods cannot use host networking, host PID or IPC namespaces, or host ports.
+- Volumes declared in the Pod template are limited to emptyDir, Secret, and ConfigMap. The persistent cache uses a separate `volumeClaimTemplates` entry.
+- Use the `default` ServiceAccount or omit its name. Set `automountServiceAccountToken: false`.
 
 ## What the policies don't block
 
-The policies don't stop anyone from reading Secrets in Namespaces that permit builds. A build Job can mount any Secret in its Namespace.
+Neither policy checks Secret contents. A Job can mount any Secret in its Namespace. The Job policy checks neither the ServiceAccount name nor whether the API server accepts a token's audience.
 
 ## View and edit policies
 

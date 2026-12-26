@@ -3,7 +3,7 @@ title: 部署构建好的镜像
 description: 使用可排序的标签搭配部署工具，并配置 Build 在构建成功后通知 Keel。
 ---
 
-使用可排序的标签，让 Flux image automation、Argo CD Image Updater 和 Keel 在轮询镜像仓库（registry）时能发现新镜像。配置 `spec.notify` 后，`Build` 会在每次构建成功后通知 Keel，省去等待轮询的时间。
+使用可排序的标签，让 Flux image automation、Argo CD Image Updater 和 Keel 在轮询镜像仓库（registry）时能发现新镜像。配置 `spec.notify` 后，`Build` 只会将最新一次成功的构建通知 Keel，已标记为通知过的构建会跳过，省去等待轮询的时间。
 
 ## 标签格式
 
@@ -13,7 +13,7 @@ description: 使用可排序的标签搭配部署工具，并配置 Build 在构
 main-1761058800-3e1a9c2
 ```
 
-这些标签可以排序，最新的标签排在最后。你可以用 `spec.output.tagTemplate` 和 `extraTags` 调整标签。
+对于 ref 前缀相同的标签，可以按 Unix 时间排序。同一秒内创建的构建可能会乱序。你可以用 `spec.output.tagTemplate` 和 `extraTags` 调整标签。
 
 ## 通知 Keel
 
@@ -27,13 +27,13 @@ spec:
 
 Keel 要求 basic auth 时，在该条目中设置 `secretRef`，指向 Build 所在 Namespace 中带有 `username` 和 `password` 键的 Secret。
 
-每次构建成功后，控制器会发送以下内容：
+控制器会针对最新一次成功的构建发送以下内容：
 
 ```text
 {"name": <repository>, "tag": <tag>}
 ```
 
-`name` 是镜像的 repository，`tag` 是构建生成的标签。控制器最多尝试 3 次，并将结果记录为 `Build` 上的 `BuildNotified` 或 `NotifyFailed` Event。通知失败不会导致构建失败，也不会再重发。
+`name` 是镜像的 repository，`tag` 是构建生成的标签。控制器最多尝试 3 次，并将结果记录为 `Build` 上的 `BuildNotified` 或 `NotifyFailed` Event。通知失败不会导致构建失败。控制器记录 `notifiedAt` 后就不会再发送。如果在写入前崩溃，可能会重复发送通知。
 
 ## 确认结果
 
@@ -41,7 +41,7 @@ Keel 要求 basic auth 时，在该条目中设置 `secretRef`，指向 Build �
 
 ## 用 kubectl 完成相同操作
 
-下面的对象构建 `https://github.com/acme/api`，除了可排序的 tag，还会推送一个 `latest` tag，并在每次构建成功后用 basic auth 通知 Keel。把内容保存为 `api.yaml` 并替换 `<password>`，再用 `kubectl apply -f api.yaml` 应用；如果 Keel 没有配置 basic auth，应用前先去掉 Secret 和 `secretRef`：
+下面的对象构建 `https://github.com/acme/api`，除了可排序的 tag，还会推送一个 `latest` tag，并用 basic auth 将最新一次成功的构建通知 Keel。把内容保存为 `api.yaml` 并替换 `<password>`，再用 `kubectl apply -f api.yaml` 应用；如果 Keel 没有配置 basic auth，应用前先去掉 Secret 和 `secretRef`：
 
 ```yaml
 apiVersion: v1
@@ -76,16 +76,20 @@ spec:
         name: keel-auth
 ```
 
-应用后，按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待构建结束，再读取镜像和通知 Keel 的时间：
+应用后，按[创建第一个 Build](../get-started/first-build.mdx) 中的方法等待构建结束，再查看镜像和控制器结束通知尝试的时间。构建刚结束时，`notifiedAt` 可能仍为空：
 
 ```sh
-kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/api \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build api \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 kubectl -n team-a get build api -o jsonpath='{.status.latestImage}{"\n"}'
-kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.notifiedAt}{"\n"}'
+kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.notifiedAt}{"\n"}'
 kubectl -n team-a events --for build/api
 ```
 
-第二条命令会打印这次构建的名称，把后面命令中的 `api-x7k2p` 换成这个名称；最后一条命令列出的 Event 中会有 `BuildNotified` 或 `NotifyFailed`。Zeabur Builder 不会创建或修改你的 Deployment，要让 Deployment 切换到新 tag，需要靠 Keel 或你的部署工具。
+最后一条命令列出的 Event 中会有 `BuildNotified` 或 `NotifyFailed`。Zeabur Builder 不会创建或修改你的 Deployment，要让 Deployment 切换到新 tag，需要靠 Keel 或你的部署工具。

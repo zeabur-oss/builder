@@ -3,7 +3,7 @@ title: 在建置節點上建置
 description: 用標籤和 taint 留一個節點專門建置，讓建置不佔用執行應用程式的節點。
 ---
 
-預設每次建置最多使用 1 個 CPU 和 1 GiB 記憶體（`buildkitd.resources.limits`）。在節點都不大的叢集上，這些 CPU 和記憶體會分走應用程式能用的部分。如果有一台空出來的機器，可以把它設成建置節點：每個 Namespace 的 buildkitd 和每個建置 Job 都在這台機器上執行，其他工作負載不會排到這裡。建置不再佔用應用程式的 CPU 和記憶體，每個 Namespace 的建置快取也都留在這台機器的磁碟上。
+預設每允許一個建置同時執行，buildkitd 的資源上限就增加 1 個 CPU 和 1 GiB 記憶體（`buildkitd.resources.limits`）。建置 Job 的容器另有資源設定（`jobResources`）。在節點都不大的叢集上，這些 CPU 和記憶體會分走應用程式能用的部分。如果有一台空出來的機器，可以把它設成建置節點：每個 Namespace 的 buildkitd 和每個建置 Job 都在這台機器上執行，沒有相符 toleration 的新 Pod 不會排到這裡。建置不再佔用應用程式的 CPU 和記憶體，每個 Namespace 的建置快取都存放在持久性磁碟區，實際位置取決於 StorageClass。
 
 buildkitd 只會建置所在節點架構的映像檔，所以建置節點的 CPU 架構必須和執行應用程式的節點相同。
 
@@ -13,7 +13,7 @@ buildkitd 只會建置所在節點架構的映像檔，所以建置節點的 CPU
 
 ### 幫節點加上標籤和 taint
 
-taint 讓其他工作負載排不進這個節點，標籤讓建置只排到這個節點，兩者都要設定。只設 toleration，建置還是可能排到任何節點；只設 node selector，建置會因為 taint 而無法在這個節點啟動。
+taint 會讓排程器略過沒有相符 toleration 的新 Pod，標籤讓建置只排到這個節點，兩者都要設定。只設 toleration，建置還是可能排到任何節點；只設 node selector，建置會因為 taint 而無法在這個節點啟動。
 
 ```sh
 kubectl label node build-1 builder.zeabur.com/builds=true

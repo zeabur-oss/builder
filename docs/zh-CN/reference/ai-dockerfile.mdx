@@ -13,7 +13,7 @@ description: 在没有 Dockerfile 的仓库上运行 zeabur-builder-agent，拿�
 
 ### 编译工具并准备 BuildKit
 
-`zeabur-builder-agent` 还没有进入发布版本。在 Zeabur Builder 仓库里进入开发环境并编译：
+`builder-job` 镜像已包含 `zeabur-builder-agent`，目前没有单独发布可执行文件。在 Zeabur Builder 仓库里进入开发环境并编译：
 
 ```sh
 nix develop
@@ -97,7 +97,7 @@ cp ./plan/Dockerfile ./plan/Dockerfile.dockerignore ./my-app/
 
 ## 下次沿用结果
 
-如果没有把 Dockerfile 提交进仓库，下次可以用 `--previous` 指定上次运行的输出目录，目录里要有 `Dockerfile` 和 `Dockerfile.dockerignore`：
+如果没有把 Dockerfile 提交进仓库，下次可以用 `--previous` 指定上次运行的输出目录，目录中需要有可读取的 `Dockerfile`，才能复用上次的 plan。如果要保留原来的排除规则，请同时放入 `Dockerfile.dockerignore`：
 
 ```sh
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
@@ -194,7 +194,7 @@ spec:
 工具会在标准输出打印 Dockerfile，并写入：
 
 - `<out>/Dockerfile`
-- `<out>/Dockerfile.dockerignore`，用的是仓库自带的 Dockerfile 时不写
+- `<out>/Dockerfile.dockerignore`，只有在使用仓库自带的 Dockerfile 且没有可复制的忽略文件内容时，才会省略这个文件
 - `<out>/info.json`
 
 标准输出的最后一行和 `info.json` 相同，其他程序可以直接读取这一行。
@@ -263,10 +263,11 @@ CMD ["node", "server.js"]
 | 项目 | 上限 |
 | --- | --- |
 | 模型调用 | 40 次 |
-| 构建失败 | 4 次 |
+| agent 对话期间的构建失败次数 | 4 次 |
 | 单次构建时长 | 10 分钟 |
-| 整次运行时长 | 20 分钟 |
+| agent 对话时长，不含 `--previous` 或 `--review` 提前试构建的时间 | 20 分钟 |
 | 输入 token | 1,000,000 |
+| 对话大小 | 200 KiB |
 
 ## 模型能读到什么
 
@@ -277,7 +278,7 @@ CMD ["node", "server.js"]
 - `.git`
 - `.env`、`.env.*`，但 `.env.example`、`.env.sample`、`.env.template` 可以读
 - `.npmrc`、`.netrc`、`.pypirc`、`.git-credentials`
-- `*.pem`、`*.key` 和 SSH 密钥
+- 扩展名为 `.pem` 或 `.key`（不区分大小写）的文件，以及文件名以 `id_rsa`、`id_ecdsa` 或 `id_ed25519` 开头的文件
 - `node_modules`、`.venv`、`vendor`、`target` 等依赖目录
 
 每次试构建也会排除同一组凭据文件：Dockerfile 即使写了 `COPY . .`，这些文件也不会进入构建。
@@ -286,4 +287,4 @@ CMD ["node", "server.js"]
 
 试构建只从允许的镜像仓库（registry）拉取镜像，其他镜像、用 `ADD <url>` 下载的文件、Git 源和 `RUN --network=host` 都会被拒绝。工具会忽略 Dockerfile 里的 `# syntax=`，改用 `buildkitd` 内置的 Dockerfile 前端。试构建不会推送镜像。
 
-如果镜像以 root 或用户名运行，试构建会失败。镜像必须以 0 以外的数字 UID 运行，例如 `USER 1000`，才能在受限的 Pod Security 配置（`runAsNonRoot`）下启动。为了读取镜像的用户，工具会从 `buildkitd` 获取镜像，只保留它的配置。
+试构建会检查最终镜像的 `User` 字段是否符合 `runAsNonRoot` 的要求。UID 必须是 1 到 2,147,483,647 之间的数字，否则试构建会失败。你可以使用 `USER 1000`，也可以在 UID 后加上 `:组名`。

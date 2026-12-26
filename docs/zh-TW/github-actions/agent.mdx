@@ -8,7 +8,7 @@ description: 讓模型撰寫或修正 Dockerfile，交給 BuildKit 試建，再�
 Agent 會讀取原始碼、撰寫 Dockerfile，再交給 BuildKit 試建。它寫出的 Dockerfile 有兩種用法：
 
 - **審閱模式**（建議）：排程工作流程定期確認根目錄的 Dockerfile 還能建置。建置失敗時，Agent 會根據錯誤修正。沒有 Dockerfile 時，Agent 會寫一份。新的 Dockerfile 會以 Pull Request 送出。合併前不會發佈任何東西，合併後由一般工作流程建置，不再呼叫模型。
-- **Agent 模式**：發佈工作流程直接撰寫 Dockerfile 並立即發佈映像檔，沒有經過審閱。
+- **Agent 模式**會優先使用根目錄的 Dockerfile。沒有時，會直接用模型產生的 Dockerfile 建置並發佈映像檔，不經審閱。
 
 ## 設定模型
 
@@ -42,7 +42,7 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-在 **Settings → Actions → General** 允許 GitHub Actions 建立 Pull Request。每次執行都會用 Agent 的規則試建根目錄的 Dockerfile：使用允許的 registry 中的官方映像檔、不使用 `RUN --network`，且最後階段不以 root 執行。能夠建置時不會呼叫模型，執行結果為 `review: passed`。否則 Agent 會修正它，並從 `zeabur/dockerfile` 分支開啟或更新一個 Pull Request，內含 `Dockerfile` 和 `Dockerfile.dockerignore`。合併前請仔細審閱：Dockerfile 會在建置時執行指令，也決定映像檔的內容。
+在 **Settings → Actions → General** 允許 GitHub Actions 建立 Pull Request。每次執行都會用 Agent 的規則試建根目錄的 Dockerfile：只使用來自允許的 registry 的映像檔、不使用 `RUN --network=host`，且最終映像檔須以 1 到 2147483647 之間的數字 UID 執行。能夠建置時不會呼叫模型，執行結果為 `review: passed`。否則 Agent 會修正它，並從 `zeabur/dockerfile` 分支開啟或更新一個 Pull Request，內含 `Dockerfile` 和 `Dockerfile.dockerignore`。合併前請仔細審閱：Dockerfile 會在建置時執行指令，也決定映像檔的內容。
 
 工作流程權杖無法觸發其他工作流程，所以 CI 不會在這個 Pull Request 上執行。如果需要，請把 GitHub App 權杖或具備 contents 和 pull requests 寫入權限的 fine-grained 權杖傳入 `token` 密鑰。要改用其他分支名稱，請設定 `branch`。
 
@@ -81,7 +81,7 @@ jobs:
 
 <Callout type="warn">
 
-Agent 模式發佈的映像檔來自沒有人審閱過的 Dockerfile。模型可能寫出把憑證複製進映像層、在建置時執行非預期指令，或開放錯誤連接埠的 Dockerfile。每次執行都會重新呼叫模型，同一個 commit 可能產生不同的映像檔。成功後也會更新一般工作流程使用的同一個 `latest` 標籤。除非能接受這些風險，否則請使用審閱模式。
+儲存庫根目錄沒有 Dockerfile 時，Agent 模式會直接用模型產生的 Dockerfile 建置並發佈映像檔，跳過審閱。這份 Dockerfile 可能把認證檔複製到映像檔、執行非預期的指令，或開放錯誤的連接埠。每次建置都會重新呼叫模型，因此同一個 commit 可能產生不同的映像檔。建置成功後，會更新一般工作流程使用的 `latest` 標籤。若要先檢查 Dockerfile，請使用審閱模式。
 
 </Callout>
 
@@ -89,8 +89,8 @@ Agent 模式發佈的映像檔來自沒有人審閱過的 Dockerfile。模型可
 
 ```yaml
 name: Publish app with the AI builder
-# Publishes an image built from a Dockerfile the model writes, which no one reviews.
-# review-dockerfile.yml proposes it as a pull request instead.
+# 根目錄沒有 Dockerfile 時，會直接用模型產生的 Dockerfile 建置並發佈映像檔。
+# 若要先在 PR 中審閱，請使用 review-dockerfile.yml。
 on:
   workflow_dispatch:
 
@@ -110,12 +110,12 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-開啟 **Actions → Publish app with the AI builder → Run workflow**。每次執行分成兩段：
+開啟 **Actions → Publish app with the AI builder → Run workflow**，選擇預設分支。每次執行分成兩段：
 
 1. **規劃**：根目錄已有 Dockerfile 時直接使用，不呼叫模型。沒有的話，Agent 會撰寫一份並試建。Agent 寫不出能建置的 Dockerfile 時，執行就會失敗，不會發佈任何東西。
 2. **建置與發佈**：規劃成功後，流程和 Dockerfile 模式相同。用這份 Dockerfile 建置映像檔，再發佈到 GHCR。
 
-Agent 寫的 Dockerfile 會顯示在 job summary。把它提交到儲存庫，之後的執行就會直接使用，不再呼叫模型。
+如果 Agent 有撰寫 Dockerfile，你可以在工作摘要中看到它。把 `Dockerfile` 提交到儲存庫根目錄。如果有附上 `Dockerfile.dockerignore`，也請一起提交。之後的建置會沿用相同的忽略規則，不再呼叫模型。
 
 ## 交給 Agent 調整工作流程
 
