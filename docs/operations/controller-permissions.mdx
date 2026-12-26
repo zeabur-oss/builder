@@ -108,4 +108,4 @@ kubectl edit validatingadmissionpolicy builder-zeabur-builder-jobs
 
 ## Use a custom ClusterBuilder
 
-If a custom ClusterBuilder uses a different planner image, you must add that image to `admissionPolicy.extraImages`.
+If a custom ClusterBuilder names another Railpack image in `spec.railpack.image`, add that image to `admissionPolicy.extraImages`. The AI builder always runs in `jobImage`, so it needs no entry.

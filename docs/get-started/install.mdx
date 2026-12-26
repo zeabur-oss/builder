@@ -16,7 +16,7 @@ Use the Helm chart to install the controller, CRDs, `dockerfile` and `railpack` 
 - Prepare a cluster running Kubernetes 1.33 or later so buildkitd can use user namespaces.
 - Use a CNI that enforces NetworkPolicy.
 - Prepare a container registry.
-- Reserve disk space on the nodes for each Namespace's build cache. The default is 20 GiB.
+- Reserve disk space on the nodes for each Namespace's build cache. The default is 20 GiB, and `buildkitd.cacheSize` changes it.
 - buildkitd runs in a user namespace with the `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` capabilities and no seccomp or AppArmor profile. Its Namespace must allow the `privileged` Pod Security level.
 
 Check the cluster version:
@@ -139,7 +139,14 @@ Check the installation the same way as above.
 
 ## Upgrade CRDs
 
-Helm doesn't upgrade CRDs. Before running `helm upgrade`, apply `crds/crds.yaml` from the new chart version.
+Helm doesn't upgrade CRDs. Before running `helm upgrade`, apply `crds/crds.yaml` from the new chart version:
+
+```sh
+helm show crds oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
+  | kubectl apply --server-side --force-conflicts -f -
+```
+
+If you turned the AI builder on in the chart of v0.3, follow [Keep the AI builder when you upgrade to v0.4](../operations/upgrade-ai-builder.mdx).
 
 ## Install in a test cluster
 
