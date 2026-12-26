@@ -235,7 +235,7 @@ mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 | run 停在 `ModelKeyMissing` 等待，訊息說找不到 Secret、鍵或 ServiceAccount | 在 Build 所在的 Namespace 建立它，或補上鍵。補好後 run 會自己開始，等待時不會建立 Job。 |
 | run 以 `InfraError` 失敗，訊息提到 `admissionPolicy.extraAudiences` | 把 `tokenExchange` 的 `audience` 加進[這個 chart 設定值](#其他權杖端點)，再開始新的 run。 |
 | run 以 `PlanFailed` 失敗 | 從 `status.plan.stopped` 看停止原因，從 `status.message` 看要怎麼處理。 |
-| `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 檢查金鑰或工作負載身分聯合設定，以及 `status.message`。金鑰或服務帳戶權杖缺少或被拒絕是 `ModelKeyMissing`；模型 API 拒絕要求或要求失敗是 `ModelFailed`。 |
+| `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 檢查金鑰或工作負載身分聯合設定，以及 `status.message`。`ModelKeyMissing` 代表缺少金鑰，或服務帳戶權杖缺少或被拒絕。`ModelFailed` 代表模型 API 拒絕要求（例如金鑰錯誤），或要求失敗。 |
 | `stopped` 是 `SeveralApps` | 在 `spec.source.contextDir` 指定應用程式所在的資料夾。 |
 | `stopped` 是 `NeedsBuildVariable` | 在 `spec.env` 設定 `status.message` 指出的變數。agent 的試建置會以 secret 拿到這個變數，下一次執行就能寫完 Dockerfile。 |
 | `stopped` 是 `NoAppFound`、`NeedsPrivateDependency` 或 `UnsupportedPlatform` | `status.message` 會說明應用程式、私有相依套件或平台需要什麼。 |

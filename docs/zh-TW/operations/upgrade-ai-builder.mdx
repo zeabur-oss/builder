@@ -46,7 +46,9 @@ helm show crds oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version
 kubectl explain clusterbuilder.spec.agent.image
 ```
 
-接著馬上做下一步。升級完成之前，v0.3 讀不到名為 `agent` 的 ClusterBuilder，新的 AI 建置不會開始。
+API 伺服器需要幾秒才會更新。如果指令還會印出這個欄位，稍等一下再執行一次。
+
+接著馬上做下一步。升級完成之前，v0.3 讀不到名為 `agent` 的 ClusterBuilder，新的 AI 建置不會開始，其他建置照常執行。
 
 </Step>
 

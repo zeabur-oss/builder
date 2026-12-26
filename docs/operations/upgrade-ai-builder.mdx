@@ -46,7 +46,9 @@ Check it. The command must fail with `field "image" does not exist`:
 kubectl explain clusterbuilder.spec.agent.image
 ```
 
-Go on with the next step right away. Until then, v0.3 can't read the ClusterBuilder `agent`, and new AI builds don't start.
+The API server needs a few seconds. While the command still prints the field, run it again.
+
+Go on with the next step right away. Until then, v0.3 can't read the ClusterBuilder `agent`, and new AI builds don't start. Other builds go on.
 
 </Step>
 
