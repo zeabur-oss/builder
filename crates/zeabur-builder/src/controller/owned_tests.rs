@@ -689,12 +689,16 @@ async fn a_job_the_admission_policy_denies_ends_with_the_servers_message() {
     }))
     .unwrap();
     world.fault(Method::POST, "/jobs", Fault::Invalid);
-    let denied = create_job(&world.api(), &job).await.unwrap();
+    let denied = create_job(&world.ctx, &world.namespace, &job)
+        .await
+        .unwrap();
     assert_eq!(denied, Err("Invalid".to_owned()));
 
     world.fault(Method::POST, "/jobs", Fault::Refuse);
     assert!(
-        create_job(&world.api(), &job).await.is_err(),
+        create_job(&world.ctx, &world.namespace, &job)
+            .await
+            .is_err(),
         "a failure of the API server is retried"
     );
 }

@@ -1391,8 +1391,12 @@ where
 
 /// Creates the run's Job, or says why kube-apiserver takes no such Job. The chart's admission
 /// policy also refuses a Job with a 422.
-async fn create_job(api: &Api<Job>, job: &Job) -> Result<Result<(), String>, ControllerError> {
-    match write::create_once(api, job).await {
+async fn create_job(
+    ctx: &Context,
+    namespace: &str,
+    job: &Job,
+) -> Result<Result<(), String>, ControllerError> {
+    match write::create_once(&Api::namespaced(ctx.client.clone(), namespace), job).await {
         Ok(_) => Ok(Ok(())),
         Err(kube::Error::Api(refusal)) if refusal.is_invalid() => Ok(Err(refusal.message)),
         Err(e) => Err(e.into()),
@@ -1776,8 +1780,7 @@ async fn start(
         Ok(job) => job,
         Err(e) => return finish(ctx, run, run_failed(Reason::InfraError, e.to_string())).await,
     };
-    if let Err(message) = create_job(&Api::namespaced(ctx.client.clone(), &namespace), &job).await?
-    {
+    if let Err(message) = create_job(ctx, &namespace, &job).await? {
         return finish(ctx, run, run_failed(Reason::InfraError, message)).await;
     }
     job_created(ctx, run, status, &woken.pod, tags).await?;
