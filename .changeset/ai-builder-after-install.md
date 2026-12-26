@@ -8,4 +8,6 @@ The chart no longer creates the ClusterBuilder `agent`: you create and edit it w
 
 The field `spec.agent.image` is gone. The AI builder always runs in the job image of the installed version. Remove the field from ClusterBuilder manifests you keep in Git.
 
+An AI builder that signs in with `tokenExchange` can start its runs: add its `audience` to the new value `admissionPolicy.extraAudiences`. A run whose Job the cluster refuses now fails with the reason, instead of waiting with none.
+
 The values `buildkitd.cacheSize` and `buildkitd.storageClass` set the size and the StorageClass of each Namespace's build cache. A flag in `extraArgs` replaces the same flag from the other values; before, the controller did not start when a flag was there twice.

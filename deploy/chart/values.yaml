@@ -49,6 +49,11 @@ admissionPolicy:
   # Images a build Job may run besides jobImage and railpackImage: the spec.railpack.image of a
   # ClusterBuilder of your own.
   extraImages: []
+  # Audiences of the service account tokens a build Job may mount, besides Anthropic's and OpenAI's:
+  # the audience of a ClusterBuilder that signs in to its model with tokenExchange, such as
+  # api://AzureADTokenExchange. Never list one that the cluster's API server accepts
+  # (--api-audiences, by default its --service-account-issuer): a run could then use that API.
+  extraAudiences: []
   # Namespaces where the controller may not create Jobs, besides kube-*, this namespace and the
   # registry's namespaces.
   extraDeniedNamespaces: []

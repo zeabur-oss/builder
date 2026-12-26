@@ -15,13 +15,13 @@ description: 仓库没有 Dockerfile、Railpack 也构建不了时，启用 AI �
 
 ### 创建存放模型 API 密钥的 Secret
 
-从模型提供商获取 API 密钥，保存为 `./model-key`。请为 AI 构建器单独申请一个密钥并设置消费上限，不要和其他应用共用。下面以 Anthropic 为例，在 Zeabur Builder 所在的 `builder-system` Namespace 创建 Secret：
+从模型提供商获取 API 密钥，保存为 `./model-key`。请为 AI 构建器单独申请一个密钥并设置消费上限，不要和其他应用共用。下面以 Anthropic 为例，在 Build 所在的 `team-a` Namespace 创建 Secret：
 
 ```sh
-kubectl -n builder-system create secret generic model --from-file=anthropic=./model-key
+kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-所有 Namespace 共用这一个 Secret。AI 构建运行期间，能在 Build 所在的 Namespace 读取 Secret 或打开 shell 的人，都能读到这个密钥。
+每个有 Build 使用 `agent` 构建器的 Namespace 都需要这个 Secret，名称要相同。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
 
 </Step>
 
@@ -131,6 +131,15 @@ spec:
 - `subjectField`：放服务账号令牌的表单字段。
 - `form`：其他表单字段，原样发送。ClusterBuilder 不是 Secret，所以 `form` 中不要放任何机密。
 
+chart 只允许构建 Job 挂载用于 Anthropic 和 OpenAI 的令牌。把你的 `audience` 加进 chart values，再运行 `helm upgrade`：
+
+```yaml
+admissionPolicy:
+  extraAudiences: [api://AzureADTokenExchange]
+```
+
+不要填写集群 API 服务器接受的 audience，否则 run 能用这个令牌访问 Kubernetes API。
+
 模型 API 必须接受以 `Authorization: Bearer` 发送的访问令牌。Azure OpenAI 配合 Microsoft Entra ID 时，在应用注册中添加联合凭据，填入集群的 issuer、subject `system:serviceaccount:<namespace>:builder-agent` 和 audience `api://AzureADTokenExchange`。Entra 必须能访问 issuer 的发现文档。在资源上给这个应用 Cognitive Services OpenAI User 角色。再设置 `spec.agent.model`：
 
 ```yaml
@@ -223,7 +232,8 @@ mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 
 | 看到的情况 | 接下来怎么做 |
 | --- | --- |
-| run 停在 `ModelKeyMissing` 等待，消息说找不到 Secret、键或 ServiceAccount | Secret 或键要补在 Zeabur Builder 的 Namespace，ServiceAccount 则创建在 Build 所在的 Namespace。补好后 run 会自己开始，等待时不会创建 Job。 |
+| run 停在 `ModelKeyMissing` 等待，消息说找不到 Secret、键或 ServiceAccount | 在 Build 所在的 Namespace 创建它，或补上键。补好后 run 会自己开始，等待时不会创建 Job。 |
+| run 以 `InfraError` 失败，消息提到 `admissionPolicy.extraAudiences` | 把 `tokenExchange` 的 `audience` 加进[这个 chart 配置值](#其他令牌端点)，再开始新的 run。 |
 | run 以 `PlanFailed` 失败 | 从 `status.plan.stopped` 看停止原因，从 `status.message` 看怎么处理。 |
 | `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 检查密钥或工作负载身份联合配置，以及 `status.message`。密钥或服务账号令牌缺失或被拒绝是 `ModelKeyMissing`；模型 API 拒绝请求或请求失败是 `ModelFailed`。 |
 | `stopped` 是 `SeveralApps` | 在 `spec.source.contextDir` 指定应用所在的目录。 |

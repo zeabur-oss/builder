@@ -1,9 +1,9 @@
 ---
 title: 升級到 v0.4 時保留 AI 建置器
-description: 從 v0.4 起，Helm chart 不再建立 AI 建置器。先保留現有的 ClusterBuilder、搬好金鑰，再升級。
+description: 從 v0.4 起，Helm chart 不再建立 AI 建置器。升級時保留現有的 ClusterBuilder。
 ---
 
-v0.3 的 chart 會依照 `agent` 設定值建立名為 `agent` 的 ClusterBuilder，從 v0.4 起改由你自己建立和修改。新版 chart 裡沒有這個物件，Helm 升級時就會把它刪除，所以只要 `agent.enabled` 還是 `true`，`helm upgrade` 就會停下來。照著以下步驟做，就能保留它。
+v0.3 的 chart 會依照 `agent` 設定值建立名為 `agent` 的 ClusterBuilder，從 v0.4 起改由你自己建立和修改。新版 chart 裡沒有這個物件，Helm 升級時就會把它刪除，所以只要 `agent.enabled` 還是 `true`，`helm upgrade` 就會停下來。照著以下步驟做，就能保留它。存放模型 API 金鑰的 Secret 不必更動。
 
 這個指令在 `agent` 底下顯示 `enabled: true` 時，才需要看這一頁：
 
@@ -28,33 +28,6 @@ kubectl annotate clusterbuilder agent helm.sh/resource-policy=keep
 ```sh
 kubectl get clusterbuilder agent -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
 ```
-
-</Step>
-
-<Step>
-
-### 把金鑰複製到 Zeabur Builder 的 Namespace
-
-從 v0.4 起，金鑰只放在 Zeabur Builder 所在 Namespace 的一份 Secret 裡。先查出 Secret 的名稱和鍵：
-
-```sh
-kubectl get clusterbuilder agent -o jsonpath='{.spec.agent.model.auth.apiKey}'
-```
-
-如果沒有印出任何內容，代表 AI 建置器用服務帳戶權杖登入，直接做下一步。否則從已有 Secret 的 Namespace 複製過來。以下範例的 Secret 是 `team-a` 裡的 `model`，鍵是 `anthropic`：
-
-```sh
-kubectl -n team-a get secret model -o jsonpath='{.data.anthropic}' | base64 -d \
-  | kubectl -n builder-system create secret generic model --from-file=anthropic=/dev/stdin
-```
-
-確認結果，輸出會列出這個鍵和大小，例如 `anthropic:  108 bytes`：
-
-```sh
-kubectl -n builder-system describe secret model
-```
-
-完成最後一步後，如果沒有其他用途，就可以刪除各個 Build 所在 Namespace 裡的 Secret。
 
 </Step>
 
@@ -122,7 +95,7 @@ kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=
 kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
 ```
 
-新的 run 的 `Phase` 會變成 `Planning`。如果停在 `ModelKeyMissing`，請檢查第 2 步的 Secret。建置完成後移除 annotation，之後的 run 就會沿用這份 Dockerfile：
+新的 run 的 `Phase` 會變成 `Planning`。如果停在 `ModelKeyMissing`，訊息會指出 Build 所在的 Namespace 缺少哪個 Secret。建置完成後移除 annotation，之後的 run 就會沿用這份 Dockerfile：
 
 ```sh
 kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-

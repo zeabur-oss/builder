@@ -1,9 +1,9 @@
 ---
 title: Keep the AI builder when you upgrade to v0.4
-description: From v0.4 the Helm chart no longer creates the AI builder. Keep the ClusterBuilder you have, move its key, and upgrade without losing it.
+description: From v0.4 the Helm chart no longer creates the AI builder. Keep the ClusterBuilder you have when you upgrade.
 ---
 
-The chart of v0.3 created the ClusterBuilder `agent` from the value `agent`. From v0.4 you create and edit it yourself. If Helm finds it missing from the new chart, it deletes it, so `helm upgrade` stops while `agent.enabled` is `true`. These steps keep it.
+The chart of v0.3 created the ClusterBuilder `agent` from the value `agent`. From v0.4 you create and edit it yourself. If Helm finds it missing from the new chart, it deletes it, so `helm upgrade` stops while `agent.enabled` is `true`. These steps keep it. The Secrets with the model's API key stay as they are.
 
 You need this page only when this command shows `enabled: true` under `agent`:
 
@@ -28,33 +28,6 @@ Check it. The command prints `keep`:
 ```sh
 kubectl get clusterbuilder agent -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
 ```
-
-</Step>
-
-<Step>
-
-### Copy the key into Zeabur Builder's Namespace
-
-From v0.4 the key is in one Secret in Zeabur Builder's Namespace. Read the Secret's name and key:
-
-```sh
-kubectl get clusterbuilder agent -o jsonpath='{.spec.agent.model.auth.apiKey}'
-```
-
-If the command prints nothing, the AI builder signs in with a service account token: go to the next step. Otherwise copy the Secret from a Namespace that has it. This example has the Secret `model` with the key `anthropic` in `team-a`:
-
-```sh
-kubectl -n team-a get secret model -o jsonpath='{.data.anthropic}' | base64 -d \
-  | kubectl -n builder-system create secret generic model --from-file=anthropic=/dev/stdin
-```
-
-Check it. The output lists the key with its size, such as `anthropic:  108 bytes`:
-
-```sh
-kubectl -n builder-system describe secret model
-```
-
-After the last step, delete the Secret in each Namespace with Builds, if nothing else uses it.
 
 </Step>
 
@@ -122,7 +95,7 @@ kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=
 kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
 ```
 
-The new run's `Phase` becomes `Planning`. If it waits with `ModelKeyMissing`, check the Secret from step 2. After the run has built, remove the annotation so that later runs reuse the Dockerfile:
+The new run's `Phase` becomes `Planning`. If it waits with `ModelKeyMissing`, its message names the Secret that the Build's Namespace lacks. After the run has built, remove the annotation so that later runs reuse the Dockerfile:
 
 ```sh
 kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-

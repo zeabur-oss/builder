@@ -95,6 +95,17 @@ if [[ $(rg -o -- '--buildkitd-cache-size=\S+' <<<"$cache" | paste -sd, -) \
   exit 1
 fi
 
+providers="'https://api.anthropic.com', 'https://api.openai.com/v1'"
+audiences=$(helm template builder "$chart" "${base[@]}" \
+  --set 'admissionPolicy.extraAudiences[0]=api://AzureADTokenExchange')
+require "$audiences" "extra audience" \
+  "serviceAccountToken.audience in \\[$providers, 'api://AzureADTokenExchange'\\]"
+# --reuse-values from a chart without the value.
+reused=$(helm template builder "$chart" "${base[@]}" --set admissionPolicy.extraAudiences=null)
+for rendered in "$plain" "$reused"; do
+  require "$rendered" "no extra audience" "serviceAccountToken.audience in \\[$providers\\]"
+done
+
 digest=sha256:$(printf '0%.0s' {1..64})
 pinned=$(helm template builder "$chart" "${base[@]}" --set image.digest="$digest" \
   --set jobImage.digest="$digest" --set railpackImage.digest="$digest" \

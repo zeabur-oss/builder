@@ -15,13 +15,13 @@ Setup takes three steps: save the key, create the ClusterBuilder `agent`, and se
 
 ### Create the Secret with the model API key
 
-Get an API key from your model provider and save it as `./model-key`. Use a key of its own with a spending limit, not one that other apps share. This example uses Anthropic and `builder-system`, the Namespace of Zeabur Builder:
+Get an API key from your model provider and save it as `./model-key`. Use a key of its own with a spending limit, not one that other apps share. This example uses Anthropic and the `team-a` Namespace, where the Build lives:
 
 ```sh
-kubectl -n builder-system create secret generic model --from-file=anthropic=./model-key
+kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-This one Secret serves every Namespace. While an AI build runs, anyone who may read Secrets or open a shell in the Build's Namespace can read the key.
+Every Namespace with a Build on the `agent` builder needs this Secret, with the same name. Anyone who may read Secrets in one of these Namespaces can read the key.
 
 </Step>
 
@@ -131,6 +131,15 @@ With another provider, `tokenExchange` sends the service account token to any OA
 - `subjectField`: the form field that carries the service account token.
 - `form`: the other form fields, sent as they are. The ClusterBuilder is not a Secret, so put no secret in `form`.
 
+The chart lets build Jobs mount tokens only for Anthropic and OpenAI. Add your `audience` to your chart values and run `helm upgrade`:
+
+```yaml
+admissionPolicy:
+  extraAudiences: [api://AzureADTokenExchange]
+```
+
+Never list an audience that the cluster's API server accepts, or a run could use the Kubernetes API with its token.
+
 The model API must accept the access token as `Authorization: Bearer`. For Azure OpenAI with Microsoft Entra ID, add a federated credential to an app registration with the cluster's issuer, the subject `system:serviceaccount:<namespace>:builder-agent` and the audience `api://AzureADTokenExchange`. Entra must reach the issuer's discovery document. Give the app the role Cognitive Services OpenAI User on the resource. Then set `spec.agent.model`:
 
 ```yaml
@@ -223,7 +232,8 @@ Commit both `plan/Dockerfile` and `plan/Dockerfile.dockerignore` to the reposito
 
 | What you see | What to do |
 | --- | --- |
-| The run waits with `ModelKeyMissing`, and its message names a missing Secret, key or ServiceAccount. | Create the Secret or add the key in Zeabur Builder's Namespace, or create the ServiceAccount in the Build's Namespace. The run starts by itself; no Job is created while it waits. |
+| The run waits with `ModelKeyMissing`, and its message names a missing Secret, key or ServiceAccount. | Create it, or add the key, in the Build's Namespace. The run starts by itself; no Job is created while it waits. |
+| The run fails with `InfraError`, and its message names `admissionPolicy.extraAudiences`. | Add the `audience` of `tokenExchange` to [that chart value](#another-token-endpoint), then start a new run. |
 | The run fails with `PlanFailed`. | Read `status.plan.stopped` for the reason and `status.message` for what to do. |
 | `stopped` is `ModelKeyMissing` or `ModelFailed`. | Check the key or the federation, and `status.message`. A missing or refused key or service account token is `ModelKeyMissing`; a refused or failed request to the model API is `ModelFailed`. |
 | `stopped` is `SeveralApps`. | Set the app's folder in `spec.source.contextDir`. |

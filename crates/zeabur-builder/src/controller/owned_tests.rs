@@ -1,6 +1,7 @@
 //! What the controller deletes: only repositories an earlier `Build` of the name pushed to, and
-//! only the Job of the run it cancels. Each scenario runs against an in-memory API server. Those
-//! that need no refused request also run against a real one.
+//! only the Job of the run it cancels. Also what it does when the API server refuses a Job. Each
+//! scenario runs against an in-memory API server. Those that need no refused request also run
+//! against a real one.
 #![expect(
     clippy::disallowed_types,
     reason = "the fake API server stores objects of any kind"
@@ -36,6 +37,8 @@ fn lock<T>(shared: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 enum Fault {
     /// It is answered with a 500.
     Refuse,
+    /// It is answered with a 422, as when an admission policy denies it.
+    Invalid,
     /// Another object of the name takes the place of the stored one just before it.
     Replace,
 }
@@ -111,6 +114,7 @@ impl Cluster {
             .take_if(|(m, end, _)| m == method && path.ends_with(end.as_str()));
         match fault {
             Some((.., Fault::Refuse)) => return failure(500, "InternalError"),
+            Some((.., Fault::Invalid)) => return failure(422, "Invalid"),
             Some((.., Fault::Replace)) => {
                 if let Some(object) = self.objects.get_mut(path) {
                     object["metadata"]["uid"] = json!("another");
@@ -675,6 +679,24 @@ async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
     assert!(!world.has_job(&run).await);
     assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
     assert_eq!(world.runs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_job_the_admission_policy_denies_ends_with_the_servers_message() {
+    let world = World::in_memory().await;
+    let job: Job = serde_json::from_value(json!({
+        "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": NAME},
+    }))
+    .unwrap();
+    world.fault(Method::POST, "/jobs", Fault::Invalid);
+    let denied = create_job(&world.api(), &job).await.unwrap();
+    assert_eq!(denied, Err("Invalid".to_owned()));
+
+    world.fault(Method::POST, "/jobs", Fault::Refuse);
+    assert!(
+        create_job(&world.api(), &job).await.is_err(),
+        "a failure of the API server is retried"
+    );
 }
 
 /// Runs `scenario` in a namespace of its own, which it deletes afterwards.

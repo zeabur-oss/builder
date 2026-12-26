@@ -1389,6 +1389,16 @@ where
     Ok(())
 }
 
+/// Creates the run's Job, or says why kube-apiserver takes no such Job. The chart's admission
+/// policy also refuses a Job with a 422.
+async fn create_job(api: &Api<Job>, job: &Job) -> Result<Result<(), String>, ControllerError> {
+    match write::create_once(api, job).await {
+        Ok(_) => Ok(Ok(())),
+        Err(kube::Error::Api(refusal)) if refusal.is_invalid() => Ok(Err(refusal.message)),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The namespace's limits: the controller's, as its annotations change them.
 async fn namespace_limits(
     ctx: &Context,
@@ -1766,7 +1776,10 @@ async fn start(
         Ok(job) => job,
         Err(e) => return finish(ctx, run, run_failed(Reason::InfraError, e.to_string())).await,
     };
-    create_if_missing(&Api::namespaced(ctx.client.clone(), &namespace), &job).await?;
+    if let Err(message) = create_job(&Api::namespaced(ctx.client.clone(), &namespace), &job).await?
+    {
+        return finish(ctx, run, run_failed(Reason::InfraError, message)).await;
+    }
     job_created(ctx, run, status, &woken.pod, tags).await?;
     record_clamps(ctx, run, &limits).await;
     tracing::info!(buildrun = %name, namespace = %namespace, buildkitd = %woken.pod, image = %image, "job created");

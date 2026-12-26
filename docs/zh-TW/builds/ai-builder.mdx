@@ -15,13 +15,13 @@ description: 儲存庫沒有 Dockerfile、Railpack 也建置不了時，啟用 A
 
 ### 建立存放模型 API 金鑰的 Secret
 
-向模型供應商取得 API 金鑰，存成 `./model-key`。請為 AI 建置器單獨申請一把金鑰並設定花費上限，不要和其他應用程式共用。以下以 Anthropic 為例，在 Zeabur Builder 所在的 `builder-system` Namespace 建立 Secret：
+向模型供應商取得 API 金鑰，存成 `./model-key`。請為 AI 建置器單獨申請一把金鑰並設定花費上限，不要和其他應用程式共用。以下以 Anthropic 為例，在 Build 所在的 `team-a` Namespace 建立 Secret：
 
 ```sh
-kubectl -n builder-system create secret generic model --from-file=anthropic=./model-key
+kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-所有 Namespace 共用這一份 Secret。AI 建置執行期間，能在 Build 所在的 Namespace 讀取 Secret 或開啟 shell 的人，都讀得到這把金鑰。
+每個有 Build 使用 `agent` 建置器的 Namespace 都需要這份 Secret，名稱要相同。能讀取這些 Namespace 裡 Secret 的人，都讀得到這把金鑰。
 
 </Step>
 
@@ -131,6 +131,15 @@ spec:
 - `subjectField`：放服務帳戶權杖的表單欄位。
 - `form`：其他表單欄位，原樣送出。ClusterBuilder 不是 Secret，所以 `form` 裡不要放任何機密。
 
+chart 只允許建置 Job 掛載給 Anthropic 和 OpenAI 的權杖。把你的 `audience` 加進 chart values，再執行 `helm upgrade`：
+
+```yaml
+admissionPolicy:
+  extraAudiences: [api://AzureADTokenExchange]
+```
+
+不要填入叢集 API 伺服器接受的 audience，否則 run 能用這個權杖存取 Kubernetes API。
+
 模型 API 必須接受以 `Authorization: Bearer` 送出的存取權杖。Azure OpenAI 搭配 Microsoft Entra ID 時，在應用程式註冊加上同盟認證，填入叢集的 issuer、subject `system:serviceaccount:<namespace>:builder-agent` 與 audience `api://AzureADTokenExchange`。Entra 必須連得到 issuer 的探索文件。在資源上給這個應用程式 Cognitive Services OpenAI User 角色。再設定 `spec.agent.model`：
 
 ```yaml
@@ -223,7 +232,8 @@ mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 
 | 看到的情況 | 接著怎麼做 |
 | --- | --- |
-| run 停在 `ModelKeyMissing` 等待，訊息說找不到 Secret、鍵或 ServiceAccount | Secret 或鍵要補在 Zeabur Builder 的 Namespace，ServiceAccount 則建立在 Build 所在的 Namespace。補好後 run 會自己開始，等待時不會建立 Job。 |
+| run 停在 `ModelKeyMissing` 等待，訊息說找不到 Secret、鍵或 ServiceAccount | 在 Build 所在的 Namespace 建立它，或補上鍵。補好後 run 會自己開始，等待時不會建立 Job。 |
+| run 以 `InfraError` 失敗，訊息提到 `admissionPolicy.extraAudiences` | 把 `tokenExchange` 的 `audience` 加進[這個 chart 設定值](#其他權杖端點)，再開始新的 run。 |
 | run 以 `PlanFailed` 失敗 | 從 `status.plan.stopped` 看停止原因，從 `status.message` 看要怎麼處理。 |
 | `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 檢查金鑰或工作負載身分聯合設定，以及 `status.message`。金鑰或服務帳戶權杖缺少或被拒絕是 `ModelKeyMissing`；模型 API 拒絕要求或要求失敗是 `ModelFailed`。 |
 | `stopped` 是 `SeveralApps` | 在 `spec.source.contextDir` 指定應用程式所在的資料夾。 |

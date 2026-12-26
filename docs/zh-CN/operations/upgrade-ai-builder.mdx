@@ -1,9 +1,9 @@
 ---
 title: 升级到 v0.4 时保留 AI 构建器
-description: 从 v0.4 起，Helm chart 不再创建 AI 构建器。先保留现有的 ClusterBuilder、迁移密钥，再升级。
+description: 从 v0.4 起，Helm chart 不再创建 AI 构建器。升级时保留现有的 ClusterBuilder。
 ---
 
-v0.3 的 chart 会按照 `agent` 配置值创建名为 `agent` 的 ClusterBuilder，从 v0.4 起改由你自己创建和修改。新版 chart 里没有这个对象，Helm 升级时就会把它删除，所以只要 `agent.enabled` 还是 `true`，`helm upgrade` 就会停下来。按照下面的步骤操作，就能保留它。
+v0.3 的 chart 会按照 `agent` 配置值创建名为 `agent` 的 ClusterBuilder，从 v0.4 起改由你自己创建和修改。新版 chart 里没有这个对象，Helm 升级时就会把它删除，所以只要 `agent.enabled` 还是 `true`，`helm upgrade` 就会停下来。按照下面的步骤操作，就能保留它。存放模型 API 密钥的 Secret 不必改动。
 
 这个命令在 `agent` 下面显示 `enabled: true` 时，才需要看这一页：
 
@@ -28,33 +28,6 @@ kubectl annotate clusterbuilder agent helm.sh/resource-policy=keep
 ```sh
 kubectl get clusterbuilder agent -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
 ```
-
-</Step>
-
-<Step>
-
-### 把密钥复制到 Zeabur Builder 的 Namespace
-
-从 v0.4 起，密钥只放在 Zeabur Builder 所在 Namespace 的一个 Secret 里。先查出 Secret 的名称和键：
-
-```sh
-kubectl get clusterbuilder agent -o jsonpath='{.spec.agent.model.auth.apiKey}'
-```
-
-如果没有输出任何内容，说明 AI 构建器用服务账号令牌登录，直接做下一步。否则从已有 Secret 的 Namespace 复制过来。下面示例的 Secret 是 `team-a` 里的 `model`，键是 `anthropic`：
-
-```sh
-kubectl -n team-a get secret model -o jsonpath='{.data.anthropic}' | base64 -d \
-  | kubectl -n builder-system create secret generic model --from-file=anthropic=/dev/stdin
-```
-
-确认结果，输出会列出这个键和大小，例如 `anthropic:  108 bytes`：
-
-```sh
-kubectl -n builder-system describe secret model
-```
-
-完成最后一步后，如果没有其他用途，就可以删除各个 Build 所在 Namespace 里的 Secret。
 
 </Step>
 
@@ -122,7 +95,7 @@ kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=
 kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
 ```
 
-新的 run 的 `Phase` 会变成 `Planning`。如果停在 `ModelKeyMissing`，请检查第 2 步的 Secret。构建完成后移除 annotation，之后的 run 就会沿用这份 Dockerfile：
+新的 run 的 `Phase` 会变成 `Planning`。如果停在 `ModelKeyMissing`，消息会指出 Build 所在的 Namespace 缺少哪个 Secret。构建完成后移除 annotation，之后的 run 就会沿用这份 Dockerfile：
 
 ```sh
 kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
