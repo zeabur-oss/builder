@@ -72,7 +72,7 @@ kubectl -n registry get secret registry-token-signer
 
 ### 安裝 chart
 
-把 `<version>` 換成 [GitHub Releases](https://github.com/zeabur-oss/builder/releases) 上最新的版本，去掉開頭的 `v`，例如 `0.2.2`：
+把 `<version>` 換成 [GitHub Releases](https://github.com/zeabur-oss/builder/releases) 上最新的版本，去掉開頭的 `v`，例如 `0.4.0`：
 
 ```sh
 helm install builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \

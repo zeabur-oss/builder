@@ -8,7 +8,7 @@ description: 让模型编写或修复 Dockerfile，交给 BuildKit 试构建，�
 Agent 会读取源代码、编写 Dockerfile，并交给 BuildKit 试构建。它写出的 Dockerfile 有两种用法：
 
 - **审阅模式**（推荐）：定时工作流定期检查根目录的 Dockerfile 是否还能构建。构建失败时，Agent 会根据错误修复。没有 Dockerfile 时，Agent 会写一份。新的 Dockerfile 以 Pull Request 提交。合并前不会发布任何内容，合并后由标准工作流构建，不再调用模型。
-- **Agent 模式**：发布工作流直接编写 Dockerfile 并立即发布镜像，不经审阅。
+- **Agent 模式**优先使用根目录中的 Dockerfile。如果没有，就直接用模型生成的 Dockerfile 构建并发布镜像，跳过审阅。
 
 ## 配置模型
 
@@ -42,7 +42,7 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-在 **Settings → Actions → General** 中允许 GitHub Actions 创建 Pull Request。每次运行都会按 Agent 的规则试构建根目录的 Dockerfile：使用允许的仓库中的官方镜像、不使用 `RUN --network`，且最终阶段不以 root 运行。能够构建时不调用模型，结果为 `review: passed`。否则 Agent 会修复它，并从 `zeabur/dockerfile` 分支创建或更新一个 Pull Request，包含 `Dockerfile` 和 `Dockerfile.dockerignore`。合并前请仔细审阅：Dockerfile 会在构建时执行命令，也决定镜像的内容。
+在 **Settings → Actions → General** 中允许 GitHub Actions 创建 Pull Request。每次运行都会按 Agent 的规则试构建根目录的 Dockerfile：只使用来自允许的 registry 的镜像、不使用 `RUN --network=host`，且最终镜像必须以 1 到 2147483647 之间的数字 UID 运行。能够构建时不调用模型，结果为 `review: passed`。否则 Agent 会修复它，并从 `zeabur/dockerfile` 分支创建或更新一个 Pull Request，包含 `Dockerfile` 和 `Dockerfile.dockerignore`。合并前请仔细审阅：Dockerfile 会在构建时执行命令，也决定镜像的内容。
 
 工作流令牌无法触发其他工作流，所以 CI 不会在这个 Pull Request 上运行。如有需要，请把 GitHub App 令牌或具备 contents 和 pull requests 写入权限的 fine-grained 令牌传入 `token` 密钥。要使用其他分支名称，请设置 `branch`。
 
@@ -81,7 +81,7 @@ jobs:
 
 <Callout type="warn">
 
-Agent 模式发布的镜像来自没有人审阅过的 Dockerfile。模型可能写出把凭据复制进镜像层、在构建时执行意外命令，或暴露错误端口的 Dockerfile。每次运行都会重新调用模型，同一个 commit 可能产生不同的镜像。成功后还会更新标准工作流使用的同一个 `latest` 标签。除非能接受这些风险，否则请使用审阅模式。
+仓库根目录没有 Dockerfile 时，Agent 模式会直接用模型生成的 Dockerfile 构建并发布镜像，跳过审阅。这份 Dockerfile 可能将凭据文件复制到镜像中、执行意外命令或暴露错误的端口。每次构建都会重新调用模型，因此同一个提交可能产生不同的镜像。构建成功后，会更新标准工作流使用的 `latest` 标签。如需在发布前检查 Dockerfile，请使用审阅模式。
 
 </Callout>
 
@@ -89,8 +89,8 @@ Agent 模式发布的镜像来自没有人审阅过的 Dockerfile。模型可能
 
 ```yaml
 name: Publish app with the AI builder
-# Publishes an image built from a Dockerfile the model writes, which no one reviews.
-# review-dockerfile.yml proposes it as a pull request instead.
+# 根目录没有 Dockerfile 时，会直接用模型生成的 Dockerfile 构建并发布镜像。
+# 如需先在 PR 中审阅，请使用 review-dockerfile.yml。
 on:
   workflow_dispatch:
 
@@ -110,12 +110,12 @@ jobs:
       model_key: ${{ secrets.BUILDER_MODEL_KEY }}
 ```
 
-打开 **Actions → Publish app with the AI builder → Run workflow**。每次运行分为两个阶段：
+打开 **Actions → Publish app with the AI builder → Run workflow**，选择默认分支。每次运行分为两个阶段：
 
 1. **规划**：根目录已有 Dockerfile 时直接使用，不调用模型。没有的话，Agent 会编写一份并试构建。Agent 写不出能构建的 Dockerfile 时，运行就会失败，不会发布任何内容。
 2. **构建与发布**：规划成功后，流程与 Dockerfile 模式相同。用这份 Dockerfile 构建镜像，再发布到 GHCR。
 
-Agent 写的 Dockerfile 会显示在 job summary 中。把它提交到仓库，之后的运行就会直接使用，不再调用模型。
+如果 Agent 生成了 Dockerfile，你可以在任务摘要中查看。将 `Dockerfile` 提交到仓库根目录。如果还有 `Dockerfile.dockerignore`，请一起提交。后续构建会沿用相同的忽略规则，不再调用模型。
 
 ## 让编程助手调整工作流
 

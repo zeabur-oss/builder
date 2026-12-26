@@ -3,7 +3,7 @@ title: How it works
 description: Learn how Zeabur Builder builds images from Git commits and manages build resources, caching, and isolation.
 ---
 
-Create a `Build` and specify a Git repository and builder. The controller builds an image for each new commit, pushes it to a container registry, and writes the image information to `BuildRun` and `Build`.
+Create a `Build` and specify a Git repository and builder. The controller uses the latest detected commit to build an image when the Build's settings permit, pushes it to a container registry, and writes the image information to `BuildRun` and `Build`.
 
 ## Build process
 
@@ -15,7 +15,7 @@ Create a `Build` and specify a Git repository and builder. The controller builds
 
 The controller uses Git's smart HTTP or SSH protocol to resolve the `Build` ref to a commit.
 
-If you omit `ref`, the controller tracks the repository's default branch and writes the full ref name, such as `refs/heads/main`, to `status.resolvedRef`.
+If you omit `ref`, the controller tracks the repository's default branch and writes the full ref name, such as `refs/heads/main`, to `status.resolvedRef`. If the server advertises `HEAD` without its symbolic target, the controller writes `HEAD` instead.
 
 </Step>
 
@@ -23,7 +23,7 @@ If you omit `ref`, the controller tracks the repository's default branch and wri
 
 ### Create a BuildRun and Job
 
-When the controller finds a new commit, it creates a `BuildRun`, then creates a Job for that build.
+When the controller decides to build a detected commit, it creates a `BuildRun`, then creates a Job for that build.
 
 </Step>
 
@@ -31,9 +31,9 @@ When the controller finds a new commit, it creates a `BuildRun`, then creates a 
 
 ### Run the build
 
-The Job fetches the commit. If the builder provides a planner, the Job runs the planner first, then runs `buildctl` to connect to buildkitd in its Namespace.
+The Job fetches the commit. If the builder needs a plan, the Job runs the planner or restores a saved plan. It then uses `buildctl` to connect to the buildkitd dedicated to the Job's Namespace. By default, buildkitd runs in the controller's Namespace.
 
-The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in buildkitd, isolated from Pods, Services, and nodes.
+The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in buildkitd. Check the [egress policy](./security.mdx) to see which destinations they can reach.
 
 </Step>
 
@@ -41,7 +41,7 @@ The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in b
 
 ### Push the image and record the results
 
-After the build completes, the Job pushes the image to `<registry.host>/<namespace>/<name>` and writes the digest and tags to `BuildRun` and `Build`.
+The Job pushes the image to `spec.output.image`, which defaults to `<registry.host>/<namespace>/<name>`. The controller records the reported digest and tags in `BuildRun.status`. For the most recently created successful run, it uses the first tag and digest to set `Build.status.latestImage`.
 
 The `Build` field `status.latestImage` records the image in the format `<repository>:<tag>@<digest>`.
 
@@ -59,27 +59,27 @@ buildkitd scales to zero after 10 minutes of inactivity.
 
 When you delete the Namespace, Kubernetes garbage collection deletes its buildkitd, cache and CA.
 
-A running buildkitd keeps its settings. If you change the cache size, storage class, build nodes or a Namespace's build limits, the first build after the Namespace's buildkitd has scaled to zero deletes it with its cache and creates it again with the new settings. If Kubernetes rejects the new buildkitd, the build fails with `InfraError` and Kubernetes' message.
+A running buildkitd normally keeps its settings. A registry CA change alone restarts the Pod and preserves the cache. If other settings have also changed and buildkitd no longer trusts the registry CA, the controller can replace the StatefulSet and delete its cache without waiting for it to become idle. If you change the cache size, storage class, build nodes or a Namespace's build limits, the first build after the Namespace's buildkitd has scaled to zero deletes it with its cache and creates it again with the new settings. If the API server rejects the StatefulSet as invalid (HTTP 422), the run fails with `InfraError` and the API server’s message.
 
-While a build waits for buildkitd to start, its message gives the cause, such as a volume that cannot attach or an image that cannot be pulled. If buildkitd is not ready within the time a build may run (1 hour by default), the build fails with `BuildkitdNotStarted`, and the message still gives the cause.
+While a build waits for buildkitd to start, its message gives the cause, such as a volume that cannot attach or an image that cannot be pulled. Once the controller can determine how long buildkitd has been unready, it applies the build deadline (1 hour by default). If that time reaches the deadline, the build fails with `BuildkitdNotStarted` and reports any known cause. If the Pod cannot be scheduled, the build can instead remain pending with `InsufficientResources`.
 
 ## Build permissions and isolation
 
 Each build has one Job. The Job runs `buildctl` and doesn't need privileges.
 
-Each container of the Job requests 128 MiB of memory and may use up to 512 MiB (chart value `jobResources`). `RUN` steps run in buildkitd and count against `buildkitd.resources` instead. If a ClusterBuilder's planner sets `resources`, its `plan` container gets them in place of this memory.
+Each container of the Job requests 128 MiB of memory and may use up to 512 MiB (chart value `jobResources`). `RUN` steps run in buildkitd and count against `buildkitd.resources` instead. When the planner runs, its `plan` container uses the planner's memory settings instead if `resources` specifies a memory request or limit. Restoring a saved plan uses Job memory.
 
-The Namespace annotation `builder.zeabur.com/build-memory`, such as `2Gi`, sets the memory limit of one build on buildkitd and of each container of the Job. If a container of the Job or buildkitd runs out of memory, the build fails with `OutOfMemory`. A raised limit reaches the Job at once, but buildkitd gets it only after it has been idle and is replaced. Until then, the `OutOfMemory` message says that buildkitd still has the old limit.
+Set the Namespace annotation `builder.zeabur.com/build-memory` (for example, `2Gi`). New containers that inherit Job memory use this value up to the cluster ceiling. When buildkitd is replaced after going idle, its shared limit is the capped value times the concurrency limit. On `OutOfMemory`, check the message. If buildkitd still has the old limit, wait for replacement before retrying.
 
 ## Custom resources
 
 Zeabur Builder uses three custom resources: `Build`, `BuildRun`, and `ClusterBuilder`. Their API version is `v1alpha1`.
 
-`Build` specifies the Git repository and builder. The controller creates a `BuildRun` for each new commit to record the build's status and results.
+`Build` specifies the Git repository and builder. The controller creates a `BuildRun` for each build attempt to record the build's status and results.
 
 The status of each `ClusterBuilder` shows the controller's per-build settings, which are the same for every builder: `buildDefaults` (the `requests` and `limits` of one build, each with `cpu` and `memory`), `buildCeiling` (the most CPU and memory one build may get, whatever a Namespace annotation asks; a missing value means no ceiling) and `defaultConcurrentBuilds` (builds a Namespace runs at once unless its annotation sets another number). buildkitd's container asks for the per-build values times the Namespace's concurrent builds.
 
-The controller gives free slots to the oldest waiting builds that fit their namespace limits. A full namespace does not reserve capacity in another namespace.
+Among builds that fit their Namespace limits, the controller first assigns slots to builds that have not returned a slot, oldest first. Builds that returned a slot follow in order of their last release, earliest first. A full namespace does not reserve capacity in another namespace.
 
 ```sh
 kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'

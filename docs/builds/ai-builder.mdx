@@ -1,13 +1,13 @@
 ---
 title: Build with the AI builder
-description: When a repository has no Dockerfile and Railpack can't build it, turn on the AI builder. A model writes a Dockerfile that builds, and later builds reuse it.
+description: When a repository has no Dockerfile and Railpack can't build it, turn on the AI builder. A model writes a Dockerfile that builds, and later builds can reuse it.
 ---
 
-With the AI builder (`builderRef: agent`), a model reads the code, writes a Dockerfile and trial-builds it. Then the run builds and pushes the image as usual. Later runs reuse that Dockerfile and do not call the model.
+With the AI builder (`builderRef: agent`), a model reads the code, writes a Dockerfile and trial-builds it. Then the run builds and pushes the image as usual. Later runs can reuse that Dockerfile without calling the model.
 
-Use `dockerfile` when the repository has a Dockerfile, and `railpack` when Railpack knows its language. Use the AI builder when neither builds it. It needs an API key from a model provider, and each Dockerfile it writes uses tokens.
+Use `dockerfile` when the repository has a Dockerfile, and `railpack` when Railpack knows its language. Use the AI builder when neither builds it. It can use a model provider's API key or exchange a service account token for an access token, and each Dockerfile it writes uses tokens.
 
-Setup takes three steps: save the key, create the ClusterBuilder `agent`, and set the Build's `builderRef` to `agent`. The Zeabur OSS interface can't pick the AI builder yet ([zeabur-oss/zeabur#1021](https://github.com/zeabur-oss/zeabur/issues/1021)), so these steps use `kubectl`. If you turned the AI builder on in the chart of v0.3, [keep it when you upgrade](../operations/upgrade-ai-builder.mdx) instead.
+This example uses `kubectl` and an API key. Once the `agent` ClusterBuilder is ready, you can also select **Build with → Agent** in Zeabur OSS. If you enabled the AI builder in v0.3, [follow the upgrade instructions](../operations/upgrade-ai-builder.mdx).
 
 <Steps>
 
@@ -21,7 +21,7 @@ Get an API key from your model provider and save it as `./model-key`. Use a key 
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-Every Namespace with a Build on the `agent` builder needs this Secret, with the same name. Anyone who may read Secrets in one of these Namespaces can read the key.
+With API key authentication, create this Secret under the same name in each Namespace that runs the agent planner. Runs that restore a saved plan skip this check. Anyone who may read Secrets in one of these Namespaces can read the key.
 
 </Step>
 
@@ -120,18 +120,18 @@ spec:
           serviceAccountId: …
 ```
 
-Only the plan container mounts the token, and only for the provider's audience. The run gets no token for the Kubernetes API. While the ServiceAccount is missing, the run waits with `ModelKeyMissing`.
+Only the `plan` container mounts the token for the provider's audience. The Job disables automatic ServiceAccount token mounting. If the ServiceAccount is missing, the run waits with `ModelKeyMissing`.
 
 ### Another token endpoint
 
-With another provider, `tokenExchange` sends the service account token to any OAuth 2.0 token endpoint as a form and uses the `access_token` of the reply as a bearer token. The reply must have `token_type` `Bearer` and `expires_in`. The run gets a new token before the old one expires.
+For `tokenExchange`, return JSON with a string `access_token` and a nonnegative integer `expires_in` in seconds. Omit `token_type`, set it to `null` or use `Bearer` in any letter case.
 
 - `audience`: the audience of the service account token that the token endpoint accepts.
 - `url`: the token endpoint. It must start with `https://`.
 - `subjectField`: the form field that carries the service account token.
 - `form`: the other form fields, sent as they are. The ClusterBuilder is not a Secret, so put no secret in `form`.
 
-The chart lets build Jobs mount tokens only for Anthropic and OpenAI. Add your `audience` to your chart values and run `helm upgrade`:
+By default, the chart allows projected tokens for Anthropic and OpenAI. For another audience, add it to your chart values and run `helm upgrade`.
 
 ```yaml
 admissionPolicy:
@@ -167,11 +167,11 @@ A model API that does not take a bearer token, such as Amazon Bedrock with AWS S
 
 ## Read the result
 
-List the Build's runs, then read `status.plan` of one of them:
+To check the latest run's `status.plan`, get its name from the Build.
 
 ```sh
-kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello
-kubectl -n team-a get buildrun <run> -o jsonpath='{.status.plan}'
+run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.plan}'
 ```
 
 The first run of `node-hello` reported:
@@ -186,31 +186,34 @@ The first run of `node-hello` reported:
 | `modelCalled`, `inputTokens`, `outputTokens` | Whether the model was called, and the tokens it used. |
 | `language`, `version`, `port`, `buildVariables`, `runtimeVariables` | What the model found: the language and its version, the port, and the variables the build and the app read. |
 
-The plan step's log has the whole Dockerfile, and its last line is the same report:
+When the agent produces a Dockerfile, the plan log shows it followed by the contents of `info.json`. The controller converts that JSON into `status.plan`. Restoring a saved plan skips this output:
 
 ```sh
-kubectl -n team-a logs job/<run> -c plan
+kubectl -n team-a logs "job/$run" -c plan
 ```
 
 What the model may read and its limits are in [Run the AI builder outside a cluster](../reference/ai-dockerfile.mdx).
 
 ## Later runs
 
-Each run that writes a new Dockerfile pushes its plan, the Dockerfile and what the agent reported, next to the Build's images, tagged `zeabur-plan-<Build uid>`. The Build records it in `status.plan`:
+After a successful build, a run that wrote a new Dockerfile tries to push its plan, the Dockerfile and what the agent reported, next to the Build's images, tagged `zeabur-plan-<Build uid>`. If the push succeeds, the Build records the plan in `status.plan`:
 
 ```sh
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-Later runs build that Dockerfile and do not call the model. Such a run reports `"dockerfile":"previous"` and `"modelCalled":false`, uses no tokens, and keeps the port, language and variables of the run that wrote it. Its status shows `"planSource":"saved"` and the plan's digest in `planDigest`.
+The Job tries to restore the saved plan if the builder name and output repository still match, the digest has the expected format and `plan=fresh` is absent. If the restore fails, the run fails.
+
+A restored plan uses no model tokens. Look for `planSource: saved` and `planDigest` in the BuildRun status. If the Job can read the saved `info.json`, `status.plan` retains the app details and reports `dockerfile: previous` and `modelCalled: false`.
 
 If the saved Dockerfile no longer builds, for example after a dependency changed, the run fails. To have the model write a new one, annotate the Build with `fresh`:
 
 ```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan=fresh
+kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
+  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-While the annotation is set, every run calls the model. After a run has built, remove it, and later runs reuse the new Dockerfile:
+While the annotation is set, runs skip the saved plan. If the agent can read a `Dockerfile` at the root of the build context, it uses that file without calling the model. After the run succeeds, check that its `status.planDigest` is present and matches the digest in the Build's `status.plan.image`. Then remove the annotation to allow reuse of the new Dockerfile:
 
 ```sh
 kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
@@ -226,7 +229,7 @@ layer=$(oras manifest fetch "$plan" | jq -r '.layers[0].digest')
 mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 ```
 
-Commit both `plan/Dockerfile` and `plan/Dockerfile.dockerignore` to the repository. The second file keeps out the files the agent excluded, credentials among them; without it, a `COPY . .` copies them into the image. Then set the Build's `builderRef` to `dockerfile`. You can now change the files like any others.
+Copy `plan/Dockerfile` to the build context root. Copy `plan/Dockerfile.dockerignore` there too if it exists. Check that the ignore rules exclude your credentials before committing the files. Set `spec.builderRef` to `dockerfile`. Remove `spec.source.dockerfile` if it points elsewhere.
 
 ## Troubleshooting
 
@@ -234,9 +237,9 @@ Commit both `plan/Dockerfile` and `plan/Dockerfile.dockerignore` to the reposito
 | --- | --- |
 | The run waits with `ModelKeyMissing`, and its message names a missing Secret, key or ServiceAccount. | Create it, or add the key, in the Build's Namespace. The run starts by itself; no Job is created while it waits. |
 | The run fails with `InfraError`, and its message names `admissionPolicy.extraAudiences`. | Add the `audience` of `tokenExchange` to [that chart value](#another-token-endpoint), then start a new run. |
-| The run fails with `PlanFailed`. | Read `status.plan.stopped` for the reason and `status.message` for what to do. |
+| The run fails with `PlanFailed`. | Read `status.message` and check `status.plan.stopped` for the reason if it's present. |
 | `stopped` is `ModelKeyMissing` or `ModelFailed`. | Check the key or the federation, and `status.message`. `ModelKeyMissing` means that the key is missing, or that the service account token is missing or refused. `ModelFailed` means that the model API refused the request, for example because the key is wrong, or that the request failed. |
 | `stopped` is `SeveralApps`. | Set the app's folder in `spec.source.contextDir`. |
 | `stopped` is `NeedsBuildVariable`. | Set the variable that `status.message` names in `spec.env`. The agent's trial builds get it as a secret, so the next run can finish the Dockerfile. |
 | `stopped` is `NoAppFound`, `NeedsPrivateDependency` or `UnsupportedPlatform`. | `status.message` says what the app, its private dependency or its platform needs. |
-| `stopped` is `BudgetSpent` or `BuildKeepsFailing`. | Read `status.message`. `BudgetSpent` means a limit was reached: model calls, failed builds, time or tokens. |
+| `stopped` is `BudgetSpent` or `BuildKeepsFailing`. | Read `status.message`. `BudgetSpent` means the agent reached its limit on model calls, input tokens, conversation size or time. `BuildKeepsFailing` means four trial builds failed. |

@@ -1,13 +1,13 @@
 ---
 title: 用 AI 构建器构建
-description: 仓库没有 Dockerfile、Railpack 也构建不了时，启用 AI 构建器。模型会写出能构建的 Dockerfile，之后的构建沿用这份。
+description: 仓库没有 Dockerfile、Railpack 也构建不了时，启用 AI 构建器。模型会写出能构建的 Dockerfile，后续构建可以复用这份 Dockerfile。
 ---
 
-使用 AI 构建器（`builderRef: agent`）时，模型会读取代码、写出 Dockerfile 并试着构建，然后照常构建并推送镜像。之后的构建会沿用这份 Dockerfile，不必再调用模型。
+使用 AI 构建器（`builderRef: agent`）时，模型会读取代码、写出 Dockerfile 并试着构建，然后照常构建并推送镜像。之后的构建可以复用这份 Dockerfile，不必再调用模型。
 
-仓库有 Dockerfile 就用 `dockerfile`，Railpack 认得它的语言就用 `railpack`，两个都构建不了时再用 AI 构建器。它需要模型提供商的 API 密钥，每写一份 Dockerfile 都会消耗 token。
+仓库有 Dockerfile 就用 `dockerfile`，Railpack 认得它的语言就用 `railpack`，两个都构建不了时再用 AI 构建器。它可以使用模型提供商的 API 密钥，也可以用服务账号令牌换取访问令牌，每写一份 Dockerfile 都会消耗 token。
 
-设置分三步：保存密钥、创建名为 `agent` 的 ClusterBuilder、把 Build 的 `builderRef` 设为 `agent`。Zeabur 开源版的界面还不能选 AI 构建器（[zeabur-oss/zeabur#1021](https://github.com/zeabur-oss/zeabur/issues/1021)），所以下面的步骤使用 `kubectl`。如果你在 v0.3 的 chart 启用过 AI 构建器，请改看[升级时保留 AI 构建器](../operations/upgrade-ai-builder.mdx)。
+以下示例使用 `kubectl` 和 API 密钥。`agent` ClusterBuilder 就绪后，你也可以在 Zeabur 开源版的**构建方式**中选择 **Agent**。如果你已在 v0.3 启用 AI 构建器，请参阅[升级说明](../operations/upgrade-ai-builder.mdx)。
 
 <Steps>
 
@@ -21,7 +21,7 @@ description: 仓库没有 Dockerfile、Railpack 也构建不了时，启用 AI �
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-每个有 Build 使用 `agent` 构建器的 Namespace 都需要这个 Secret，名称要相同。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
+使用 API 密钥时，请在每个需要运行 agent 规划步骤的 Namespace 中创建同名的 Secret。复用已保存的 plan 时，会跳过这项检查。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
 
 </Step>
 
@@ -120,18 +120,18 @@ spec:
           serviceAccountId: …
 ```
 
-只有 plan 容器会挂载令牌，而且令牌只用于提供商的 audience。run 拿不到 Kubernetes API 的令牌。ServiceAccount 不存在时，run 会停在 `ModelKeyMissing` 等待。
+只有 `plan` 容器会挂载为提供商的 audience 签发的令牌。Job 会关闭 ServiceAccount 令牌的自动挂载。ServiceAccount 不存在时，构建会停在 `ModelKeyMissing` 等待。
 
 ### 其他令牌端点
 
-使用其他提供商时，`tokenExchange` 把服务账号令牌以表单发送到任一个 OAuth 2.0 令牌端点，再把响应中的 `access_token` 作为 bearer 令牌使用。响应必须有 `token_type` `Bearer` 和 `expires_in`。旧令牌过期前，run 会换取新令牌。
+使用 `tokenExchange` 时，端点返回的 JSON 必须包含字符串 `access_token` 和以秒为单位的非负整数 `expires_in`。`token_type` 可以省略、设为 `null`，或填写 `Bearer`（不区分大小写）。
 
 - `audience`：令牌端点接受的服务账号令牌 audience。
 - `url`：令牌端点，必须以 `https://` 开头。
 - `subjectField`：放服务账号令牌的表单字段。
 - `form`：其他表单字段，原样发送。ClusterBuilder 不是 Secret，所以 `form` 中不要放任何机密。
 
-chart 只允许构建 Job 挂载用于 Anthropic 和 OpenAI 的令牌。把你的 `audience` 加进 chart values，再运行 `helm upgrade`：
+默认情况下，chart 允许投射给 Anthropic 和 OpenAI 的令牌。如果要使用其他 audience，请将它添加到 chart values 中，再运行 `helm upgrade`。
 
 ```yaml
 admissionPolicy:
@@ -167,11 +167,11 @@ spec:
 
 ## 查看结果
 
-列出这个 Build 的 BuildRun，再查看其中一个的 `status.plan`：
+要查看最近一次构建的 `status.plan`，先从 Build 获取这次构建的名称。
 
 ```sh
-kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello
-kubectl -n team-a get buildrun <run> -o jsonpath='{.status.plan}'
+run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.plan}'
 ```
 
 `node-hello` 第一次构建的结果如下：
@@ -186,31 +186,34 @@ kubectl -n team-a get buildrun <run> -o jsonpath='{.status.plan}'
 | `modelCalled`、`inputTokens`、`outputTokens` | 有没有调用模型，以及用了多少 token。 |
 | `language`、`version`、`port`、`buildVariables`、`runtimeVariables` | 模型找到的语言和版本、端口，以及构建和应用会读取的变量。 |
 
-plan 步骤会在日志打印完整的 Dockerfile，最后一行就是上面的结果：
+agent 生成 Dockerfile 时，plan 步骤的日志会先显示 Dockerfile，最后一行是 `info.json` 的内容。控制器会把这份 JSON 转换为 `status.plan`。复用已保存的 plan 时，日志不会显示这些内容：
 
 ```sh
-kubectl -n team-a logs job/<run> -c plan
+kubectl -n team-a logs "job/$run" -c plan
 ```
 
 模型能读取哪些内容、有哪些限制，请见[在集群外运行 AI 构建器](../reference/ai-dockerfile.mdx)。
 
 ## 之后的构建
 
-每次写出新的 Dockerfile 并构建成功后，都会把这次的 plan（Dockerfile 和 agent 报告的内容）推送到 Build 的镜像旁边，标签是 `zeabur-plan-<Build uid>`，Build 也会记在 `status.plan`：
+每次写出新的 Dockerfile 并构建成功后，都会尝试把这次的 plan（Dockerfile 和 agent 报告的内容）推送到 Build 的镜像旁边，标签是 `zeabur-plan-<Build uid>`。推送成功后，Build 会在 `status.plan` 中记录这份 plan：
 
 ```sh
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-之后的构建会直接用这份 Dockerfile，不再调用模型。这种构建的结果是 `"dockerfile":"previous"`、`"modelCalled":false`，不用任何 token，端口、语言和变量也和写出这份 Dockerfile 的那次一样。BuildRun 的 status 会显示 `"planSource":"saved"`，`planDigest` 是这份 plan 的 digest。
+如果构建器名称和输出镜像仓库都没变、digest 格式正确，且未设置 `plan=fresh`，Job 就会尝试恢复已保存的构建计划。恢复失败会导致构建失败。
+
+复用计划不消耗模型 token。你可以在 BuildRun 状态中查看 `planSource: saved` 和 `planDigest`。如果 Job 能读取计划中的 `info.json`，`status.plan` 会保留原有的应用信息，并显示 `dockerfile: previous` 和 `modelCalled: false`。
 
 如果保存的 Dockerfile 已经构建不了，例如依赖改了，这次构建会失败。要让模型重写一份，给 Build 加上 `fresh` annotation：
 
 ```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan=fresh
+kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
+  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 ```
 
-有这个 annotation 时，每次构建都会调用模型。构建成功后把它去掉，之后的构建就会沿用新的 Dockerfile：
+设置这个 annotation 后，构建会跳过已保存的 plan。如果 agent 能读取构建上下文根目录下的 `Dockerfile`，就会直接使用它，无需调用模型。构建成功后，确认这次 run 的 `status.planDigest` 有值，且与 Build 的 `status.plan.image` 中的 digest 一致。然后移除这个 annotation，让后续构建可以复用新的 Dockerfile：
 
 ```sh
 kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
@@ -226,7 +229,7 @@ layer=$(oras manifest fetch "$plan" | jq -r '.layers[0].digest')
 mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 ```
 
-把 `plan/Dockerfile` 和 `plan/Dockerfile.dockerignore` 两个文件都提交进仓库。第二个文件会排除 agent 有意略过的文件，包括凭据；少了它，`COPY . .` 会把这些文件复制进镜像。再把 Build 的 `builderRef` 改成 `dockerfile`，之后就像普通文件一样自己修改。
+将 `plan/Dockerfile` 复制到构建上下文的根目录。如果有 `plan/Dockerfile.dockerignore`，也一并复制。确认忽略规则能排除你的凭据文件后，再提交文件。将 `spec.builderRef` 设为 `dockerfile`。如果 `spec.source.dockerfile` 指向其他文件，请移除这项配置。
 
 ## 遇到问题
 
@@ -234,9 +237,9 @@ mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 | --- | --- |
 | run 停在 `ModelKeyMissing` 等待，消息说找不到 Secret、键或 ServiceAccount | 在 Build 所在的 Namespace 创建它，或补上键。补好后 run 会自己开始，等待时不会创建 Job。 |
 | run 以 `InfraError` 失败，消息提到 `admissionPolicy.extraAudiences` | 把 `tokenExchange` 的 `audience` 加进[这个 chart 配置值](#其他令牌端点)，再开始新的 run。 |
-| run 以 `PlanFailed` 失败 | 从 `status.plan.stopped` 看停止原因，从 `status.message` 看怎么处理。 |
+| run 以 `PlanFailed` 失败 | 先查看 `status.message`。如果有 `status.plan.stopped`，再查看其中的停止原因。 |
 | `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 检查密钥或工作负载身份联合配置，以及 `status.message`。`ModelKeyMissing` 表示缺少密钥，或服务账号令牌缺失或被拒绝。`ModelFailed` 表示模型 API 拒绝请求（例如密钥错误），或请求失败。 |
 | `stopped` 是 `SeveralApps` | 在 `spec.source.contextDir` 指定应用所在的目录。 |
 | `stopped` 是 `NeedsBuildVariable` | 在 `spec.env` 里设置 `status.message` 指出的变量。agent 的试构建会以 secret 拿到这个变量，下一次运行就能写完 Dockerfile。 |
 | `stopped` 是 `NoAppFound`、`NeedsPrivateDependency` 或 `UnsupportedPlatform` | `status.message` 会说明应用、私有依赖或平台需要什么。 |
-| `stopped` 是 `BudgetSpent` 或 `BuildKeepsFailing` | 查看 `status.message`。`BudgetSpent` 表示到了上限：模型调用次数、构建失败次数、时间或 token。 |
+| `stopped` 是 `BudgetSpent` 或 `BuildKeepsFailing` | 查看 `status.message`。`BudgetSpent` 表示模型调用次数、输入 token 数、对话大小或时间达到上限。`BuildKeepsFailing` 表示试构建失败了 4 次。 |

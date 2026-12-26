@@ -13,7 +13,7 @@ description: 了解 Zeabur Builder 的信任边界、运行不可信代码的配
 
 ## 信任模型
 
-隔离单位是 Namespace。共享集群的不同团队无法读取彼此的源代码、Secret 或构建缓存，也无法推送到彼此的镜像。
+请为各团队创建独立的 Namespace。授予构建权限前，请确认对方可以使用该 Namespace 中的所有 Secret。
 
 ### buildkitd、证书与构建缓存
 
@@ -35,28 +35,25 @@ registry 决定还有谁能读取归档文件。Zeabur Catalog 的 Zot 与测试
 
 ### 镜像的读取权限
 
-为了让节点拉取镜像，任何能连接到 registry 的人都能读取其中的镜像。不要把机密信息放进镜像。
+示例中的 registry 允许集群节点和任何能连接到它的人拉取镜像。其他 registry 的读取权限取决于各自的配置。不要把机密信息放进镜像。
 
 ### 控制器权限
 
-控制器具备等同于集群管理员的能力，能在所有 Namespace 中创建 Job、写入 Secret，并在自己的 Namespace 中创建 buildkitd StatefulSet。
+请将控制器视为集群管理员。默认情况下，RBAC 允许控制器在整个集群创建 Job、写入 Secret，但仍受准入策略限制。设置 `rbac.clusterWide=false` 后，可通过 RoleBinding 限定这些权限的范围。控制器还可以在自己的 Namespace 中创建 buildkitd StatefulSet。
 
-Helm chart 的 ValidatingAdmissionPolicies 将控制器 ServiceAccount 创建的资源限制为：
-
-- 构建 Job：使用 chart 指定的镜像，以非 root 用户运行，不使用特权模式、不访问主机，只挂载 emptyDir 和 Secret 卷、自己的构建计划和用于模型提供商或你所列 audience 的服务账号令牌，拿不到 Kubernetes API 的令牌，且不得位于 `kube-*`、控制器自身或 registry 的 Namespace。
-- buildkitd StatefulSet：使用 chart 指定的 buildkitd 镜像，只能位于控制器的 Namespace，在 user namespace 中运行，不使用特权模式，capability 只能有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`，不访问主机，也不挂载 ServiceAccount 令牌。
-
-即使有这些限制，取得控制器令牌的攻击者仍能读取所有允许运行构建的 Namespace 内的 Secret。详见[控制器的权限](../operations/controller-permissions.mdx)。
+Helm chart 的[准入策略](../operations/controller-permissions.mdx)限制了控制器可以创建或更新的 Job 和 buildkitd StatefulSet。拿到控制器令牌的人仍能读取 RBAC 授权范围内的 Secret。
 
 ### 构建步骤的网络访问
 
-每个 `RUN` 步骤都有自己的 network namespace，可以连接到互联网与 registry。
+每个 `RUN` 步骤都有独立的网络命名空间。只有 CNI 执行 NetworkPolicy，[出站流量策略](../../../deploy/chart/templates/buildkitd.yaml)才会生效。
 
-[deploy/chart/templates/buildkitd.yaml](../../../deploy/chart/templates/buildkitd.yaml) 中的出站流量策略会阻止它访问 Pod、Service、节点与云元数据端点（IPv4）。
+- 策略允许访问 `buildkitd.blockedCidrs` 以外的 IPv4 地址。默认阻止的网段包括 `169.254.0.0/16`。请补充未覆盖的 Pod、Service 和节点网段。
+- 策略还允许通过 TCP 和 UDP 访问 `kube-system` 中带有 `k8s-app: kube-dns` 标签的 Pod 的 53 端口。请检查集群的 DNS 配置是否符合这条规则。
+- 设置 `registry.inCluster.namespace` 后，策略还允许通过 TCP 访问该 Namespace 中 `registry.inCluster.port` 指定的端口。你可以设置 `registry.inCluster.podLabels`，将这条例外规则限定在标签匹配的 Pod 上。
 
 ### buildkitd 的主机隔离
 
-buildkitd 在 user namespace 内运行，配置为 `hostUsers: false`，不使用特权模式。它只有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三个 capability，而且只在这个 user namespace 中生效，也不使用 seccomp 和 AppArmor 配置文件。构建内的 root 会映射到节点上的非特权用户，阻止跨团队访问。
+buildkitd 在用户命名空间（`hostUsers: false`）中运行，不使用特权模式。构建环境中的 root 会映射到节点上的非特权用户。额外授予的权限仅在该用户命名空间内生效。seccomp 和 AppArmor 均设为 `Unconfined`。
 
 ## 运行不可信代码
 

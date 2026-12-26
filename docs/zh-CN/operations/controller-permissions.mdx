@@ -7,12 +7,12 @@ description: 了解控制器的集群权限与 ValidatingAdmissionPolicy 的限�
 
 ## 控制器能做什么
 
-控制器的 ServiceAccount 有以下权限：
+默认情况下，RBAC 授予控制器的 ServiceAccount 以下权限，实际操作仍受下文的准入策略限制。
 
 - 在所有 Namespace 创建 Job。
 - 读取所有 Namespace 的 Secret，并能创建和修补（server-side apply）Secret，但不能删除或替换 Secret。
 - 读取所有 Namespace 的 ServiceAccount。
-- 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet，其中的 Pod 有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三个 capability。
+- 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet。
 
 拿到控制器或其令牌的人也能执行这些操作。
 
@@ -20,9 +20,9 @@ description: 了解控制器的集群权限与 ValidatingAdmissionPolicy 的限�
 
 Namespace 是租户之间的边界。Build 只能指定自己 Namespace 中的 Secret，控制器也只在该 Namespace 读取。能在某个 Namespace 创建 Build 的人，可以使用该 Namespace 中的所有 Secret，就像能在那里创建 Pod 的人一样。只把这项权限给你信任能接触该 Namespace 所有 Secret 的人。
 
-控制器仍能读取每个 Namespace 的 Secret，所以它的令牌和集群管理员的一样强。
+使用默认的 RBAC 绑定时，控制器可以读取所有 Namespace 中的 Secret。
 
-控制器写入 Namespace 的每个 Secret（每次运行的 registry、Git 和客户端证书副本，以及 Build 的上传令牌）都以 BuildRun 或 Build 为所有者。Kubernetes 会随该对象一起删除它，所以控制器不会删除 Secret。
+控制器为构建写入的以下 Secret（每次运行的 registry、Git 和客户端证书副本，以及 Build 的上传令牌）都以 BuildRun 或 Build 为所有者。Kubernetes 会随该对象一起删除它，所以控制器不会删除 Secret。
 
 ## 只让控制器在要构建的 Namespace 运行
 
@@ -32,7 +32,7 @@ Namespace 是租户之间的边界。Build 只能指定自己 Namespace 中的 S
 helm upgrade builder -n builder-system oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> --reuse-values --set rbac.clusterWide=false
 ```
 
-之后 Chart 只在控制器自己的 Namespace 绑定这个角色。控制器仍会监听所有 Namespace 的 Job、Pod、Build 和 BuildRun，并读取 Namespace 和 ServiceAccount，但只有你绑定了角色的 Namespace，它才能读写 Secret 和创建 Job。为每个要构建的 Namespace 执行：
+之后 Chart 只在控制器自己的 Namespace 绑定这个角色。控制器仍会监听所有 Namespace 的 Job、Pod、Build 和 BuildRun，并读取 Namespace 和 ServiceAccount，但这个角色授予的 Secret 读写和 Job 创建权限只在绑定它的 Namespace 中生效。控制器仍可通过其他 Role 读取 registry 的签名密钥 Secret，以及已配置的 CA Secret。为每个要构建的 Namespace 执行：
 
 ```sh
 kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-namespace \
@@ -43,32 +43,33 @@ ClusterRole 的名称是 `<release>-zeabur-builder-namespace`；命令使用安�
 
 ## 两个 ValidatingAdmissionPolicy 的限制
 
-Helm chart 提供两个 ValidatingAdmissionPolicy，限制控制器的 ServiceAccount 能创建哪些资源。
+Helm chart 的两项策略会检查控制器的 ServiceAccount 发起的创建和更新请求。容器规则也适用于初始化容器。
 
 ### Job 策略
 
-`<release>-zeabur-builder-jobs` 只允许符合构建 Job 规范的 Job：
+`<release>-zeabur-builder-jobs` 会检查 Job 所在的 Namespace 和 Pod 模板。
 
 - 镜像仅限 `jobImage`、`railpackImage` 和 `admissionPolicy.extraImages`。
-- 不允许特权模式、额外的 capabilities，也不允许使用宿主机的网络、PID、IPC、端口或路径。
-- 容器必须以非 root 用户运行，且不能提升权限。
-- Job 只能挂载 emptyDir 和 Secret 卷、自己的构建计划（Pod 的注解），以及用于 Anthropic、OpenAI 或 `admissionPolicy.extraAudiences` 所列 audience 的服务账号令牌。
-- Job 拿不到 Kubernetes API 的令牌。只有用工作负载身份联合登录的 `agent` 构建器，才会让 Job 以其他 ServiceAccount 运行。
-- 不得在 `kube-*` Namespace、控制器所在的 Namespace、镜像仓库（registry）所在的 Namespace，或 `admissionPolicy.extraDeniedNamespaces` 中的 Namespace 创建 Job。
+- 在 Pod 的安全上下文中指定 `runAsNonRoot: true`，并在 Pod 规约中设置 `automountServiceAccountToken: false`。
+- 每个容器都必须设置 `allowPrivilegeEscalation: false`。禁止使用特权模式或设置 `capabilities.add`。
+- Pod 不得使用宿主机网络、宿主机的 PID 或 IPC 命名空间以及宿主机端口。
+- 卷仅限 `emptyDir`、Secret、仅读取 `builder.zeabur.com/build-plan` 注解的 `downwardAPI`，以及投射的 ServiceAccount 令牌。
+- 每个投射令牌的 audience 必须指定为 `https://api.anthropic.com`、`https://api.openai.com/v1` 或 `admissionPolicy.extraAudiences` 中列出的值。
+- Job 不得位于 `kube-*`、控制器所在的 Namespace 或 `admissionPolicy.extraDeniedNamespaces` 列出的 Namespace。这项限制也适用于 `registry.inCluster.namespace`、`registry.tokenSecretRef.namespace` 和 `registry.caSecretRef.namespace` 指定的 Namespace。
 
 ### StatefulSet 策略
 
-`<release>-zeabur-builder-buildkitd` 只允许在控制器所在的 Namespace 创建 StatefulSet：
+`<release>-zeabur-builder-buildkitd` 只允许在控制器所在的 Namespace 创建或更新 StatefulSet。
 
 - 镜像仅限 `buildkitdImage`。
-- Pod 在 user namespace 中运行（`hostUsers: false`），不允许特权模式，capability 只能有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`。
-- 不允许使用宿主机的 Namespace、端口或路径。
-- 卷只能是 emptyDir、Secret 和 ConfigMap。
-- Pod 只能使用该 Namespace 的 `default` ServiceAccount，且不携带令牌。
+- Pod 在用户命名空间中运行（`hostUsers: false`），不允许使用特权模式。除了运行环境默认的 capability，只能添加 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE`。
+- Pod 不得使用宿主机网络、宿主机的 PID 或 IPC 命名空间以及宿主机端口。
+- Pod 模板中直接声明的卷只能是 emptyDir、Secret 和 ConfigMap。持久化缓存使用的卷由 `volumeClaimTemplates` 单独创建。
+- ServiceAccount 名称只能填 `default` 或省略。Pod 必须设置 `automountServiceAccountToken: false`。
 
 ## 策略拦不住的事
 
-策略无法阻止读取允许构建的 Namespace 中的 Secret。构建 Job 可以挂载该 Namespace 中的任何 Secret。
+两项策略都不检查 Secret 内容。Job 可以挂载所在 Namespace 中的任何 Secret。Job 策略不检查 ServiceAccount 名称，也不判断 API 服务器是否接受令牌的 audience。
 
 ## 查看和编辑策略
 

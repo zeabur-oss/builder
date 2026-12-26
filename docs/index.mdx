@@ -1,6 +1,6 @@
 ---
 title: Get started with Zeabur Builder
-description: Push your code to GitHub and it is built and deployed. Use Zeabur Builder through Zeabur OSS, or on its own to build images from Git with BuildKit.
+description: Push your code to GitHub to build an image. Zeabur OSS or your deployment tool can deploy it. Use Zeabur Builder through Zeabur OSS, or on its own to build images from Git with BuildKit.
 ---
 
 Zeabur Builder turns a Git repository into an image that can run. It finds the language your code is in with [Railpack](https://railpack.com) (Node.js, Python, Go, PHP, Ruby, Java, Rust, Elixir, Deno, .NET, Gleam, C++, Zig, static sites and shell scripts), builds your Dockerfile, or has a model write one with the [AI builder](builds/ai-builder.mdx), and builds again when the branch changes.
@@ -12,13 +12,13 @@ For a small server, [build on GitHub Actions](github-actions/quickstart.mdx) and
 To build from Git on your own server, install the Builder component in Zeabur OSS.
 
 - Zeabur Builder is a component from the Zeabur Catalog. If your cluster doesn't have it, open **Cluster** → **Components**, find Zeabur Builder and click **Install**. See [View and install cluster components](https://oss.zeabur.com/docs/zeabur/cluster/components/).
-- To deploy from Git, open a project and select **Add** → **Deploy from Git**. See [Build and deploy a service from Git](https://oss.zeabur.com/docs/zeabur/deploy/git/).
+- To deploy from Git, open a project and select **Create service → Deploy from Git**. See [Build and deploy a service from Git](https://oss.zeabur.com/docs/zeabur/deploy/git/).
 
 The rest of Zeabur OSS, from installing it on a server to running your services, is in the [Zeabur OSS documentation](https://oss.zeabur.com/docs/zeabur/).
 
 ## I use Zeabur Builder on its own
 
-Zeabur Builder is a Kubernetes operator. You create a `Build` that points to a Git repository. Zeabur Builder builds an image for each new commit, pushes the image to a registry, and writes `<repository>:<tag>@<digest>` to `status.latestImage` for your rollout tool.
+Zeabur Builder is a Kubernetes operator. You create a `Build` that points to a Git repository. Zeabur Builder builds an image for the new commit it finds at the tracked ref, pushes the image to a registry, and writes `<repository>:<tag>@<digest>` to `status.latestImage` for your rollout tool.
 
 Zeabur Builder only builds images. Your pipeline, deployment tool, and log collector handle testing, deployment, and log storage.
 
@@ -51,7 +51,7 @@ Install the controller with the Helm chart, then create your first `Build`. Each
 - [Deploy built images](builds/rollout.mdx): Tags and Keel notifications.
 - [Push to external registries](builds/external-registries.mdx)
 - [Run builds on a build node](builds/build-nodes.mdx)
-- [Build with the AI builder](builds/ai-builder.mdx): When there is no Dockerfile and Railpack can't build it, a model writes one, and later runs reuse it.
+- [Build with the AI builder](builds/ai-builder.mdx): When there is no Dockerfile and Railpack can't build it, a model writes one, and later runs can reuse it.
 
 ### Operate the cluster
 

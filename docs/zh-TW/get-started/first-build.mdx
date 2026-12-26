@@ -1,9 +1,9 @@
 ---
 title: 建立第一個 Build
-description: 建立指向 Git 儲存庫的 Build，檢視每個新 commit 建置出的映像檔與建置結果。
+description: 建立指向 Git 儲存庫的 Build，檢視建置結果和最新成功建置的映像檔。
 ---
 
-建立一個 `Build`，指定 Git 儲存庫。控制器就會為每個新 commit 建置映像檔，並將結果寫入 `status.latestImage`。
+建立一個 `Build`，指定 Git 儲存庫。控制器會為追蹤的 ref 目前指向的新 commit 建置映像檔，並將最新成功建置的映像檔寫入 `status.latestImage`。
 
 <Steps>
 
@@ -60,20 +60,24 @@ kubectl -n team-a get builds -o wide
 
 `kubectl get buildruns` 會顯示每次建置的階段、原因、開始時間與結束時間。
 
-接著等第一次建置完成，建置快取還是空的時候，可能要花幾分鐘。先等 Build 產生第一次建置，印出這次建置的名稱，再等它結束、讀取結果：
+接著等第一次建置完成，再查看結果。快取還是空的時候，建置可能要花幾分鐘。
 
 ```sh
-kubectl -n team-a wait build/whoami --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build whoami -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/whoami-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/whoami \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build whoami \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二個指令會印出這次建置的名稱，例如 `whoami-x7k2p`，後面兩個指令就用這個名稱。建置結束時會把 `Reconciling` 設成 `False`，所以不論成功、失敗或取消，等待都會結束，這時 `.status.phase` 會是 `Succeeded`、`Failed` 或 `Cancelled`，失敗的原因則寫在 `.status.reason`。建置失敗時，Build 的 `Ready` 不會變成 `True`，所以不要等 `Ready`。
+建置結束時，`Reconciling` 會變成 `False`。最後一個指令會印出建置階段，例如 `Succeeded`、`Failed` 或 `Cancelled`，以及記錄的原因。建置失敗時，Build 的 `Ready` 不會變成 `True`，所以不要等 `Ready`。
 
-如果第一個等待逾時，表示 Build 還沒有任何建置，這時執行 `kubectl -n team-a describe build whoami`，就能看到 Build 的 `Stalled` condition 和原因，例如 `RefNotFound`。
+如果第一個等待逾時，請執行 `kubectl -n team-a describe build whoami`。來源或建置器有問題時，可能會看到 `Stalled` condition 和原因，例如 `RefNotFound`。
 
-每次建置的日誌都在該次建置 Job 的 Pod 日誌中。建置步驟每行輸出一個 JSON 事件，內含步驟名稱、花費秒數，以及該行來自 stdout 還是 stderr。想當成文字讀，執行 `kubectl -n team-a logs <pod> | jq -r '.text // .message // .name'`。
+每次建置的日誌都在該次建置 Job 的 Pod 日誌中。建置步驟每行輸出一個 JSON 事件，內含步驟名稱、花費秒數，以及該行來自 stdout 還是 stderr。想當成文字讀，執行 `kubectl -n team-a logs "job/$run" -c build | jq -r '.text // .message // .name'`。
 
 </Step>
 
@@ -81,7 +85,7 @@ kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.statu
 
 ## 確認結果
 
-建置完成後，控制器會將映像檔推送到 registry 的以下路徑：
+建置時，BuildKit 會將映像檔推送到 registry 的以下路徑：
 
 ```text
 <registry.host>/<namespace>/<name>
@@ -101,12 +105,12 @@ kubectl -n team-a get build whoami -o jsonpath='{.status.latestImage}{"\n"}'
 
 輸出會像 `<registry.host>/team-a/whoami:main-1761058800-3e1a9c2@sha256:…`。
 
-每次建置都有自己的 tag，由分支、Unix 時間與 commit 組成，例如：
+預設 tag 由分支名稱、建立 BuildRun 時的 Unix 秒數，以及 commit SHA 的前七個字元組成，例如：
 
 ```text
 main-1761058800-3e1a9c2
 ```
 
-部署工具可以根據這個格式排序，較新的建置會排在後面。你可以用 `spec.output.tagTemplate` 與 `extraTags` 調整 tag。
+同一個分支的 tag 可以依建立時間排序，精確到秒。同一秒建立的建置可能有相同的 tag，順序也可能和實際建立順序不同。你可以用 `spec.output.tagTemplate` 與 `extraTags` 調整 tag。
 
 取得映像檔後，可以接著設定[部署建置好的映像檔](../builds/rollout.mdx)。

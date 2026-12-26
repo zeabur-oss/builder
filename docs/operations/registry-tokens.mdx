@@ -9,7 +9,7 @@ The image registry trusts a single Ed25519 key. Only the controller can read thi
 
 | Type | Permissions and scope | Lifetime |
 | --- | --- | --- |
-| run | Push and pull from the image repository `<namespace>/<build>`, and pull from the source archive repository `<namespace>/<build>/source`. | The Job's execution deadline plus 10 minutes. |
+| run | For images in the default registry, push to and pull from `<namespace>/<build>`. For archive sources, pull from `<namespace>/<build>/source`. Both paths are relative to `registry.host`. No run token is issued if neither applies. | The Job's execution deadline plus 10 minutes. |
 | upload | Push and pull on the source archive repository `<namespace>/<build>/source`. | 15 minutes. |
 
 If a Build's image is hosted at `registry.host` but its repository path doesn't belong to that Build, the build fails. Images in other registries use a Secret for push credentials. See [Push to external registries](../builds/external-registries.mdx).
@@ -28,7 +28,7 @@ If a Build's image is hosted at `registry.host` but its repository path doesn't 
 
 ### Request an upload token
 
-The Build's `spec.source.type` must be `archive`. Set its `builder.zeabur.com/upload-token-request` annotation to a new value of 1 to 63 characters. The controller creates the Secret `<build>-upload` and reports the request value in `.status.uploadToken.request`.
+The Build's `spec.source.type` must be `archive`. Set its `builder.zeabur.com/upload-token-request` annotation to a new value that occupies 1 to 63 bytes in UTF-8. The controller creates the Secret `<build>-upload` and reports the request value in `.status.uploadToken.request`.
 
 ```sh
 kubectl -n team-a annotate build/api --overwrite builder.zeabur.com/upload-token-request=u1
@@ -94,7 +94,7 @@ printf '{"auths":{"zot.zot.svc:5000":{"registrytoken":"%s"}}}' "$TOKEN" > auth.j
 oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./file
 ```
 
-The controller doesn't delete these images, even when the path has the `<namespace>/<name>` format. It deletes only repositories it pushed to for a Build, as described below. If a Build of the same name later pushes to the same repository, deleting that Build also deletes your tags.
+The controller doesn't delete these images, even when the path has the `<namespace>/<name>` format. It deletes only repositories recorded for a Build, as described below. If the controller later records the same repository for a Build, deleting that Build also deletes your tags, even if the Build never successfully pushes an image.
 
 ## Clean up images and sources
 
@@ -103,13 +103,21 @@ When you delete a Build, either on its own or along with its Namespace, the cont
 - `<namespace>/<build>/source`
 - `<namespace>/<build>`
 
-The controller deletes only the repositories it pushed to for that Build. Before it issues a token that pushes to a repository, it records the repository in a ConfigMap in its own Namespace, one per Build. A repository without a record stays, even if its path matches.
+The controller deletes only repositories recorded for that Build, even if no push succeeded. Before it issues a token that pushes to a repository, it records the repository in a ConfigMap in its own Namespace, one per Build. A repository without a record stays, even if its path matches.
 
 The record also names the Build's UID and the registry. A new Build of the same name deletes what the earlier Build left, and keeps its own images. After you change the default registry, the controller no longer deletes images in the old one.
 
-The controller handles deletion events. It also checks its records at startup and every 10 minutes to catch missed cleanup. Images are therefore removed within one scan cycle after deletion.
+The controller handles deletion events. It also checks its records at startup and every 10 minutes to catch missed cleanup. The controller retries failed cleanup. Removing images can take more than one scan cycle.
 
-While the controller is running, admins can use `registry-token --delete` to get a token, then manually delete images with `DELETE /v2/<repository>/manifests/<digest>`.
+Admins can get a deletion token from the controller Pod.
+
+```sh
+REPOSITORY=team-a/api  # Repository to delete from
+TOKEN=$(kubectl -n builder-system exec deploy/zeabur-builder -- \
+  /zeabur-builder registry-token --repository "$REPOSITORY" --delete)
+```
+
+Send `Authorization: Bearer $TOKEN` with `DELETE /v2/<repository>/manifests/<digest>`.
 
 <Callout type="warn">
 
@@ -123,7 +131,7 @@ zot reads the public key only once, at startup.
 
 <Callout type="warn">
 
-After the registry restarts, tokens signed with the old key immediately become invalid. Running builds fail. You can rebuild them afterward.
+After the registry restarts, tokens signed with the old key immediately become invalid. Running builds that still need an old token can fail. You can rebuild them afterward.
 
 </Callout>
 
@@ -178,5 +186,5 @@ kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true 
 
 ## Known limitations
 
-- **Deleting a Build doesn't revoke its tokens.** Tokens remain valid until they expire. A run token can push images again after cleanup. The controller deletes those images during the next scan.
-- **Tokens bind to repository names, not Namespace UIDs.** After you delete a Namespace, if someone creates a Namespace with the same name, the old Namespace's run tokens can still push to the new Namespace's repositories until the tokens expire. With the default Job execution deadline, this window lasts up to 70 minutes (60 minutes plus 10 minutes). Wait 70 minutes before handing a deleted Namespace's name to another team.
+- **Deleting a Build doesn't revoke its tokens.** Tokens remain valid until they expire. A run token can push images again after cleanup. A later successful scan removes those images if the registry is unchanged and no Build with the same name exists in that Namespace.
+- **Tokens bind to repository names, not Namespace UIDs.** After you delete a Namespace, if someone creates a Namespace with the same name, the old Namespace's run tokens can still push to the new Namespace's repositories until the tokens expire. With the default Job execution deadline, a run token lasts 70 minutes (60 minutes plus 10 minutes). Allow another minute for clock skew. Wait more than 71 minutes after deletion before giving the Namespace name to another team.

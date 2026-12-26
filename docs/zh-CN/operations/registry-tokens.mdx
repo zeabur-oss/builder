@@ -9,7 +9,7 @@ description: 了解 Registry 令牌的有效期与权限，使用 kubectl 和 OR
 
 | 类型 | 权限与范围 | 有效期 |
 | --- | --- | --- |
-| run | 推送与拉取镜像仓库 `<namespace>/<build>`，以及拉取源代码归档仓库 `<namespace>/<build>/source`。 | Job 的运行时限加上 10 分钟。 |
+| run | 镜像存放在默认 registry 时，可向 `<namespace>/<build>` 推送镜像，也可从中拉取镜像。使用归档文件作为来源时，可从 `<namespace>/<build>/source` 拉取归档文件。两个路径都相对于 `registry.host`。两种情况都不符合时，不签发 run 令牌。 | Job 的运行时限加上 10 分钟。 |
 | upload | 推送和拉取源代码归档仓库 `<namespace>/<build>/source`。 | 15 分钟。 |
 
 如果 Build 的镜像位于 `registry.host`，但仓库路径不属于该 Build，构建就会失败。其他 registry 的镜像使用推送用的 Secret，详见[推送到外部镜像仓库](../builds/external-registries.mdx)。
@@ -28,7 +28,7 @@ description: 了解 Registry 令牌的有效期与权限，使用 kubectl 和 OR
 
 ### 申请 upload 令牌
 
-Build 的 `spec.source.type` 必须是 `archive`。将它的 annotation `builder.zeabur.com/upload-token-request` 设为 1 到 63 个字符的新值。控制器会创建 Secret `<build>-upload`，并在 `.status.uploadToken.request` 中返回这次请求的值。
+Build 的 `spec.source.type` 必须是 `archive`。将它的 annotation `builder.zeabur.com/upload-token-request` 设为新值。按 UTF-8 编码后，长度须为 1 到 63 字节。控制器会创建 Secret `<build>-upload`，并在 `.status.uploadToken.request` 中返回这次请求的值。
 
 ```sh
 kubectl -n team-a annotate build/api --overwrite builder.zeabur.com/upload-token-request=u1
@@ -94,7 +94,7 @@ printf '{"auths":{"zot.zot.svc:5000":{"registrytoken":"%s"}}}' "$TOKEN" > auth.j
 oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./file
 ```
 
-即使路径是 `<namespace>/<name>` 格式，控制器也不会删除这些镜像。控制器只删除它为 Build 推送过的仓库，详见下方说明。如果之后有同名的 Build 推送到同一个仓库，删除那个 Build 时也会一并删除你推送的标签。
+即使路径是 `<namespace>/<name>` 格式，控制器也不会删除这些镜像。控制器只会删除为 Build 记录的仓库，详见下方说明。如果控制器之后为某个 Build 记录了同一个仓库，即使该 Build 从未成功推送镜像，删除它时也会一并删除你推送的标签。
 
 ## 清理镜像与源代码
 
@@ -103,13 +103,21 @@ oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./f
 - `<namespace>/<build>/source`
 - `<namespace>/<build>`
 
-控制器只删除它为这个 Build 推送过的仓库。发出能推送到某个仓库的令牌前，控制器会先把仓库记在自己 Namespace 的 ConfigMap 里，每个 Build 一个。没有记录的仓库会保留，即使路径相符也一样。
+控制器只会删除为这个 Build 记录的仓库，即使从未成功推送也是如此。发出能推送到某个仓库的令牌前，控制器会先把仓库记在自己 Namespace 的 ConfigMap 里，每个 Build 一个。没有记录的仓库会保留，即使路径相符也一样。
 
 记录里还有 Build 的 UID 和镜像仓库的地址。同名的新 Build 会删除前一个 Build 留下的镜像，并保留自己的。更换默认镜像仓库后，控制器不会再删除旧仓库里的镜像。
 
-控制器会处理删除事件，也会在启动时及每 10 分钟检查这些记录，补上遗漏的清理。因此，控制器会在 Build 删除后的一个扫描周期内移除镜像。
+控制器会处理删除事件，也会在启动时及每 10 分钟检查这些记录，补上遗漏的清理。清理失败后，控制器会重试。移除镜像可能需要多个扫描周期。
 
-控制器运行期间，管理员可以使用 `registry-token --delete` 获取令牌，再用 `DELETE /v2/<repository>/manifests/<digest>` 手动删除镜像。
+管理员可以从控制器 Pod 获取用于删除镜像的令牌。
+
+```sh
+REPOSITORY=team-a/api  # 要删除镜像的仓库
+TOKEN=$(kubectl -n builder-system exec deploy/zeabur-builder -- \
+  /zeabur-builder registry-token --repository "$REPOSITORY" --delete)
+```
+
+调用 `DELETE /v2/<repository>/manifests/<digest>` 时，请添加请求头 `Authorization: Bearer $TOKEN`。
 
 <Callout type="warn">
 
@@ -123,7 +131,7 @@ zot 只在启动时读取一次公钥。
 
 <Callout type="warn">
 
-registry 重启后，旧密钥签发的令牌会立即失效。运行中的构建会失败，之后可以重新构建。
+registry 重启后，旧密钥签发的令牌会立即失效。正在运行的构建如果仍需使用旧令牌，就可能失败，之后可以重新构建。
 
 </Callout>
 
@@ -178,5 +186,5 @@ kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true 
 
 ## 已知限制
 
-- **删除 Build 不会撤销令牌**。令牌过期前会持续有效。run 令牌能在清理后再次推送镜像，控制器会在下一次扫描时删除这些镜像。
-- **令牌绑定仓库名称，不绑定 Namespace UID**。删除 Namespace 后，如果有人创建同名 Namespace，旧 Namespace 的 run 令牌过期前，仍能推送到新 Namespace 的仓库。使用默认 Job 运行时限时，最长为 70 分钟（60 分钟加上 10 分钟）。将已删除的 Namespace 名称交给另一个团队前，先等待 70 分钟。
+- **删除 Build 不会撤销令牌**。令牌过期前会持续有效。run 令牌能在清理后再次推送镜像，如果 registry 没有变更，且该 Namespace 中没有同名的 Build，控制器会在后续扫描成功时删除这些镜像。
+- **令牌绑定仓库名称，不绑定 Namespace UID**。删除 Namespace 后，如果有人创建同名 Namespace，旧 Namespace 的 run 令牌过期前，仍能推送到新 Namespace 的仓库。使用默认 Job 运行时限时，run 令牌的有效期为 70 分钟（60 分钟加上 10 分钟）。还要为时钟偏差预留 1 分钟。删除 Namespace 后，请等待超过 71 分钟，再把名称交给其他团队。

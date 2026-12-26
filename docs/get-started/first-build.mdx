@@ -1,9 +1,9 @@
 ---
 title: Create your first Build
-description: Create a Build that points to a Git repository, and view the image and build results for each new commit.
+description: Create a Build that points to a Git repository, and view the build results and the latest successful image.
 ---
 
-Create a `Build` that points to a Git repository. The controller builds an image for each new commit and writes the result to `status.latestImage`.
+Create a `Build` that points to a Git repository. The controller builds the new commit it finds at the tracked ref and records the latest successful image in `status.latestImage`.
 
 <Steps>
 
@@ -60,20 +60,24 @@ kubectl -n team-a get builds -o wide
 
 `kubectl get buildruns` shows each build's phase, reason, start time, and end time.
 
-Next, wait for the first build to finish, which can take a few minutes with an empty build cache. Wait until the Build has a run, print the run's name, then wait until that run ends and read its result:
+Wait for the first build to finish and check the result. This can take a few minutes with an empty cache.
 
 ```sh
-kubectl -n team-a wait build/whoami --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build whoami -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/whoami-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun whoami-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/whoami \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build whoami \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-The second command prints the run's name, such as `whoami-x7k2p`, which the last two commands use. A run sets `Reconciling` to `False` when it ends, so the wait ends on success, failure and cancellation, and `.status.phase` is then `Succeeded`, `Failed` or `Cancelled`, with `.status.reason` saying why a run failed. Don't wait for `Ready` on the Build, because it doesn't become `True` when the build fails.
+The wait ends when `Reconciling` becomes `False`. The last command prints the phase, such as `Succeeded`, `Failed` or `Cancelled`, and the reason, if any. Don't wait for the Build's `Ready` condition. It won't become `True` if the run fails.
 
-If the first wait times out, the Build has no run, and `kubectl -n team-a describe build whoami` shows its `Stalled` condition and the reason, such as `RefNotFound`.
+If the first wait times out, run `kubectl -n team-a describe build whoami`. A source or builder problem can produce a `Stalled` condition with a reason such as `RefNotFound`.
 
-Build logs are in the Pod logs for that build's Job. The build step writes one JSON event per line, with each step's name, how many seconds it took and whether a line is stdout or stderr. To read it as text, run `kubectl -n team-a logs <pod> | jq -r '.text // .message // .name'`.
+Build logs are in the Pod logs for that build's Job. The build step writes one JSON event per line, with each step's name, how many seconds it took and whether a line is stdout or stderr. To read it as text, run `kubectl -n team-a logs "job/$run" -c build | jq -r '.text // .message // .name'`.
 
 </Step>
 
@@ -81,7 +85,7 @@ Build logs are in the Pod logs for that build's Job. The build step writes one J
 
 ## Verify the result
 
-After the build completes, the controller pushes the image to the following path in the registry:
+During the build, BuildKit pushes the image to the following path in the registry:
 
 ```text
 <registry.host>/<namespace>/<name>
@@ -101,12 +105,12 @@ kubectl -n team-a get build whoami -o jsonpath='{.status.latestImage}{"\n"}'
 
 The output looks like `<registry.host>/team-a/whoami:main-1761058800-3e1a9c2@sha256:…`.
 
-Each build has its own tag made up of the branch, Unix time, and commit. For example:
+The default tag contains the branch, the run's creation time in Unix seconds, and the first seven characters of the commit SHA. For example:
 
 ```text
 main-1761058800-3e1a9c2
 ```
 
-Deployment tools can sort this format with newer builds last. You can customize tags with `spec.output.tagTemplate` and `extraTags`.
+For the same branch, deployment tools can sort these tags by creation time to the second. Runs in the same second can share a tag or appear out of order. You can customize tags with `spec.output.tagTemplate` and `extraTags`.
 
 Once you have an image, continue with [Deploy the built image](../builds/rollout.mdx).

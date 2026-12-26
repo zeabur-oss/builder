@@ -34,7 +34,7 @@ spec:
     pushSecretRef: {name: ghcr-push}
 ```
 
-如果 Secret 裡有 `registry.host` 的條目，這次 run 的權杖會取代這個條目。
+推送到外部 registry 時，如果 Secret 的 Docker 設定裡有 `registry.host` 的條目，使用 Git 的建置會保留它。使用封存檔的建置會在這次 run 中用下載權杖取代它。
 
 </Step>
 
@@ -66,13 +66,17 @@ spec:
 接著照[建立第一個 Build](../get-started/first-build.mdx) 的方式等待第一次建置：
 
 ```sh
-kubectl -n team-a wait build/api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/api-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/api \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build api \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-第二個指令會印出這次建置的名稱，把後面指令裡的 `api-x7k2p` 換成這個名稱。如果推送用的認證資訊無法使用，建置會停下來等待，不會直接失敗，所以第三個指令會逾時，最後一個指令則印出 `Pending RegistryCredentialsMissing`；建置成功後，執行 `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` 就會印出 `ghcr.io` 上的映像檔。
+如果指定的 Secret 不存在或未通過檢查，建置會等待。問題一直沒解決的話，第三個指令會逾時，最後一個指令會印出 `Pending RegistryCredentialsMissing`。如果 registry 在推送時拒絕認證，建置可能會以 `BuildFailed` 失敗。建置成功後，執行 `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` 就會印出 `ghcr.io` 上的映像檔。
 
 ## 遇到問題
 

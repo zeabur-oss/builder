@@ -13,7 +13,7 @@ When a repository has no Dockerfile, run `zeabur-builder-agent`. A model reads t
 
 ### Build the tool and prepare BuildKit
 
-`zeabur-builder-agent` is not in a release yet. Enter the dev shell in the Zeabur Builder repository and build it:
+`zeabur-builder-agent` ships in the `builder-job` image. Releases don't include a standalone executable. Enter the dev shell in the Zeabur Builder repository and build it:
 
 ```sh
 nix develop
@@ -97,7 +97,7 @@ For the builder, see [Create your first Build](../get-started/first-build.mdx).
 
 ## Reuse the result next time
 
-If you did not commit the Dockerfile, pass the last output folder with `--previous` next time. The folder must hold `Dockerfile` and `Dockerfile.dockerignore`:
+If you did not commit the Dockerfile, pass the last output folder with `--previous` next time. To reuse the previous plan, the folder must contain a readable `Dockerfile`. Include `Dockerfile.dockerignore` to keep the previous ignore rules:
 
 ```sh
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
@@ -194,7 +194,7 @@ spec:
 The tool prints the Dockerfile and writes:
 
 - `<out>/Dockerfile`
-- `<out>/Dockerfile.dockerignore`, except when the repository's own Dockerfile was used
+- `<out>/Dockerfile.dockerignore`, omitted only when the tool uses the repository's Dockerfile and has no ignore-file contents to copy
 - `<out>/info.json`
 
 The last line on stdout is the same as `info.json`, so another program can read it.
@@ -263,10 +263,11 @@ The tool enforces these limits itself:
 | Item | Limit |
 | --- | --- |
 | Model calls | 40 |
-| Failed builds | 4 |
+| Failed builds during the agent conversation | 4 |
 | Time per build | 10 minutes |
-| Time per run | 20 minutes |
+| Agent conversation time, excluding any preliminary `--previous` or `--review` build | 20 minutes |
 | Input tokens | 1,000,000 |
+| Conversation size | 200 KiB |
 
 ## What the model can read
 
@@ -277,7 +278,7 @@ The tool keeps these from the model:
 - `.git`
 - `.env` and `.env.*`, except `.env.example`, `.env.sample` and `.env.template`
 - `.npmrc`, `.netrc`, `.pypirc` and `.git-credentials`
-- `*.pem`, `*.key` and SSH keys
+- Files ending in `.pem` or `.key` (ignoring case), and files whose names start with `id_rsa`, `id_ecdsa` or `id_ed25519`
 - Dependency folders such as `node_modules`, `.venv`, `vendor` and `target`
 
 Every trial build leaves out the same credential files, even when the Dockerfile has `COPY . .`.
@@ -286,4 +287,4 @@ The model sees the names of the build variables, not their values. When a trial 
 
 Trial builds pull images only from the allowed registries. The tool refuses other images, files downloaded with `ADD <url>`, Git sources and `RUN --network=host`. The tool ignores a `# syntax=` line in the Dockerfile and uses the Dockerfile frontend built into `buildkitd`. Trial builds push nothing.
 
-A trial build fails when its image runs as root or as a user name. The image must run as a numeric UID other than 0, such as `USER 1000`, so it starts under the restricted Pod Security profile (`runAsNonRoot`). To read the image's user, the tool gets the image from `buildkitd` and keeps only its config.
+The trial build checks the final image's `User` field for `runAsNonRoot`. It fails unless the UID before any `:group` suffix is a number from 1 to 2,147,483,647. For example, use `USER 1000`.

@@ -40,7 +40,7 @@ jobs:
     uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.0
 ```
 
-请使用 Builder 的发布标签，不要用提交：工作流会运行其版本对应发布的镜像。升级时把 `@` 后的内容换成目标版本的标签。工作流会先验证该版本的 `digests.txt`，再运行 Builder 镜像。
+请使用 Builder 的发布标签或该版本的完整提交 SHA 固定工作流版本。升级时，修改 `@` 后的版本。工作流从 `deploy/chart/Chart.yaml` 读取版本号，验证对应版本的 `digests.txt` 后再运行 Builder 镜像。
 
 推送到默认分支后，打开 **Actions → Publish app** 查看结果。也可以点击 **Run workflow**，选择默认分支重新运行。只构建可信的版本，并从构建上下文中排除密钥和本地配置文件。
 
@@ -75,9 +75,9 @@ on:
 
 - 希望服务跟踪新版，复制 `ghcr.io/acme/web:latest`。在 Zeabur 开源版启用[自动更新镜像](https://oss.zeabur.com/zh-CN/docs/zeabur/configure/image-updates/)，选择**同一个标签的新镜像**。
 - 要固定版本，复制包含 `@sha256:` 的完整地址。后续任务也可以读取 `needs.publish.outputs.image`。
-- 每次构建还会有自己的标签 `<分支>-<Unix 时间>-<短 SHA>`，例如 `main-1765643000-3e1a9c2`，和集群上的格式相同。这个标签不会移动，并且按时间排序，Keel、Flux 镜像自动更新和 Argo CD Image Updater 都能据此选出最新的构建。后续任务可以读取 `needs.publish.outputs.tag`。
+- `needs.publish.outputs.tag` 返回带标签的完整镜像地址，例如 `ghcr.io/acme/web:main-1765643000-3e1a9c2`。分支前缀相同的标签可按时间排序，精确到秒。同一秒内的构建可能共用标签，也可能出现乱序。
 
-在 Zeabur 开源版选择**新建** → **Docker 镜像**。GHCR 新建的软件包默认为私有，即使源代码公开也一样。在**更多设置** → **私有 registry** 中填写 `ghcr.io`、有权读取软件包的 GitHub 用户名，以及该账号具有 `read:packages` 权限的[个人访问令牌（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公开镜像可跳过这一步。
+在 Zeabur 开源版选择**创建服务 → Docker 镜像**。GHCR 新建的软件包默认为私有，即使源代码公开也一样。在**更多设置 → 私有镜像仓库**中填写 `ghcr.io`、有权读取软件包的 GitHub 用户名，以及该账号具有 `read:packages` 权限的[个人访问令牌（classic）](https://docs.github.com/en/packages/working-with-a-github-packages-registry/working-with-the-container-registry)。公开镜像可跳过这一步。
 
 确认端口并应用后，在服务概览检查副本是否就绪。工作流只负责发布镜像。现有 Git 服务仍会按原来的配置构建。确认新服务可用后，再[暂停旧 Build 的自动构建](../builds/triggers.mdx)。
 

@@ -13,7 +13,7 @@ See [SECURITY.md](../../SECURITY.md) for the security policy.
 
 ## Trust model
 
-The Namespace is the unit of isolation. Different teams sharing a cluster can't read each other's source code, Secrets, or build caches, or push to each other's image repositories.
+Keep teams in separate Namespaces. Grant build access only to people you trust with all the Secrets in that Namespace.
 
 ### buildkitd, certificates, and build caches
 
@@ -35,28 +35,25 @@ Anyone who can read the registry token key can push to and delete any repository
 
 ### Image read access
 
-Anyone who can reach the registry can read its images so that nodes can pull them. Don't put sensitive information in images.
+The example registry lets anyone who can reach it pull images, including cluster nodes. Other registries set their own read permissions. Don't put sensitive information in images.
 
 ### Controller permissions
 
-The controller has capabilities equivalent to a cluster administrator: it can create Jobs and write Secrets in all Namespaces, and create buildkitd StatefulSets in its own Namespace.
+Treat the controller as a cluster administrator. By default, RBAC grants it permission to create Jobs and write Secrets across the cluster, subject to admission policies. Set `rbac.clusterWide=false` to scope these permissions through RoleBindings. The controller can create buildkitd StatefulSets in its own Namespace.
 
-The Helm chart's ValidatingAdmissionPolicies restrict resources created by the controller ServiceAccount as follows:
-
-- Build Jobs: Must use the image specified by the chart, run as non-root without privileges or host access, mount only emptyDir and Secret volumes, their own build plan, and service account tokens for a model provider or an audience you list, and get no Kubernetes API token. They must not run in `kube-*` Namespaces, the controller's own Namespace, or the registry's Namespace.
-- buildkitd StatefulSets: Must use the buildkitd image specified by the chart, only in the controller's Namespace, in a user namespace, not privileged, with no capabilities but `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE`, no host access and no ServiceAccount token.
-
-Even with these restrictions, an attacker who obtains the controller token can still read Secrets in all Namespaces where builds are permitted. See [Controller permissions](../operations/controller-permissions.mdx).
+The chart's [admission policies](../operations/controller-permissions.mdx) restrict the Jobs and buildkitd StatefulSets the controller can create or update. Anyone with the controller's token can still read Secrets wherever RBAC grants access.
 
 ### Network access from build steps
 
-Each `RUN` step has its own network namespace and can reach the internet and the registry.
+Each `RUN` step has its own network namespace. Your CNI must enforce NetworkPolicy for the [egress policy](../../deploy/chart/templates/buildkitd.yaml) to take effect.
 
-The egress policy in [deploy/chart/templates/buildkitd.yaml](../../deploy/chart/templates/buildkitd.yaml) blocks its access to Pods, Services, nodes, and cloud metadata endpoints (IPv4).
+- The policy allows IPv4 destinations outside `buildkitd.blockedCidrs`. The default list includes `169.254.0.0/16`. Add any missing Pod, Service and node CIDRs.
+- It also allows TCP and UDP port 53 to Pods labeled `k8s-app: kube-dns` in `kube-system`. Check that your DNS setup matches.
+- If you set `registry.inCluster.namespace`, the policy also allows TCP traffic to `registry.inCluster.port` in that Namespace. Set `registry.inCluster.podLabels` to limit this exception to matching Pods.
 
 ### buildkitd host isolation
 
-buildkitd runs in a user namespace, with `hostUsers: false`, not in privileged mode. It gets only the `SYS_ADMIN`, `NET_ADMIN` and `SYS_PTRACE` capabilities, which act only inside that user namespace, and no seccomp or AppArmor profile. Root inside a build maps to an unprivileged user on the node to prevent cross-team access.
+buildkitd runs in a user namespace (`hostUsers: false`) without privileged mode. Root inside the build maps to an unprivileged user on the node. Its added capabilities apply only within the user namespace. Both seccomp and AppArmor are `Unconfined`.
 
 ## Run untrusted code
 

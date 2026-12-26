@@ -32,15 +32,16 @@ A cluster administrator creates a GitHub App once and stores its configuration i
 
 ### Create a GitHub App and configure the allowed Namespaces
 
-`zeabur-builder github-app create` opens a page on 127.0.0.1 that takes you to GitHub to create the App. It writes the App's private key to `github-app.json`, which only you can read, and the block deletes the file once the key is in the cluster.
+Run these commands in a directory without a `github-app.json` file. Open the printed URL in a browser signed in to GitHub and click **Create on GitHub**. The commands save the App's credentials in a private file and delete it after `kubectl apply` succeeds.
 
-If `kubectl apply` fails, the file stays. Fix the cause and run `apply` and `rm` again, not `create`, which makes another App. Replace `builder.example.com` with the controller's webhook host:
+If `kubectl apply` fails, fix the problem and rerun only the `kubectl apply` and `rm` commands. Running `create` again creates another App.
 
 ```sh
 (
-  set -euo pipefail
+  set -euC
   umask 077
-  zeabur-builder github-app create --webhook-url https://builder.example.com/hooks/github-app \
+  WEBHOOK_HOST=builder.example.com  # Controller's webhook host
+  zeabur-builder github-app create --webhook-url "https://$WEBHOOK_HOST/hooks/github-app" \
     > github-app.json
   kubectl -n builder-system apply -f github-app.json
   rm github-app.json
@@ -49,19 +50,19 @@ If `kubectl apply` fails, the file stays. Fix the cause and run `apply` and `rm`
 
 Install the App on the accounts that own the repositories you build. The installation ID is the number at the end of the installation's settings URL, `https://github.com/settings/installations/<id>`.
 
-Then permit Namespaces to use the installation. Replace `12345678` with the installation ID, and `team-a` and `team-b` with your Namespaces:
+Grant `team-a` access to the installation.
 
 ```sh
 (
-  set -euo pipefail
+  set -eu
+  INSTALLATION_ID=12345678  # GitHub App installation ID
   team_a=$(kubectl get namespace team-a -o jsonpath='{.metadata.uid}')
-  team_b=$(kubectl get namespace team-b -o jsonpath='{.metadata.uid}')
   kubectl -n builder-system create configmap github-app-installations \
-    --from-literal=12345678="team-a/$team_a,team-b/$team_b"
+    --from-literal="$INSTALLATION_ID=team-a/$team_a"
 )
 ```
 
-The `github-app-installations` ConfigMap uses installation IDs as keys. Each value lists the Namespaces permitted to use that installation, each written as `<namespace>/<UID>` and separated by commas or whitespace. The example above permits `team-a` and `team-b` to use installation 12345678. `*` permits every Namespace.
+The `github-app-installations` ConfigMap uses installation IDs as keys. Each value lists the Namespaces permitted to use that installation, each written as `<namespace>/<UID>` and separated by commas or whitespace. `*` permits every Namespace.
 
 A Namespace that you delete and create again has a new UID, so grant the installation to it again.
 
@@ -86,13 +87,13 @@ spec:
 
 </Steps>
 
-The GitHub App provides a short-lived installation token that the Job uses for read-only access to the private repository. Each commit receives a commit status. To make its **Details** link open a page that shows the Build, such as your dashboard, set the annotation `builder.zeabur.com/details-url` on the Build to that page's `http` or `https` URL.
+The GitHub App provides a short-lived installation token that the Job uses for read-only access to the private repository. The controller tries to report a commit status for each build run. To make its **Details** link open a page that shows the Build, such as your dashboard, set the annotation `builder.zeabur.com/details-url` on the Build to that page's `http` or `https` URL.
 
 The App's push events wake the corresponding Builds without a separate Secret for each Build. When the controller receives webhooks, these Builds poll every 10 minutes instead of every minute. For other ways to trigger builds, see [Trigger builds](./triggers.mdx).
 
 ## Submodules
 
-The Job fetches the repository's Git submodules at the commits the repository records. A submodule on the same `https://` host as the repository uses the same token, from `credentialsRef` or the GitHub App. A submodule on another host gets no token, so it must be public. A deploy key goes to every SSH host in `known_hosts`.
+The Job fetches the repository's Git submodules at the commits the repository records. A submodule on the same `https://` host as the repository uses the same token, from `credentialsRef` or the GitHub App. The App token is scoped to the source repository. For another private repository on that HTTPS host, use a `credentialsRef` token that can read both. An HTTPS submodule on another host gets no token, so it must be public. A deploy key goes to every SSH host in `known_hosts`.
 
 If a submodule cannot be fetched, the `fetch` step fails and its message names the submodule's path.
 
@@ -129,7 +130,7 @@ spec:
   builderRef: railpack
 ```
 
-To use a deploy key instead, generate a key pair, add the public key `private-api-deploy.pub` to the repository as a read-only deploy key, put the private key and `known_hosts` in a `kubernetes.io/ssh-auth` Secret, and change the Build's `url` to the SSH URL, `git@github.com:acme/private-api.git`:
+If you already created the basic-auth Secret, use a different Secret name in both `kubectl` commands below and in `credentialsRef.name`. To use a deploy key instead, generate a key pair, add the public key `private-api-deploy.pub` to the repository as a read-only deploy key, put the private key and `known_hosts` in a `kubernetes.io/ssh-auth` Secret, and change the Build's `url` to the SSH URL, `git@github.com:acme/private-api.git`:
 
 ```sh
 ssh-keygen -t ed25519 -N '' -C private-api-deploy -f ./private-api-deploy
@@ -161,13 +162,17 @@ spec:
 Wait for the first run as in [Create your first Build](../get-started/first-build.mdx):
 
 ```sh
-kubectl -n team-a wait build/private-api --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
-kubectl -n team-a get build private-api -o jsonpath='{.status.lastBuildRunRef}{"\n"}'
-kubectl -n team-a wait buildrun/private-api-x7k2p --for=condition=Reconciling=False --timeout=15m
-kubectl -n team-a get buildrun private-api-x7k2p -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+kubectl -n team-a wait build/private-api \
+  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+run=$(kubectl -n team-a get build private-api \
+  -o jsonpath='{.status.lastBuildRunRef}')
+kubectl -n team-a wait "buildrun/$run" \
+  --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get buildrun "$run" \
+  -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-The second command prints the run's name; use it in place of `private-api-x7k2p` in the commands after it. If the first wait times out, the controller couldn't read the repository and made no run, and this command prints the reason:
+If the first wait times out, check for a `Stalled` reason. A problem with the source or builder can prevent the first run:
 
 ```sh
 kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.type=="Stalled")].reason}{"\n"}'
@@ -175,8 +180,8 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 
 | Reason | Next step |
 | --- | --- |
-| `AuthFailed` | The Git server refused the token or key; check that it can read the repository and hasn't expired. |
+| `AuthFailed` | Check the repository URL and make sure the token or key can read the repository and hasn't expired. GitHub may also have refused to issue an App token. Check that the installation still exists and has access to the repository. |
 | `CredentialsMissing` | Create the Secret in the Build's Namespace, with the name in `credentialsRef` and the label `builder.zeabur.com/git-credentials: "true"`. |
 | `CredentialsInvalid` | Use a `kubernetes.io/basic-auth` Secret for an `https://` URL and a `kubernetes.io/ssh-auth` Secret for an SSH URL. |
 | `HostKeyMismatch` | Add the Git server's host key to `known_hosts`. |
-| `InstallationNotAllowed` | The Namespace isn't in the installation's list, or its entry has no UID or another UID; the Build's `SourceReady` condition says which. Ask the cluster administrator to add the Namespace or save its grant again: in Zeabur OSS under **Cluster → Settings → Deploy from GitHub**, or by writing `<namespace>/<UID>` under the installation ID in `github-app-installations`. |
+| `InstallationNotAllowed` | Read the Build's `SourceReady` message. Ask the cluster administrator to grant the project access or save its grant again under **Cluster → Settings → Deploy from GitHub** in Zeabur OSS. The administrator can also update `<namespace>/<UID>` under the installation ID in `github-app-installations`. |
