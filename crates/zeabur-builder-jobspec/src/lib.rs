@@ -7,7 +7,7 @@
 //! | container | image | does |
 //! |---|---|---|
 //! | `fetch` (init) | job image | `git fetch --depth=1 <url> <sha>` into `/workspace/src`, checks `HEAD`, then fetches the submodules at their recorded commits; for an archive source, `zeabur-builder-job fetch archive` |
-//! | `plan` (init) | planner image | Railpack or the agent writes `/workspace/plan`; absent for `dockerfile`. When the controller hands it a saved plan (`JobInputs::saved_plan`), the job image's `zeabur-builder-job plan restore` unpacks it there instead |
+//! | `plan` (init) | Railpack's planner image, or the job image for the agent | Railpack or the agent writes `/workspace/plan`; absent for `dockerfile`. When the controller hands it a saved plan (`JobInputs::saved_plan`), the job image's `zeabur-builder-job plan restore` unpacks it there instead |
 //! | `build` | job image | `zeabur-builder-job build <file>`, a [`BuildPlan`](zeabur_builder_core::build_plan::BuildPlan) as JSON from the Pod's annotation; after a planner ran, it pushes `/workspace/plan` as the plan artifact |
 //!
 //! A Railpack build runs `buildctl` twice: Railpack's image, pushed by digest only, then a
@@ -157,7 +157,7 @@ pub struct JobInputs<'a> {
     pub buildkit_tls_secret: &'a str,
     /// The `kubernetes.io/dockerconfigjson` Secret to push with.
     pub registry_auth_secret: &'a str,
-    /// `activeDeadlineSeconds`: planner timeout plus build timeout.
+    /// `activeDeadlineSeconds`: how long the whole Job may take.
     pub deadline_seconds: i64,
     /// `ttlSecondsAfterFinished`, long enough for log collectors to read the last lines.
     pub ttl_seconds: i32,

@@ -35,7 +35,7 @@ This example omits `ref`, so it tracks the repository's default branch. Check `s
 | --- | --- |
 | `dockerfile` | Builds the repository's Dockerfile. |
 | `railpack` | Uses [Railpack](https://railpack.com) to plan builds for repositories without a Dockerfile. The resulting image runs as UID 1000 and can start under Pod Security `restricted`. |
-| `agent` | The [AI builder](../builds/ai-builder.mdx): a model writes a Dockerfile for a repository the other two can't build. Off until you turn it on in the chart. |
+| `agent` | The [AI builder](../builds/ai-builder.mdx): a model writes a Dockerfile for a repository the other two can't build. You set it up after the install. |
 
 Use `spec.env` to pass build variables. You can specify values directly or read them from keys in a Secret. Zeabur Builder passes these values to the build as BuildKit secrets.
 

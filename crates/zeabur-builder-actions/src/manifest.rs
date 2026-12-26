@@ -349,11 +349,6 @@ pub(crate) fn builder(
         kind: Frontend::Dockerfile,
         opts: std::collections::BTreeMap::new(),
     };
-    let planner = |image: &str| PlannerSpec {
-        image: image.to_owned(),
-        timeout: None,
-        resources: None,
-    };
     Ok(match (name, model) {
         ("dockerfile", _) => ClusterBuilderSpec {
             planner: Planner::Dockerfile,
@@ -361,7 +356,10 @@ pub(crate) fn builder(
         },
         ("railpack", _) => ClusterBuilderSpec {
             planner: Planner::Railpack {
-                railpack: planner(&images.railpack),
+                railpack: PlannerSpec {
+                    image: images.railpack.clone(),
+                    resources: None,
+                },
             },
             frontend: FrontendSpec {
                 kind: Frontend::Gateway {
@@ -373,7 +371,7 @@ pub(crate) fn builder(
         ("agent", Some(model)) => ClusterBuilderSpec {
             planner: Planner::Agent {
                 agent: AgentPlanner {
-                    planner: planner(&images.job),
+                    resources: None,
                     model: ModelSpec {
                         provider: model.provider.clone(),
                         model: model.model.clone(),

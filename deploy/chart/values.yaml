@@ -1,6 +1,7 @@
 # Zeabur Builder: the controller, the shared config and egress policy of each namespace's
-# buildkitd, and the `dockerfile`, `railpack` and optional `agent` ClusterBuilders. Helm installs
-# the CRDs in crds/ on the first install only; on an upgrade, apply crds/crds.yaml first.
+# buildkitd, and the `dockerfile` and `railpack` ClusterBuilders. Helm installs the CRDs in
+# crds/ on the first install only; on an upgrade, apply crds/crds.yaml first. The AI builder is a
+# ClusterBuilder you create after the install (docs/builds/ai-builder.mdx).
 
 image:
   # Published for linux/amd64 and linux/arm64 by the release workflow, signed.
@@ -16,7 +17,7 @@ image:
 # and buildkitd do not use them.
 imagePullSecrets: []
 
-# The build Job's image: buildctl, git and ssh. Same tag and digest rules as image.
+# The build Job's image: buildctl, git, ssh and the AI builder's agent. Same tag and digest rules as image.
 jobImage:
   repository: ghcr.io/zeabur-oss/builder-job
   tag: ""
@@ -35,24 +36,6 @@ railpackFrontend:
   tag: v0.43.0
   digest: ""
 
-# The `agent` ClusterBuilder: a model writes the Dockerfile for a repository that has none. Its
-# planner runs from jobImage. Each Build's namespace needs the Secret or the ServiceAccount auth
-# names.
-agent:
-  enabled: false
-  # A provider name of the Rig library, such as anthropic or openai.
-  provider: ""
-  # The provider's model name.
-  model: ""
-  # Another endpoint of the same API, such as a proxy. Empty: the provider's own.
-  baseUrl: ""
-  # How runs sign in to the model API, as the ClusterBuilder's spec.agent.model.auth. An API key:
-  #   {type: apiKey, apiKey: {name: model, key: anthropic}}
-  # Workload identity federation: {type: anthropicFederation, anthropicFederation: {...}},
-  # {type: openaiFederation, openaiFederation: {...}}, or another token endpoint with
-  # {type: tokenExchange, tokenExchange: {...}}.
-  auth: {}
-
 # Each namespace's buildkitd, rootful. The admission policy below allows only this image.
 buildkitdImage:
   repository: docker.io/moby/buildkit
@@ -63,9 +46,14 @@ buildkitdImage:
 # only in the shape of a build Job, and StatefulSets only with buildkitdImage, in this namespace.
 # Read or change it with `kubectl get validatingadmissionpolicy`.
 admissionPolicy:
-  # Images a build Job may run besides jobImage and railpackImage, such as the planner of a
+  # Images a build Job may run besides jobImage and railpackImage: the spec.railpack.image of a
   # ClusterBuilder of your own.
   extraImages: []
+  # Audiences of the service account tokens a build Job may mount, besides Anthropic's and OpenAI's:
+  # the audience of a ClusterBuilder that signs in to its model with tokenExchange, such as
+  # api://AzureADTokenExchange. Never list one that the cluster's API server accepts
+  # (--api-audiences, by default its --service-account-issuer): a run could then use that API.
+  extraAudiences: []
   # Namespaces where the controller may not create Jobs, besides kube-*, this namespace and the
   # registry's namespaces.
   extraDeniedNamespaces: []
@@ -128,6 +116,11 @@ buildkitd:
     # The most one build may get, whatever a Namespace annotation asks. Unset: no ceiling. A
     # build over it runs with the ceiling, and its BuildRun gets a BuildLimited Event.
     max: {cpu: "", memory: ""}
+  # The size of each namespace's cache volume, such as 40Gi. Empty: 20Gi. A change recreates each
+  # namespace's buildkitd once it is idle, with an empty cache.
+  cacheSize: ""
+  # The cache volumes' StorageClass. Empty: the cluster's default. A change works as for cacheSize.
+  storageClass: ""
 
 # The memory of each container of a build Job: fetching the source, Railpack's plan and buildctl.
 # RUN steps run in buildkitd and use buildkitd.resources instead.
@@ -153,7 +146,8 @@ builds:
   # Such as [{key: builder.zeabur.com/builds, operator: Equal, value: "true", effect: NoSchedule}].
   tolerations: []
 
-# Extra controller flags, such as --buildkitd-cache-size=10Gi.
+# Extra controller flags, such as --buildkitd-idle=30m. A flag here replaces the same flag from the
+# values above, except --build-node-selector and --build-toleration, which add to them.
 extraArgs: []
 
 resources:

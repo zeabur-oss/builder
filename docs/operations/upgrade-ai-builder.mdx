@@ -1,0 +1,110 @@
+---
+title: Keep the AI builder when you upgrade to v0.4
+description: From v0.4 the Helm chart no longer creates the AI builder. Keep the ClusterBuilder you have when you upgrade.
+---
+
+The chart of v0.3 created the ClusterBuilder `agent` from the value `agent`. From v0.4 you create and edit it yourself. If Helm finds it missing from the new chart, it deletes it, so `helm upgrade` stops while `agent.enabled` is `true`. These steps keep it. The Secrets with the model's API key stay as they are.
+
+You need this page only when this command shows `enabled: true` under `agent`:
+
+```sh
+helm -n builder-system get values builder
+```
+
+The commands use the release name `builder` and the Namespace `builder-system` of the install guide. Do the steps in this order.
+
+<Steps>
+
+<Step>
+
+### Tell Helm to keep the ClusterBuilder
+
+```sh
+kubectl annotate clusterbuilder agent helm.sh/resource-policy=keep
+```
+
+Check it. The command prints `keep`:
+
+```sh
+kubectl get clusterbuilder agent -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
+```
+
+</Step>
+
+<Step>
+
+### Apply the new CRDs
+
+```sh
+helm show crds oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
+  | kubectl apply --server-side --force-conflicts -f -
+```
+
+Check it. The command must fail with `field "image" does not exist`:
+
+```sh
+kubectl explain clusterbuilder.spec.agent.image
+```
+
+The API server needs a few seconds. While the command still prints the field, run it again.
+
+Go on with the next step right away. Until then, v0.3 can't read the ClusterBuilder `agent`, and new AI builds don't start. Other builds go on.
+
+</Step>
+
+<Step>
+
+### Upgrade without the `agent` value
+
+Write your values to a file:
+
+```sh
+helm -n builder-system get values builder -o yaml > builder-values.yaml
+```
+
+Delete the `agent` block from `builder-values.yaml`, then upgrade:
+
+```sh
+helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
+  -n builder-system -f builder-values.yaml
+```
+
+Don't add `--reuse-values`: it brings back `agent`, so the upgrade stops, and it keeps the values of the old chart, its image digests among them.
+
+Check it. The command prints `deployment "zeabur-builder" successfully rolled out`:
+
+```sh
+kubectl -n builder-system rollout status deployment/zeabur-builder --timeout=5m
+```
+
+</Step>
+
+<Step>
+
+### Check the AI builder
+
+The ClusterBuilder is still there:
+
+```sh
+kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+```
+
+Then start a build that calls the model. This example uses the Build `node-hello` in `team-a`:
+
+```sh
+kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
+  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
+```
+
+The new run's `Phase` becomes `Planning`. If it waits with `ModelKeyMissing`, its message names the Secret that the Build's Namespace lacks. After the run has built, remove the annotation so that later runs reuse the Dockerfile:
+
+```sh
+kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
+```
+
+</Step>
+
+</Steps>
+
+If Helm has already deleted the ClusterBuilder, create it again as in [Build with the AI builder](../builds/ai-builder.mdx). Your Builds and the Dockerfiles they saved are still there.

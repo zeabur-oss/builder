@@ -7,7 +7,7 @@ description: 儲存庫沒有 Dockerfile、Railpack 也建置不了時，啟用 A
 
 儲存庫有 Dockerfile 就用 `dockerfile`，Railpack 認得它的語言就用 `railpack`，兩個都建置不了時再用 AI 建置器。它需要模型供應商的 API 金鑰，每寫一份 Dockerfile 都會用掉 token。
 
-設定分三步：存好金鑰、在 chart 啟用 AI 建置器、把 Build 的 `builderRef` 設為 `agent`。Zeabur 開源版的介面還不能選 AI 建置器（[zeabur-oss/zeabur#1021](https://github.com/zeabur-oss/zeabur/issues/1021)），所以以下步驟使用 `kubectl` 和 `helm`。
+設定分三步：存好金鑰、建立名為 `agent` 的 ClusterBuilder、把 Build 的 `builderRef` 設為 `agent`。Zeabur 開源版的介面還不能選 AI 建置器（[zeabur-oss/zeabur#1021](https://github.com/zeabur-oss/zeabur/issues/1021)），所以以下步驟使用 `kubectl`。如果你在 v0.3 的 chart 啟用過 AI 建置器，請改看[升級時保留 AI 建置器](../operations/upgrade-ai-builder.mdx)。
 
 <Steps>
 
@@ -15,30 +15,47 @@ description: 儲存庫沒有 Dockerfile、Railpack 也建置不了時，啟用 A
 
 ### 建立存放模型 API 金鑰的 Secret
 
-向模型供應商取得 API 金鑰，存成 `./model-key`。以下以 Anthropic 為例，在 Build 所在的 `team-a` Namespace 建立 Secret：
+向模型供應商取得 API 金鑰，存成 `./model-key`。請為 AI 建置器單獨申請一把金鑰並設定花費上限，不要和其他應用程式共用。以下以 Anthropic 為例，在 Build 所在的 `team-a` Namespace 建立 Secret：
 
 ```sh
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-每個有 Build 使用 `agent` 建置器的 Namespace 都需要這份 Secret。只有建置時的 plan 容器拿得到金鑰。
+每個有 Build 使用 `agent` 建置器的 Namespace 都需要這份 Secret，名稱要相同。能讀取這些 Namespace 裡 Secret 的人，都讀得到這把金鑰。
 
 </Step>
 
 <Step>
 
-### 啟用 AI 建置器
+### 建立 ClusterBuilder
 
-升級 chart，保留原有設定並啟用 `agent`：
+建立名為 `agent` 的 ClusterBuilder，填入供應商、模型和 Secret：
 
 ```sh
-helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
-  -n builder-system --reuse-values \
-  --set agent.enabled=true --set agent.provider=anthropic --set agent.model=claude-sonnet-5-5 \
-  --set agent.auth.type=apiKey --set agent.auth.apiKey.name=model --set agent.auth.apiKey.key=anthropic
+kubectl apply -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: ClusterBuilder
+metadata: {name: agent}
+spec:
+  type: agent
+  agent:
+    model:
+      provider: anthropic
+      model: claude-sonnet-5-5
+      auth: {type: apiKey, apiKey: {name: model, key: anthropic}}
+  frontend: {type: dockerfile.v0}
+EOF
 ```
 
-chart 會安裝名為 `agent` 的 ClusterBuilder。要改用同一個 API 的其他端點，例如代理伺服器，再設定 `agent.baseUrl`。
+`provider` 填[供應商表格](../reference/ai-dockerfile.mdx)裡的名稱，`model` 填供應商使用的模型名稱。要改用同一個 API 的其他端點，例如代理伺服器，再於 `model` 旁邊設定 `baseUrl`。
+
+確認控制器已經讀到：
+
+```sh
+kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+```
+
+指令會印出 `clusterbuilder.builder.zeabur.com/agent condition met`。之後要更換模型，執行 `kubectl edit clusterbuilder agent`。
 
 </Step>
 
@@ -71,34 +88,36 @@ spec:
 kubectl -n team-a create serviceaccount builder-agent
 ```
 
-在 chart 設定值裡設定 `agent.auth`。Anthropic 的寫法：
+在名為 `agent` 的 ClusterBuilder 裡設定 `spec.agent.model`。Anthropic 的寫法：
 
 ```yaml
-agent:
-  enabled: true
-  provider: anthropic
-  model: claude-sonnet-5-5
-  auth:
-    type: anthropicFederation
-    anthropicFederation:
-      serviceAccountName: builder-agent
-      federationRuleId: fdrl_…
-      organizationId: …
+spec:
+  agent:
+    model:
+      provider: anthropic
+      model: claude-sonnet-5-5
+      auth:
+        type: anthropicFederation
+        anthropicFederation:
+          serviceAccountName: builder-agent
+          federationRuleId: fdrl_…
+          organizationId: …
 ```
 
 規則涵蓋多個工作區時，再加上 `workspaceId`。`serviceAccountId` 可以不填。OpenAI 的寫法：
 
 ```yaml
-agent:
-  enabled: true
-  provider: openai
-  model: gpt-5.5
-  auth:
-    type: openaiFederation
-    openaiFederation:
-      serviceAccountName: builder-agent
-      identityProviderId: …
-      serviceAccountId: …
+spec:
+  agent:
+    model:
+      provider: openai
+      model: gpt-5.5
+      auth:
+        type: openaiFederation
+        openaiFederation:
+          serviceAccountName: builder-agent
+          identityProviderId: …
+          serviceAccountId: …
 ```
 
 只有 plan 容器會掛載權杖，而且權杖只給供應商的 audience 使用。run 拿不到 Kubernetes API 的權杖。ServiceAccount 不存在時，run 會停在 `ModelKeyMissing` 等待。
@@ -112,29 +131,39 @@ agent:
 - `subjectField`：放服務帳戶權杖的表單欄位。
 - `form`：其他表單欄位，原樣送出。ClusterBuilder 不是 Secret，所以 `form` 裡不要放任何機密。
 
-模型 API 必須接受以 `Authorization: Bearer` 送出的存取權杖。Azure OpenAI 搭配 Microsoft Entra ID 時，在應用程式註冊加上同盟認證，填入叢集的 issuer、subject `system:serviceaccount:<namespace>:builder-agent` 與 audience `api://AzureADTokenExchange`。Entra 必須連得到 issuer 的探索文件。在資源上給這個應用程式 Cognitive Services OpenAI User 角色。再設定 `agent.auth`：
+chart 只允許建置 Job 掛載給 Anthropic 和 OpenAI 的權杖。把你的 `audience` 加進 chart values，再執行 `helm upgrade`：
 
 ```yaml
-agent:
-  enabled: true
-  provider: openai
-  model: <deployment>
-  baseUrl: https://<resource>.openai.azure.com/openai/v1/
-  auth:
-    type: tokenExchange
-    tokenExchange:
-      serviceAccountName: builder-agent
-      audience: api://AzureADTokenExchange
-      url: https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token
-      subjectField: client_assertion
-      form:
-        grant_type: client_credentials
-        client_id: <application client ID>
-        client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
-        scope: https://cognitiveservices.azure.com/.default
+admissionPolicy:
+  extraAudiences: [api://AzureADTokenExchange]
 ```
 
-不接受 bearer 權杖的模型 API，例如使用 AWS Signature Version 4 的 Amazon Bedrock，需要一個接受 bearer 權杖的閘道：把 `agent.baseUrl` 設為閘道，再用 API 金鑰或權杖交換登入閘道。
+不要填入叢集 API 伺服器接受的 audience，否則 run 能用這個權杖存取 Kubernetes API。
+
+模型 API 必須接受以 `Authorization: Bearer` 送出的存取權杖。Azure OpenAI 搭配 Microsoft Entra ID 時，在應用程式註冊加上同盟認證，填入叢集的 issuer、subject `system:serviceaccount:<namespace>:builder-agent` 與 audience `api://AzureADTokenExchange`。Entra 必須連得到 issuer 的探索文件。在資源上給這個應用程式 Cognitive Services OpenAI User 角色。再設定 `spec.agent.model`：
+
+```yaml
+spec:
+  agent:
+    model:
+      provider: openai
+      model: <deployment>
+      baseUrl: https://<resource>.openai.azure.com/openai/v1/
+      auth:
+        type: tokenExchange
+        tokenExchange:
+          serviceAccountName: builder-agent
+          audience: api://AzureADTokenExchange
+          url: https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token
+          subjectField: client_assertion
+          form:
+            grant_type: client_credentials
+            client_id: <application client ID>
+            client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+            scope: https://cognitiveservices.azure.com/.default
+```
+
+不接受 bearer 權杖的模型 API，例如使用 AWS Signature Version 4 的 Amazon Bedrock，需要一個接受 bearer 權杖的閘道：把 `baseUrl` 設為閘道，再用 API 金鑰或權杖交換登入閘道。
 
 ## 檢視結果
 
@@ -204,8 +233,9 @@ mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 | 看到的情況 | 接著怎麼做 |
 | --- | --- |
 | run 停在 `ModelKeyMissing` 等待，訊息說找不到 Secret、鍵或 ServiceAccount | 在 Build 所在的 Namespace 建立它，或補上鍵。補好後 run 會自己開始，等待時不會建立 Job。 |
+| run 以 `InfraError` 失敗，訊息提到 `admissionPolicy.extraAudiences` | 把 `tokenExchange` 的 `audience` 加進[這個 chart 設定值](#其他權杖端點)，再開始新的 run。 |
 | run 以 `PlanFailed` 失敗 | 從 `status.plan.stopped` 看停止原因，從 `status.message` 看要怎麼處理。 |
-| `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 檢查金鑰或工作負載身分聯合設定，以及 `status.message`。金鑰或服務帳戶權杖缺少或被拒絕是 `ModelKeyMissing`；模型 API 拒絕要求或要求失敗是 `ModelFailed`。 |
+| `stopped` 是 `ModelKeyMissing` 或 `ModelFailed` | 檢查金鑰或工作負載身分聯合設定，以及 `status.message`。`ModelKeyMissing` 代表缺少金鑰，或服務帳戶權杖缺少或被拒絕。`ModelFailed` 代表模型 API 拒絕要求（例如金鑰錯誤），或要求失敗。 |
 | `stopped` 是 `SeveralApps` | 在 `spec.source.contextDir` 指定應用程式所在的資料夾。 |
 | `stopped` 是 `NeedsBuildVariable` | 在 `spec.env` 設定 `status.message` 指出的變數。agent 的試建置會以 secret 拿到這個變數，下一次執行就能寫完 Dockerfile。 |
 | `stopped` 是 `NoAppFound`、`NeedsPrivateDependency` 或 `UnsupportedPlatform` | `status.message` 會說明應用程式、私有相依套件或平台需要什麼。 |

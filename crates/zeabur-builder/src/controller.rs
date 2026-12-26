@@ -1389,6 +1389,24 @@ where
     Ok(())
 }
 
+/// Creates the run's Job, or says why there is none: it can't be made, or kube-apiserver takes no
+/// such Job. The chart's admission policy also refuses a Job with a 422.
+async fn create_job(
+    ctx: &Context,
+    namespace: &str,
+    job: Result<Job, impl std::fmt::Display>,
+) -> Result<Result<(), String>, ControllerError> {
+    let job = match job {
+        Ok(job) => job,
+        Err(e) => return Ok(Err(e.to_string())),
+    };
+    match write::create_once(&Api::namespaced(ctx.client.clone(), namespace), &job).await {
+        Ok(_) => Ok(Ok(())),
+        Err(kube::Error::Api(refusal)) if refusal.is_invalid() => Ok(Err(refusal.message)),
+        Err(e) => Err(e.into()),
+    }
+}
+
 /// The namespace's limits: the controller's, as its annotations change them.
 async fn namespace_limits(
     ctx: &Context,
@@ -1742,7 +1760,7 @@ async fn start(
     let registry_secret = format!("{name}-registry");
     ensure_registry_secret(ctx, run, &registry_secret, registry_auth).await?;
 
-    let job = match zeabur_builder_jobspec::job(&JobInputs {
+    let job = zeabur_builder_jobspec::job(&JobInputs {
         build_run: run,
         build: &build,
         builder_name: &build.spec.builder_ref,
@@ -1762,11 +1780,10 @@ async fn start(
         placement: &settings.daemon.placement,
         memory: &limits.job_memory,
         saved_plan: saved_plan.as_deref(),
-    }) {
-        Ok(job) => job,
-        Err(e) => return finish(ctx, run, run_failed(Reason::InfraError, e.to_string())).await,
-    };
-    create_if_missing(&Api::namespaced(ctx.client.clone(), &namespace), &job).await?;
+    });
+    if let Err(message) = create_job(ctx, &namespace, job).await? {
+        return finish(ctx, run, run_failed(Reason::InfraError, message)).await;
+    }
     job_created(ctx, run, status, &woken.pod, tags).await?;
     record_clamps(ctx, run, &limits).await;
     tracing::info!(buildrun = %name, namespace = %namespace, buildkitd = %woken.pod, image = %image, "job created");

@@ -1,3 +1,8 @@
+{{- with .Values.agent }}
+{{- if .enabled }}
+{{- fail "\n\nThe chart no longer has the value agent: you create the ClusterBuilder `agent` yourself. Nothing has changed in the cluster.\nOn an upgrade, keep the ClusterBuilder you have before you take agent out of the values, or Helm deletes it. The steps: https://oss.zeabur.com/docs/builder/operations/upgrade-ai-builder/\nOn a new install, take agent out of the values. Then set up the AI builder: https://oss.zeabur.com/docs/builder/builds/ai-builder/\n" }}
+{{- end }}
+{{- end }}
 # The builders Zeabur offers. Builds name them in spec.builderRef.
 apiVersion: builder.zeabur.com/v1alpha1
 kind: ClusterBuilder
@@ -20,30 +25,3 @@ spec:
   frontend:
     type: gateway.v0
     source: {{ include "builder.pinnedImage" .Values.railpackFrontend | quote }}
-{{- with .Values.agent }}
-{{- if .enabled }}
----
-apiVersion: builder.zeabur.com/v1alpha1
-kind: ClusterBuilder
-metadata:
-  name: agent
-  labels: {{- include "builder.labels" $ | nindent 4 }}
-spec:
-  type: agent
-  agent:
-    image: {{ include "builder.image" (list $.Values.jobImage $.Chart) | quote }}
-    # The agent stops itself after 20 minutes.
-    timeout: 25m
-    model:
-      provider: {{ required "agent.provider is required" .provider | quote }}
-      model: {{ required "agent.model is required" .model | quote }}
-      {{- with .baseUrl }}
-      baseUrl: {{ . | quote }}
-      {{- end }}
-      {{- if not .auth.type }}
-      {{- fail "agent.auth.type is required" }}
-      {{- end }}
-      auth: {{- toYaml .auth | nindent 8 }}
-  frontend: {type: dockerfile.v0}
-{{- end }}
-{{- end }}

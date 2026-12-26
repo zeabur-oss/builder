@@ -7,7 +7,7 @@ With the AI builder (`builderRef: agent`), a model reads the code, writes a Dock
 
 Use `dockerfile` when the repository has a Dockerfile, and `railpack` when Railpack knows its language. Use the AI builder when neither builds it. It needs an API key from a model provider, and each Dockerfile it writes uses tokens.
 
-Setup takes three steps: save the key, turn the AI builder on in the chart, and set the Build's `builderRef` to `agent`. The Zeabur OSS interface can't pick the AI builder yet ([zeabur-oss/zeabur#1021](https://github.com/zeabur-oss/zeabur/issues/1021)), so these steps use `kubectl` and `helm`.
+Setup takes three steps: save the key, create the ClusterBuilder `agent`, and set the Build's `builderRef` to `agent`. The Zeabur OSS interface can't pick the AI builder yet ([zeabur-oss/zeabur#1021](https://github.com/zeabur-oss/zeabur/issues/1021)), so these steps use `kubectl`. If you turned the AI builder on in the chart of v0.3, [keep it when you upgrade](../operations/upgrade-ai-builder.mdx) instead.
 
 <Steps>
 
@@ -15,30 +15,47 @@ Setup takes three steps: save the key, turn the AI builder on in the chart, and 
 
 ### Create the Secret with the model API key
 
-Get an API key from your model provider and save it as `./model-key`. This example uses Anthropic and the `team-a` Namespace, where the Build lives:
+Get an API key from your model provider and save it as `./model-key`. Use a key of its own with a spending limit, not one that other apps share. This example uses Anthropic and the `team-a` Namespace, where the Build lives:
 
 ```sh
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-Every Namespace with a Build on the `agent` builder needs this Secret. Only the run's plan container gets the key.
+Every Namespace with a Build on the `agent` builder needs this Secret, with the same name. Anyone who may read Secrets in one of these Namespaces can read the key.
 
 </Step>
 
 <Step>
 
-### Turn on the AI builder
+### Create the ClusterBuilder
 
-Upgrade the chart, keep your values and turn on `agent`:
+Create a ClusterBuilder named `agent` with the provider, the model and the Secret:
 
 ```sh
-helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
-  -n builder-system --reuse-values \
-  --set agent.enabled=true --set agent.provider=anthropic --set agent.model=claude-sonnet-5-5 \
-  --set agent.auth.type=apiKey --set agent.auth.apiKey.name=model --set agent.auth.apiKey.key=anthropic
+kubectl apply -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: ClusterBuilder
+metadata: {name: agent}
+spec:
+  type: agent
+  agent:
+    model:
+      provider: anthropic
+      model: claude-sonnet-5-5
+      auth: {type: apiKey, apiKey: {name: model, key: anthropic}}
+  frontend: {type: dockerfile.v0}
+EOF
 ```
 
-The chart installs a ClusterBuilder named `agent`. To send requests to another endpoint of the same API, such as a proxy, also set `agent.baseUrl`.
+`provider` is the provider's name in the [provider table](../reference/ai-dockerfile.mdx), and `model` is the model's name as the provider writes it. To send requests to another endpoint of the same API, such as a proxy, also set `baseUrl` next to `model`.
+
+Check that the controller has picked it up:
+
+```sh
+kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+```
+
+It prints `clusterbuilder.builder.zeabur.com/agent condition met`. To change the model later, run `kubectl edit clusterbuilder agent`.
 
 </Step>
 
@@ -71,34 +88,36 @@ Create that ServiceAccount in each Namespace with a Build on the `agent` builder
 kubectl -n team-a create serviceaccount builder-agent
 ```
 
-Set `agent.auth` in the chart values. For Anthropic:
+Set `spec.agent.model` in the ClusterBuilder `agent`. For Anthropic:
 
 ```yaml
-agent:
-  enabled: true
-  provider: anthropic
-  model: claude-sonnet-5-5
-  auth:
-    type: anthropicFederation
-    anthropicFederation:
-      serviceAccountName: builder-agent
-      federationRuleId: fdrl_…
-      organizationId: …
+spec:
+  agent:
+    model:
+      provider: anthropic
+      model: claude-sonnet-5-5
+      auth:
+        type: anthropicFederation
+        anthropicFederation:
+          serviceAccountName: builder-agent
+          federationRuleId: fdrl_…
+          organizationId: …
 ```
 
 Add `workspaceId` when the rule has several workspaces. `serviceAccountId` is optional. For OpenAI:
 
 ```yaml
-agent:
-  enabled: true
-  provider: openai
-  model: gpt-5.5
-  auth:
-    type: openaiFederation
-    openaiFederation:
-      serviceAccountName: builder-agent
-      identityProviderId: …
-      serviceAccountId: …
+spec:
+  agent:
+    model:
+      provider: openai
+      model: gpt-5.5
+      auth:
+        type: openaiFederation
+        openaiFederation:
+          serviceAccountName: builder-agent
+          identityProviderId: …
+          serviceAccountId: …
 ```
 
 Only the plan container mounts the token, and only for the provider's audience. The run gets no token for the Kubernetes API. While the ServiceAccount is missing, the run waits with `ModelKeyMissing`.
@@ -112,29 +131,39 @@ With another provider, `tokenExchange` sends the service account token to any OA
 - `subjectField`: the form field that carries the service account token.
 - `form`: the other form fields, sent as they are. The ClusterBuilder is not a Secret, so put no secret in `form`.
 
-The model API must accept the access token as `Authorization: Bearer`. For Azure OpenAI with Microsoft Entra ID, add a federated credential to an app registration with the cluster's issuer, the subject `system:serviceaccount:<namespace>:builder-agent` and the audience `api://AzureADTokenExchange`. Entra must reach the issuer's discovery document. Give the app the role Cognitive Services OpenAI User on the resource. Then set `agent.auth`:
+The chart lets build Jobs mount tokens only for Anthropic and OpenAI. Add your `audience` to your chart values and run `helm upgrade`:
 
 ```yaml
-agent:
-  enabled: true
-  provider: openai
-  model: <deployment>
-  baseUrl: https://<resource>.openai.azure.com/openai/v1/
-  auth:
-    type: tokenExchange
-    tokenExchange:
-      serviceAccountName: builder-agent
-      audience: api://AzureADTokenExchange
-      url: https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token
-      subjectField: client_assertion
-      form:
-        grant_type: client_credentials
-        client_id: <application client ID>
-        client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
-        scope: https://cognitiveservices.azure.com/.default
+admissionPolicy:
+  extraAudiences: [api://AzureADTokenExchange]
 ```
 
-A model API that does not take a bearer token, such as Amazon Bedrock with AWS Signature Version 4, needs a gateway that does: set `agent.baseUrl` to the gateway and sign in to it with an API key or a token exchange.
+Never list an audience that the cluster's API server accepts, or a run could use the Kubernetes API with its token.
+
+The model API must accept the access token as `Authorization: Bearer`. For Azure OpenAI with Microsoft Entra ID, add a federated credential to an app registration with the cluster's issuer, the subject `system:serviceaccount:<namespace>:builder-agent` and the audience `api://AzureADTokenExchange`. Entra must reach the issuer's discovery document. Give the app the role Cognitive Services OpenAI User on the resource. Then set `spec.agent.model`:
+
+```yaml
+spec:
+  agent:
+    model:
+      provider: openai
+      model: <deployment>
+      baseUrl: https://<resource>.openai.azure.com/openai/v1/
+      auth:
+        type: tokenExchange
+        tokenExchange:
+          serviceAccountName: builder-agent
+          audience: api://AzureADTokenExchange
+          url: https://login.microsoftonline.com/<tenant>/oauth2/v2.0/token
+          subjectField: client_assertion
+          form:
+            grant_type: client_credentials
+            client_id: <application client ID>
+            client_assertion_type: urn:ietf:params:oauth:client-assertion-type:jwt-bearer
+            scope: https://cognitiveservices.azure.com/.default
+```
+
+A model API that does not take a bearer token, such as Amazon Bedrock with AWS Signature Version 4, needs a gateway that does: set `baseUrl` to the gateway and sign in to it with an API key or a token exchange.
 
 ## Read the result
 
@@ -204,8 +233,9 @@ Commit both `plan/Dockerfile` and `plan/Dockerfile.dockerignore` to the reposito
 | What you see | What to do |
 | --- | --- |
 | The run waits with `ModelKeyMissing`, and its message names a missing Secret, key or ServiceAccount. | Create it, or add the key, in the Build's Namespace. The run starts by itself; no Job is created while it waits. |
+| The run fails with `InfraError`, and its message names `admissionPolicy.extraAudiences`. | Add the `audience` of `tokenExchange` to [that chart value](#another-token-endpoint), then start a new run. |
 | The run fails with `PlanFailed`. | Read `status.plan.stopped` for the reason and `status.message` for what to do. |
-| `stopped` is `ModelKeyMissing` or `ModelFailed`. | Check the key or the federation, and `status.message`. A missing or refused key or service account token is `ModelKeyMissing`; a refused or failed request to the model API is `ModelFailed`. |
+| `stopped` is `ModelKeyMissing` or `ModelFailed`. | Check the key or the federation, and `status.message`. `ModelKeyMissing` means that the key is missing, or that the service account token is missing or refused. `ModelFailed` means that the model API refused the request, for example because the key is wrong, or that the request failed. |
 | `stopped` is `SeveralApps`. | Set the app's folder in `spec.source.contextDir`. |
 | `stopped` is `NeedsBuildVariable`. | Set the variable that `status.message` names in `spec.env`. The agent's trial builds get it as a secret, so the next run can finish the Dockerfile. |
 | `stopped` is `NoAppFound`, `NeedsPrivateDependency` or `UnsupportedPlatform`. | `status.message` says what the app, its private dependency or its platform needs. |

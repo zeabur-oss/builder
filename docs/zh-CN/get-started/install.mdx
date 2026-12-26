@@ -16,7 +16,7 @@ description: 用 Helm chart 安装 Zeabur Builder，配置构建器推送镜像�
 - 准备 Kubernetes 1.33 或更新版本的集群，供 buildkitd 使用 user namespace。
 - 使用支持执行 NetworkPolicy 的 CNI。
 - 准备镜像仓库（registry）。
-- 在节点上为各 Namespace 的构建缓存预留磁盘空间，默认为 20 GiB。
+- 在节点上为各 Namespace 的构建缓存预留磁盘空间，默认为 20 GiB，可用 `buildkitd.cacheSize` 修改。
 - buildkitd 在 user namespace 中运行，有 `SYS_ADMIN`、`NET_ADMIN` 和 `SYS_PTRACE` 三个 capability，不使用 seccomp 和 AppArmor 配置文件。其所在的 Namespace 必须允许 Pod Security 级别 `privileged`。
 
 确认集群版本：
@@ -139,7 +139,14 @@ helm install builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <v
 
 ## 升级 CRD
 
-Helm 不会升级 CRD。执行 `helm upgrade` 前，先 apply 新版 chart 的 `crds/crds.yaml`。
+Helm 不会升级 CRD。执行 `helm upgrade` 前，先 apply 新版 chart 的 `crds/crds.yaml`：
+
+```sh
+helm show crds oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
+  | kubectl apply --server-side --force-conflicts -f -
+```
+
+如果你在 v0.3 的 chart 启用过 AI 构建器，请按照[升级到 v0.4 时保留 AI 构建器](../operations/upgrade-ai-builder.mdx)操作。
 
 ## 在测试集群安装
 

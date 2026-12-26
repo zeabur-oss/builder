@@ -10,7 +10,7 @@
   pages: [ai-builder, triggers, private-repos, archive-source, rollout, external-registries, build-nodes]
 - group: operations
   label: Operate
-  pages: [registry-tokens, controller-permissions, releases]
+  pages: [registry-tokens, controller-permissions, upgrade-ai-builder, releases]
 - group: reference
   label: Reference
   pages: [how-it-works, security, ai-dockerfile]

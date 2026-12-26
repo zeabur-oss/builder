@@ -74,26 +74,37 @@ require "$set" "set values" '--github-app-secret=app$' '--github-app-grants=gran
   "c.image == 'docker.io/moby/buildkit:v9.9.9'" \
   'source: "ghcr.io/railwayapp/railpack-frontend:v[0-9.]+@sha256:1{64}"$'
 
-if rg -q 'name: agent$' <<<"$plain"; then
-  echo "default install: the chart installs the agent builder that nobody asked for" >&2
+if err=$(helm template builder "$chart" "${base[@]}" --set agent.enabled=true 2>&1); then
+  echo "agent value: the chart renders, and an upgrade would delete the ClusterBuilder agent" >&2
   exit 1
 fi
-agent=$(helm template builder "$chart" "${base[@]}" --set agent.enabled=true \
-  --set agent.provider=anthropic --set agent.model=claude-opus-5-5 \
-  --set agent.auth.type=apiKey --set agent.auth.apiKey.name=model \
-  --set agent.auth.apiKey.key=anthropic)
-require "$agent" "agent builder" 'name: agent$' 'type: agent$' 'timeout: 25m$' \
-  "image: \"ghcr.io/zeabur-oss/builder-job:$version\"\$" 'provider: "anthropic"$' \
-  'model: "claude-opus-5-5"$' 'type: apiKey$' 'name: model$' 'key: anthropic$'
-if helm template builder "$chart" "${base[@]}" --set agent.enabled=true >/dev/null 2>&1; then
-  echo "agent builder: the chart installs it without a model" >&2
+require "$err" "agent value" 'https://oss.zeabur.com/docs/builder/operations/upgrade-ai-builder/'
+helm template builder "$chart" "${base[@]}" --set agent.enabled=false >/dev/null
+
+if rg -q -- '--buildkitd-(cache-size|storage-class)' <<<"$plain"; then
+  echo "default install: the chart sets a cache volume that nobody asked for" >&2
   exit 1
 fi
-if helm template builder "$chart" "${base[@]}" --set agent.enabled=true \
-  --set agent.provider=anthropic --set agent.model=claude-opus-5-5 >/dev/null 2>&1; then
-  echo "agent builder: the chart installs it without auth" >&2
+cache=$(helm template builder "$chart" "${base[@]}" --set buildkitd.cacheSize=40Gi \
+  --set buildkitd.storageClass=fast --set 'extraArgs[0]=--buildkitd-cache-size=10Gi')
+require "$cache" "cache volume" '--buildkitd-storage-class=fast$'
+# The controller takes the last one of a repeated flag.
+if [[ $(rg -o -- '--buildkitd-cache-size=\S+' <<<"$cache" | paste -sd, -) \
+  != --buildkitd-cache-size=40Gi,--buildkitd-cache-size=10Gi ]]; then
+  echo "cache volume: extraArgs do not come after buildkitd.cacheSize" >&2
   exit 1
 fi
+
+providers="'https://api.anthropic.com', 'https://api.openai.com/v1'"
+audiences=$(helm template builder "$chart" "${base[@]}" \
+  --set 'admissionPolicy.extraAudiences[0]=api://AzureADTokenExchange')
+require "$audiences" "extra audience" \
+  "serviceAccountToken.audience in \\[$providers, 'api://AzureADTokenExchange'\\]"
+# --reuse-values from a chart without the value.
+reused=$(helm template builder "$chart" "${base[@]}" --set admissionPolicy.extraAudiences=null)
+for rendered in "$plain" "$reused"; do
+  require "$rendered" "no extra audience" "serviceAccountToken.audience in \\[$providers\\]"
+done
 
 digest=sha256:$(printf '0%.0s' {1..64})
 pinned=$(helm template builder "$chart" "${base[@]}" --set image.digest="$digest" \

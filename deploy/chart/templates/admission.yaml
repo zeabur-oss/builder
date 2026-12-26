@@ -3,7 +3,7 @@
 {{- $registry := .Values.registry }}
 {{- $denied := concat (list .Release.Namespace $registry.tokenSecretRef.namespace $registry.caSecretRef.namespace $registry.inCluster.namespace) .Values.admissionPolicy.extraDeniedNamespaces | compact | uniq }}
 {{- $user := printf "system:serviceaccount:%s:zeabur-builder" .Release.Namespace }}
-{{- $audiences := list "https://api.anthropic.com" "https://api.openai.com/v1" }}
+{{- $audiences := concat (list "https://api.anthropic.com" "https://api.openai.com/v1") (.Values.admissionPolicy.extraAudiences | default list) | uniq }}
 # The controller can create Jobs in every namespace. A Job it creates must be a build Job: the
 # chart's images, no privilege, no host namespace, port or path, no API server token (only a
 # token for a model provider's audience), and not in a system namespace or one that holds the
@@ -65,7 +65,7 @@ spec:
         s.serviceAccountToken.audience in {{ include "builder.celList" $audiences }})))
       message: >-
         a build Job mounts only emptyDir and Secret volumes, its build plan, and service account
-        tokens for a model provider
+        tokens for Anthropic, OpenAI or an audience in the chart value admissionPolicy.extraAudiences
     - expression: >-
         has(variables.pod.automountServiceAccountToken) && !variables.pod.automountServiceAccountToken
       message: a build Job runs without its ServiceAccount's API server token

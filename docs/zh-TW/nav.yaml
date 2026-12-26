@@ -24,6 +24,7 @@
   pages:
     registry-tokens: Registry 權杖與清理
     controller-permissions: 控制器的權限
+    upgrade-ai-builder: 升級到 v0.4 時保留 AI 建置器
     releases: 發行檔與驗證
 - group: reference
   label: 參考

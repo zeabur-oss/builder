@@ -1,0 +1,110 @@
+---
+title: 升級到 v0.4 時保留 AI 建置器
+description: 從 v0.4 起，Helm chart 不再建立 AI 建置器。升級時保留現有的 ClusterBuilder。
+---
+
+v0.3 的 chart 會依照 `agent` 設定值建立名為 `agent` 的 ClusterBuilder，從 v0.4 起改由你自己建立和修改。新版 chart 裡沒有這個物件，Helm 升級時就會把它刪除，所以只要 `agent.enabled` 還是 `true`，`helm upgrade` 就會停下來。照著以下步驟做，就能保留它。存放模型 API 金鑰的 Secret 不必更動。
+
+這個指令在 `agent` 底下顯示 `enabled: true` 時，才需要看這一頁：
+
+```sh
+helm -n builder-system get values builder
+```
+
+指令沿用安裝指南的 release 名稱 `builder` 和 Namespace `builder-system`。請依序完成各步驟。
+
+<Steps>
+
+<Step>
+
+### 讓 Helm 保留 ClusterBuilder
+
+```sh
+kubectl annotate clusterbuilder agent helm.sh/resource-policy=keep
+```
+
+確認結果，指令會印出 `keep`：
+
+```sh
+kubectl get clusterbuilder agent -o jsonpath='{.metadata.annotations.helm\.sh/resource-policy}'
+```
+
+</Step>
+
+<Step>
+
+### 套用新的 CRD
+
+```sh
+helm show crds oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
+  | kubectl apply --server-side --force-conflicts -f -
+```
+
+確認結果，指令應該失敗並顯示 `field "image" does not exist`：
+
+```sh
+kubectl explain clusterbuilder.spec.agent.image
+```
+
+API 伺服器需要幾秒才會更新。如果指令還會印出這個欄位，稍等一下再執行一次。
+
+接著馬上做下一步。升級完成之前，v0.3 讀不到名為 `agent` 的 ClusterBuilder，新的 AI 建置不會開始，其他建置照常執行。
+
+</Step>
+
+<Step>
+
+### 移除 `agent` 設定值後升級
+
+把目前的設定值寫進檔案：
+
+```sh
+helm -n builder-system get values builder -o yaml > builder-values.yaml
+```
+
+刪除 `builder-values.yaml` 裡的 `agent` 區塊，再升級：
+
+```sh
+helm upgrade builder oci://ghcr.io/zeabur-oss/charts/zeabur-builder --version <version> \
+  -n builder-system -f builder-values.yaml
+```
+
+不要加上 `--reuse-values`：這個選項會帶回 `agent`，升級因此停下來，也會沿用舊版 chart 的設定值，包括舊映像檔的 digest。
+
+確認結果，指令會印出 `deployment "zeabur-builder" successfully rolled out`：
+
+```sh
+kubectl -n builder-system rollout status deployment/zeabur-builder --timeout=5m
+```
+
+</Step>
+
+<Step>
+
+### 確認 AI 建置器可以使用
+
+ClusterBuilder 應該還在：
+
+```sh
+kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+```
+
+再開始一次會呼叫模型的建置。以下以 `team-a` 的 Build `node-hello` 為例：
+
+```sh
+kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
+  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a get buildrun -l builder.zeabur.com/build=node-hello --watch
+```
+
+新的 run 的 `Phase` 會變成 `Planning`。如果停在 `ModelKeyMissing`，訊息會指出 Build 所在的 Namespace 缺少哪個 Secret。建置完成後移除 annotation，之後的 run 就會沿用這份 Dockerfile：
+
+```sh
+kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
+```
+
+</Step>
+
+</Steps>
+
+如果 Helm 已經刪除 ClusterBuilder，請依照[用 AI 建置器建置](../builds/ai-builder.mdx)重新建立。你的 Build 和存下來的 Dockerfile 都還在。

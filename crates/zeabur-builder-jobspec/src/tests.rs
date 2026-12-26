@@ -109,7 +109,6 @@ fn railpack() -> ClusterBuilderSpec {
         planner: Planner::Railpack {
             railpack: PlannerSpec {
                 image: format!("ghcr.io/zeabur-oss/builder-railpack:{RAILPACK}"),
-                timeout: None,
                 resources: None,
             },
         },
@@ -122,17 +121,13 @@ fn railpack() -> ClusterBuilderSpec {
     }
 }
 
-const AGENT_IMAGE: &str = "ghcr.io/zeabur-oss/builder-agent:v0.0.1";
+const JOB_IMAGE: &str = "ghcr.io/zeabur-oss/builder-job:v0.0.1";
 
 fn agent() -> ClusterBuilderSpec {
     ClusterBuilderSpec {
         planner: Planner::Agent {
             agent: AgentPlanner {
-                planner: PlannerSpec {
-                    image: AGENT_IMAGE.to_owned(),
-                    timeout: None,
-                    resources: None,
-                },
+                resources: None,
                 model: ModelSpec {
                     provider: "anthropic".to_owned(),
                     model: "claude-opus-5-5".to_owned(),
@@ -172,7 +167,7 @@ fn inputs<'a>(
         registry_http: false,
         tags,
         buildkitd_addr: "tcp://buildkitd-team-a-0.buildkitd-team-a.builder-system.svc:1234",
-        job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+        job_image: JOB_IMAGE,
         git_auth,
         buildkit_tls_secret: "zeabur-builder-buildkit-client",
         registry_auth_secret: "api-x7k2p-registry",
@@ -500,7 +495,7 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
     assert!(saves(&fresh_job));
     let fresh = pod(fresh_job);
     let planner = plan_of(&fresh);
-    assert_eq!(planner.image.as_deref(), Some(AGENT_IMAGE));
+    assert_eq!(planner.image.as_deref(), Some(JOB_IMAGE));
     assert!(!reads_registry(&planner));
 
     let digest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
@@ -1187,7 +1182,7 @@ fn steps_on_a_buildkitd_without_tls() {
             registry_http: true,
             tags: &tags,
             buildkit: Buildkit::Plain { addr: socket },
-            job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+            job_image: JOB_IMAGE,
             git_credentials: false,
             saved_plan: None,
             review: false,
@@ -1218,7 +1213,7 @@ fn steps_on_a_buildkitd_without_tls() {
         registry_http: false,
         tags: &tags,
         buildkit: Buildkit::Plain { addr: socket },
-        job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+        job_image: JOB_IMAGE,
         git_credentials: false,
         saved_plan: None,
         review: false,
@@ -1251,7 +1246,7 @@ fn only_a_review_run_passes_review_to_the_agent() {
             buildkit: Buildkit::Plain {
                 addr: "unix:///run/buildkit/buildkitd.sock",
             },
-            job_image: "ghcr.io/zeabur-oss/builder-job:v0.0.1",
+            job_image: JOB_IMAGE,
             git_credentials: false,
             saved_plan: None,
             review,

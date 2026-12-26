@@ -51,6 +51,12 @@ spec:
             - --buildkitd-memory-max={{ . }}
             {{- end }}
             {{- end }}
+            {{- with .Values.buildkitd.cacheSize }}
+            - --buildkitd-cache-size={{ . }}
+            {{- end }}
+            {{- with .Values.buildkitd.storageClass }}
+            - --buildkitd-storage-class={{ . }}
+            {{- end }}
             - --job-memory-request={{ .Values.jobResources.requests.memory }}
             - --job-memory-limit={{ .Values.jobResources.limits.memory }}
             - --max-concurrent-builds={{ .Values.maxConcurrentBuilds.namespace | int }}
