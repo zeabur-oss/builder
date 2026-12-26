@@ -680,6 +680,28 @@ mod tests {
         );
     }
 
+    /// Applies the `agent` builder `auth-probe` with this `model`, as the field manager `manager`.
+    async fn apply_agent(
+        builders: &Api<ClusterBuilder>,
+        manager: &str,
+        model: impl serde::Serialize,
+    ) -> kube::Result<ClusterBuilder> {
+        let object = serde_json::json!({
+            "apiVersion": "builder.zeabur.com/v1alpha1",
+            "kind": "ClusterBuilder",
+            "metadata": {"name": "auth-probe"},
+            "spec": {
+                "type": "agent",
+                "agent": {"model": model},
+                "frontend": {"type": "dockerfile.v0"},
+            },
+        });
+        let params = PatchParams::apply(manager).force();
+        builders
+            .patch("auth-probe", &params, &Patch::Apply(object))
+            .await
+    }
+
     /// A screen that edits the model applies `provider` and `model` and leaves the key alone.
     #[tokio::test]
     #[ignore = "needs a disposable cluster in KUBECONFIG (scripts/ci/kubernetes.sh)"]
@@ -687,33 +709,19 @@ mod tests {
         let client = Client::try_default().await.unwrap();
         establish(&client, &ClusterBuilder::crd()).await;
         let builders: Api<ClusterBuilder> = Api::all(client);
-        let apply = async |manager: &str, model: serde_json::Value| {
-            let object = serde_json::json!({
-                "apiVersion": "builder.zeabur.com/v1alpha1",
-                "kind": "ClusterBuilder",
-                "metadata": {"name": "auth-probe"},
-                "spec": {
-                    "type": "agent",
-                    "agent": {"model": model},
-                    "frontend": {"type": "dockerfile.v0"},
-                },
-            });
-            let params = PatchParams::apply(manager).force();
-            builders
-                .patch("auth-probe", &params, &Patch::Apply(object))
-                .await
-        };
         let auth = serde_json::json!({
             "type": "apiKey",
             "apiKey": {"name": "model", "key": "anthropic"},
         });
-        apply(
+        apply_agent(
+            &builders,
             "kubectl",
             serde_json::json!({"provider": "anthropic", "model": "claude-opus-5-5", "auth": auth}),
         )
         .await
         .unwrap();
-        let edited = apply(
+        let edited = apply_agent(
+            &builders,
             "screen",
             serde_json::json!({"provider": "openai", "model": "gpt-5.5"}),
         )
@@ -725,7 +733,6 @@ mod tests {
         let Planner::Agent { agent } = edited.unwrap().spec.planner else {
             panic!("not the agent");
         };
-        assert_eq!(agent.timeout, "25m");
         assert_eq!(
             serde_json::to_value(agent.model).unwrap(),
             serde_json::json!({"provider": "openai", "model": "gpt-5.5", "auth": auth})

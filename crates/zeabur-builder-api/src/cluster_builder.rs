@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::build::MAX_CONDITIONS;
 use crate::common::{Condition, SecretKeyRef};
 #[cfg(feature = "schema")]
-use crate::common::{DURATION_PATTERN, MAX_NAME, quantity};
+use crate::common::{MAX_NAME, quantity};
 
 /// Longest image reference.
 pub const MAX_IMAGE: usize = 512;
@@ -171,10 +171,6 @@ pub struct PlannerSpec {
     /// The planner image, pinned by digest in production.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAX_IMAGE)))]
     pub image: String,
-    /// How long planning may take. Default `10m`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = 32), regex(pattern = DURATION_PATTERN)))]
-    pub timeout: Option<String>,
     /// CPU and memory for the plan container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
@@ -186,21 +182,11 @@ pub struct PlannerSpec {
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPlanner {
-    /// How long planning may take. The agent stops itself after 20 minutes.
-    #[serde(default = "agent_timeout")]
-    #[cfg_attr(feature = "schema", schemars(length(max = 32), regex(pattern = DURATION_PATTERN)))]
-    pub timeout: String,
     /// CPU and memory for the plan container.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub resources: Option<Resources>,
     /// The model.
     pub model: ModelSpec,
-}
-
-/// The default of [`AgentPlanner::timeout`].
-#[must_use]
-pub fn agent_timeout() -> String {
-    "25m".to_owned()
 }
 
 /// The model of the `agent` planner.
@@ -488,14 +474,16 @@ mod tests {
         assert_eq!(list.memory, Some(Quantity("2Gi".to_owned())));
     }
 
-    /// The chart of v0.3 wrote an image, which the agent no longer takes.
+    /// The chart of v0.3 wrote an image and a timeout, which the agent no longer takes.
     #[test]
-    fn an_agent_stored_with_an_image_reads_without_it() {
+    fn an_agent_of_the_v0_3_chart_reads_without_its_image_and_timeout() {
         let auth = json!({"type": "apiKey", "apiKey": {"name": "model", "key": "anthropic"}});
         let model = json!({"provider": "anthropic", "model": "claude-opus-5-5", "auth": auth});
         let stored: ClusterBuilderSpec = serde_json::from_value(json!({
             "type": "agent",
-            "agent": {"image": "ghcr.io/zeabur-oss/builder-job:0.3.10", "model": model},
+            "agent": {
+                "image": "ghcr.io/zeabur-oss/builder-job:0.3.10", "timeout": "25m", "model": model,
+            },
             "frontend": {"type": "dockerfile.v0"},
         }))
         .unwrap();
@@ -503,7 +491,7 @@ mod tests {
             serde_json::to_value(&stored).unwrap(),
             json!({
                 "type": "agent",
-                "agent": {"timeout": "25m", "model": model},
+                "agent": {"model": model},
                 "frontend": {"type": "dockerfile.v0"},
             })
         );

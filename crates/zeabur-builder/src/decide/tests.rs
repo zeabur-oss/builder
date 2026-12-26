@@ -1535,9 +1535,7 @@ fn an_agent_run_waits_for_its_model_key() {
 /// calls no model and starts without a key.
 #[test]
 fn only_a_run_that_plans_needs_the_model_key() {
-    use zeabur_builder_api::cluster_builder::{
-        AgentPlanner, ModelAuth, ModelSpec, Planner, agent_timeout,
-    };
+    use zeabur_builder_api::cluster_builder::{AgentPlanner, ModelAuth, ModelSpec, Planner};
     let auth = ModelAuth::ApiKey {
         api_key: SecretKeyRef {
             name: "model".to_owned(),
@@ -1547,7 +1545,6 @@ fn only_a_run_that_plans_needs_the_model_key() {
     let mut agent = cluster_builder(1).spec;
     agent.planner = Planner::Agent {
         agent: AgentPlanner {
-            timeout: agent_timeout(),
             resources: None,
             model: ModelSpec {
                 provider: "anthropic".to_owned(),

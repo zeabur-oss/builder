@@ -157,7 +157,7 @@ pub struct JobInputs<'a> {
     pub buildkit_tls_secret: &'a str,
     /// The `kubernetes.io/dockerconfigjson` Secret to push with.
     pub registry_auth_secret: &'a str,
-    /// `activeDeadlineSeconds`: planner timeout plus build timeout.
+    /// `activeDeadlineSeconds`: how long the whole Job may take.
     pub deadline_seconds: i64,
     /// `ttlSecondsAfterFinished`, long enough for log collectors to read the last lines.
     pub ttl_seconds: i32,

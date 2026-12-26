@@ -20,7 +20,7 @@ use zeabur_builder_api::build::{
 use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, Trigger};
 use zeabur_builder_api::cluster_builder::{
     AgentPlanner, ClusterBuilderSpec, Frontend, FrontendSpec, ModelAuth, ModelSpec, Planner,
-    PlannerSpec, agent_timeout,
+    PlannerSpec,
 };
 use zeabur_builder_api::common::SecretKeyRef;
 use zeabur_builder_core::repo::RepoKey;
@@ -358,7 +358,6 @@ pub(crate) fn builder(
             planner: Planner::Railpack {
                 railpack: PlannerSpec {
                     image: images.railpack.clone(),
-                    timeout: None,
                     resources: None,
                 },
             },
@@ -372,7 +371,6 @@ pub(crate) fn builder(
         ("agent", Some(model)) => ClusterBuilderSpec {
             planner: Planner::Agent {
                 agent: AgentPlanner {
-                    timeout: agent_timeout(),
                     resources: None,
                     model: ModelSpec {
                         provider: model.provider.clone(),

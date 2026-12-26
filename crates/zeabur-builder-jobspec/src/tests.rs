@@ -13,7 +13,7 @@ use zeabur_builder_api::build_run::{BuildRunSpec, Trigger};
 use zeabur_builder_api::cluster_builder::{
     AgentPlanner, AnthropicFederation, Frontend, FrontendSpec, MAX_IMAGE, MAX_OPT_KEY,
     MAX_OPT_VALUE, MAX_OPTS, ModelAuth, ModelSpec, Planner, PlannerSpec, ResourceList, Resources,
-    TokenExchange, agent_timeout,
+    TokenExchange,
 };
 use zeabur_builder_api::common::SecretKeyRef;
 use zeabur_builder_core::build_plan::{BuildPlan, Image};
@@ -109,7 +109,6 @@ fn railpack() -> ClusterBuilderSpec {
         planner: Planner::Railpack {
             railpack: PlannerSpec {
                 image: format!("ghcr.io/zeabur-oss/builder-railpack:{RAILPACK}"),
-                timeout: None,
                 resources: None,
             },
         },
@@ -128,7 +127,6 @@ fn agent() -> ClusterBuilderSpec {
     ClusterBuilderSpec {
         planner: Planner::Agent {
             agent: AgentPlanner {
-                timeout: agent_timeout(),
                 resources: None,
                 model: ModelSpec {
                     provider: "anthropic".to_owned(),
