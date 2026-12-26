@@ -192,7 +192,6 @@ fn the_agent_reads_its_key_from_the_model_secret() {
     let Planner::Agent { agent } = builder("agent", &images, Some(&model)).unwrap().planner else {
         panic!("expected the agent");
     };
-    assert_eq!(agent.planner.image, "job");
     assert!(matches!(
         agent.model.auth,
         ModelAuth::ApiKey { api_key } if (api_key.name.as_str(), api_key.key.as_str()) == MODEL_SECRET

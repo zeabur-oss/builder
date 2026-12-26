@@ -1536,7 +1536,7 @@ fn an_agent_run_waits_for_its_model_key() {
 #[test]
 fn only_a_run_that_plans_needs_the_model_key() {
     use zeabur_builder_api::cluster_builder::{
-        AgentPlanner, ModelAuth, ModelSpec, Planner, PlannerSpec,
+        AgentPlanner, ModelAuth, ModelSpec, Planner, agent_timeout,
     };
     let auth = ModelAuth::ApiKey {
         api_key: SecretKeyRef {
@@ -1547,11 +1547,8 @@ fn only_a_run_that_plans_needs_the_model_key() {
     let mut agent = cluster_builder(1).spec;
     agent.planner = Planner::Agent {
         agent: AgentPlanner {
-            planner: PlannerSpec {
-                image: "agent".to_owned(),
-                timeout: None,
-                resources: None,
-            },
+            timeout: agent_timeout(),
+            resources: None,
             model: ModelSpec {
                 provider: "anthropic".to_owned(),
                 model: "claude-opus-5-5".to_owned(),

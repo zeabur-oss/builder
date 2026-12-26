@@ -215,7 +215,7 @@
                   "value": "wrkspc_1"
                 }
               ],
-              "image": "ghcr.io/zeabur-oss/builder-agent:v0.0.1",
+              "image": "ghcr.io/zeabur-oss/builder-job:v0.0.1",
               "name": "plan",
               "resources": {
                 "limits": {

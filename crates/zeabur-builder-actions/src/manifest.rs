@@ -20,7 +20,7 @@ use zeabur_builder_api::build::{
 use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, Trigger};
 use zeabur_builder_api::cluster_builder::{
     AgentPlanner, ClusterBuilderSpec, Frontend, FrontendSpec, ModelAuth, ModelSpec, Planner,
-    PlannerSpec,
+    PlannerSpec, agent_timeout,
 };
 use zeabur_builder_api::common::SecretKeyRef;
 use zeabur_builder_core::repo::RepoKey;
@@ -349,11 +349,6 @@ pub(crate) fn builder(
         kind: Frontend::Dockerfile,
         opts: std::collections::BTreeMap::new(),
     };
-    let planner = |image: &str| PlannerSpec {
-        image: image.to_owned(),
-        timeout: None,
-        resources: None,
-    };
     Ok(match (name, model) {
         ("dockerfile", _) => ClusterBuilderSpec {
             planner: Planner::Dockerfile,
@@ -361,7 +356,11 @@ pub(crate) fn builder(
         },
         ("railpack", _) => ClusterBuilderSpec {
             planner: Planner::Railpack {
-                railpack: planner(&images.railpack),
+                railpack: PlannerSpec {
+                    image: images.railpack.clone(),
+                    timeout: None,
+                    resources: None,
+                },
             },
             frontend: FrontendSpec {
                 kind: Frontend::Gateway {
@@ -373,7 +372,8 @@ pub(crate) fn builder(
         ("agent", Some(model)) => ClusterBuilderSpec {
             planner: Planner::Agent {
                 agent: AgentPlanner {
-                    planner: planner(&images.job),
+                    timeout: agent_timeout(),
+                    resources: None,
                     model: ModelSpec {
                         provider: model.provider.clone(),
                         model: model.model.clone(),

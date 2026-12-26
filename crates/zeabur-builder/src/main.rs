@@ -68,7 +68,9 @@ struct Cli {
 enum Command {
     /// Print the custom resource definitions as a YAML stream, for `kubectl apply -f -`.
     Crds,
-    /// Run the controller.
+    /// Run the controller. The last one of a repeated flag wins, so the chart's `extraArgs`
+    /// replace the flags it writes from its values.
+    #[command(args_override_self = true)]
     Controller(ControllerArgs),
     /// Set up the cluster's GitHub App.
     #[command(subcommand)]
@@ -203,7 +205,7 @@ struct ControllerArgs {
     /// token for its own repositories, and the repositories of deleted `Build`s are deleted.
     #[arg(long, env = "ZEABUR_BUILDER_REGISTRY_TOKEN_KEY", value_parser = secret_ref)]
     registry_token_key: (String, String),
-    /// The image of the Job's `fetch` and `build` containers.
+    /// The image of the Job's `fetch` and `build` containers, and of `plan` when the agent plans.
     #[arg(long, env = "ZEABUR_BUILDER_JOB_IMAGE")]
     job_image: String,
     /// Builds a namespace runs at once; the Namespace annotation
@@ -460,11 +462,11 @@ mod tests {
     use std::collections::BTreeMap;
 
     use k8s_openapi::apiextensions_apiserver::pkg::apis::apiextensions::v1::CustomResourceDefinition;
-    use kube::api::{Patch, PatchParams};
+    use kube::api::{DeleteParams, Patch, PatchParams};
     use kube::runtime::wait::{await_condition, conditions};
     use kube::{Api, Client, CustomResourceExt as _};
     use zeabur_builder_api::build::Build;
-    use zeabur_builder_api::cluster_builder::ClusterBuilder;
+    use zeabur_builder_api::cluster_builder::{ClusterBuilder, Planner};
 
     use super::*;
 
@@ -510,6 +512,32 @@ mod tests {
         assert!(job_deadline("0s").is_err());
         assert_eq!(whole_seconds("0s"), Ok(Duration::ZERO));
         assert!(whole_seconds("1500ms").is_err());
+    }
+
+    #[test]
+    fn the_last_of_a_repeated_flag_wins() {
+        let cli = Cli::try_parse_from([
+            "zeabur-builder",
+            "controller",
+            "--namespace=builder-system",
+            "--default-registry=registry.internal:5000",
+            "--registry-token-key=zot/zot-token-signer",
+            "--job-image=ghcr.io/zeabur-oss/builder-job:dev",
+            "--buildkitd-cache-size=40Gi",
+            "--buildkitd-storage-class=fast",
+            "--build-node-selector=a=1",
+            "--buildkitd-cache-size=10Gi",
+            "--buildkitd-storage-class=slow",
+            "--build-node-selector=b=2",
+        ])
+        .unwrap();
+        let Command::Controller(args) = cli.command else {
+            panic!("not the controller");
+        };
+        let daemon = args.settings().daemon;
+        assert_eq!(daemon.cache_size, "10Gi");
+        assert_eq!(daemon.storage_class.as_deref(), Some("slow"));
+        assert_eq!(daemon.placement.node_selector.len(), 2);
     }
 
     #[test]
@@ -649,6 +677,58 @@ mod tests {
         assert!(
             matches!(&refused, Err(kube::Error::Api(status)) if status.is_invalid()),
             "{refused:?}"
+        );
+    }
+
+    /// A screen that edits the model applies `provider` and `model` and leaves the key alone.
+    #[tokio::test]
+    #[ignore = "needs a disposable cluster in KUBECONFIG (scripts/ci/kubernetes.sh)"]
+    async fn an_apply_of_the_model_without_auth_keeps_the_auth() {
+        let client = Client::try_default().await.unwrap();
+        establish(&client, &ClusterBuilder::crd()).await;
+        let builders: Api<ClusterBuilder> = Api::all(client);
+        let apply = async |manager: &str, model: serde_json::Value| {
+            let object = serde_json::json!({
+                "apiVersion": "builder.zeabur.com/v1alpha1",
+                "kind": "ClusterBuilder",
+                "metadata": {"name": "auth-probe"},
+                "spec": {
+                    "type": "agent",
+                    "agent": {"model": model},
+                    "frontend": {"type": "dockerfile.v0"},
+                },
+            });
+            let params = PatchParams::apply(manager).force();
+            builders
+                .patch("auth-probe", &params, &Patch::Apply(object))
+                .await
+        };
+        let auth = serde_json::json!({
+            "type": "apiKey",
+            "apiKey": {"name": "model", "key": "anthropic"},
+        });
+        apply(
+            "kubectl",
+            serde_json::json!({"provider": "anthropic", "model": "claude-opus-5-5", "auth": auth}),
+        )
+        .await
+        .unwrap();
+        let edited = apply(
+            "screen",
+            serde_json::json!({"provider": "openai", "model": "gpt-5.5"}),
+        )
+        .await;
+        builders
+            .delete("auth-probe", &DeleteParams::default())
+            .await
+            .unwrap();
+        let Planner::Agent { agent } = edited.unwrap().spec.planner else {
+            panic!("not the agent");
+        };
+        assert_eq!(agent.timeout, "25m");
+        assert_eq!(
+            serde_json::to_value(agent.model).unwrap(),
+            serde_json::json!({"provider": "openai", "model": "gpt-5.5", "auth": auth})
         );
     }
 }

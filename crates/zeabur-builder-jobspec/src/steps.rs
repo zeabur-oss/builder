@@ -598,7 +598,7 @@ fn agent_step(inputs: &RunInputs<'_>, agent: &AgentPlanner, context: &str) -> St
         mounts.push(Mount::ModelToken);
     }
     Step {
-        image: agent.planner.image.clone(),
+        image: inputs.job_image.to_owned(),
         command: raw(&["sh", "-c", AGENT_PLAN_SCRIPT, "plan"]),
         args,
         env: [
@@ -609,7 +609,7 @@ fn agent_step(inputs: &RunInputs<'_>, agent: &AgentPlanner, context: &str) -> St
         .concat(),
         mounts,
         result: StepResult::Logs,
-        resources: agent.planner.resources.clone(),
+        resources: agent.resources.clone(),
     }
 }
 

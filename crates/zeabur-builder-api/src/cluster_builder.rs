@@ -180,16 +180,27 @@ pub struct PlannerSpec {
     pub resources: Option<Resources>,
 }
 
-/// The agent planner and the model it calls.
+/// The agent planner and the model it calls. It runs in the controller's job image
+/// (`--job-image`).
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPlanner {
-    /// The planner's container.
-    #[serde(flatten)]
-    pub planner: PlannerSpec,
+    /// How long planning may take. The agent stops itself after 20 minutes.
+    #[serde(default = "agent_timeout")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 32), regex(pattern = DURATION_PATTERN)))]
+    pub timeout: String,
+    /// CPU and memory for the plan container.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resources: Option<Resources>,
     /// The model.
     pub model: ModelSpec,
+}
+
+/// The default of [`AgentPlanner::timeout`].
+#[must_use]
+pub fn agent_timeout() -> String {
+    "25m".to_owned()
 }
 
 /// The model of the `agent` planner.
@@ -465,6 +476,8 @@ pub enum Frontend {
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     /// The CRD takes `cpu: 1` without quotes, and the API server stores it as a number.
@@ -473,5 +486,26 @@ mod tests {
         let list: ResourceList = serde_json::from_str(r#"{"cpu": 1, "memory": "2Gi"}"#).unwrap();
         assert_eq!(list.cpu, Some(Quantity("1".to_owned())));
         assert_eq!(list.memory, Some(Quantity("2Gi".to_owned())));
+    }
+
+    /// The chart of v0.3 wrote an image, which the agent no longer takes.
+    #[test]
+    fn an_agent_stored_with_an_image_reads_without_it() {
+        let auth = json!({"type": "apiKey", "apiKey": {"name": "model", "key": "anthropic"}});
+        let model = json!({"provider": "anthropic", "model": "claude-opus-5-5", "auth": auth});
+        let stored: ClusterBuilderSpec = serde_json::from_value(json!({
+            "type": "agent",
+            "agent": {"image": "ghcr.io/zeabur-oss/builder-job:0.3.10", "model": model},
+            "frontend": {"type": "dockerfile.v0"},
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(&stored).unwrap(),
+            json!({
+                "type": "agent",
+                "agent": {"timeout": "25m", "model": model},
+                "frontend": {"type": "dockerfile.v0"},
+            })
+        );
     }
 }
