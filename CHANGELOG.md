@@ -2,6 +2,64 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.4.0 (2026-12-26)
+
+### Breaking Changes
+
+#### You set up the AI builder after the install
+
+The chart no longer creates the ClusterBuilder `agent`: you create and edit it with `kubectl`, as [Build with the AI builder](https://github.com/zeabur-oss/builder/blob/main/docs/builds/ai-builder.mdx) shows, and Helm leaves it alone. If you have `agent.enabled: true` in your values, the upgrade stops before it changes anything. Follow [Keep the AI builder when you upgrade to v0.4](https://github.com/zeabur-oss/builder/blob/main/docs/operations/upgrade-ai-builder.mdx), or Helm deletes the ClusterBuilder you use. If you never turned the AI builder on, you have nothing to do.
+
+The field `spec.agent.image` is gone. The AI builder always runs in the job image of the installed version. Remove the field from ClusterBuilder manifests you keep in Git.
+
+An AI builder that signs in with `tokenExchange` can start its runs: add its `audience` to the new value `admissionPolicy.extraAudiences`. A run whose Job the cluster refuses now fails with the reason, instead of waiting with none.
+
+The values `buildkitd.cacheSize` and `buildkitd.storageClass` set the size and the StorageClass of each Namespace's build cache. A flag in `extraArgs` replaces the same flag from the other values; before, the controller did not start when a flag was there twice.
+
+#### An upgrade from v0.2 goes through v0.3 first
+
+The chart no longer says which new name replaced a value name of v0.2, such as `githubApp.secretName`: it ignores the old names. If you run v0.2, rename the values as the v0.3.0 release notes say and upgrade to v0.3 before this version. If you run v0.3, you have nothing to do.
+
+#### A grant of a GitHub App installation names a Namespace by name and UID
+
+Save each grant once after the upgrade; until then builds from private repositories stop. With Zeabur OSS, save the list on **Cluster → Settings → Deploy from GitHub**. Without it, edit the ConfigMap `github-app-installations` and write each Namespace under an installation ID as `<namespace>/<UID>`, such as `team-a/3c1f7a52-8d0e-4b7e-9a35-6f2d1c0b9e48`. `kubectl get namespace team-a -o jsonpath='{.metadata.uid}'` prints the UID. An installation granted to `*` needs no change.
+
+A Build whose Namespace has no such entry stops with `InstallationNotAllowed`. The message says whether the Namespace is missing from the list or its grant must be saved again. A Namespace that you delete and create again needs a new grant.
+
+#### The address of a repository has no user name or password in it
+
+The API server refuses a Build whose `spec.source.git.url` has a user name or password in it, and a Build saved with one stops with `UnsupportedURL`. Put the user name and password in a Secret and name it in `spec.source.git.credentialsRef`, as [Build private repositories](https://github.com/zeabur-oss/builder/blob/main/docs/builds/private-repos.mdx#use-credentialsref) shows. The user of an SSH URL, such as `git@`, stays in the address.
+
+### Fixes
+
+#### A Build with a long name builds
+
+A Build whose name has 58 to 63 characters builds. The names of its runs start with the first 57 characters. A Build's name has at most 63 characters, and the API server refuses a longer one.
+
+A build variable whose value has `$(NAME)` in it, such as `$(HOME)/bin`, reaches the build as you wrote it.
+
+`spec.triggers.pollInterval` is 5 seconds at the least. A smaller value counts as `5s`.
+
+A webhook delivery that could not wake every Build is answered with status 503 and the number of Builds it woke. Deliver it again to wake the others.
+
+A namespace's buildkitd keeps running when a build was admitted just before the check for idle ones.
+
+When a registry is reached over HTTPS, the address it names for its tokens has to be HTTPS, as a redirect has to.
+
+The AI builder reads every character of a long build log.
+
+#### A Build's images stay when its first reconcile runs again
+
+The controller deletes the images that an earlier Build of the same name left. When a later step of a new Build's first reconcile failed, the next attempt deleted them again, together with what the new Build had pushed by then. The record of pushed repositories now names the Build's UID and the registry, and the controller deletes only images that another Build pushed to the registry in use now.
+
+Records written by v0.3.10 and earlier have no UID, and the controller deletes nothing based on them. A record gets its UID the next time its Build pushes. If you delete a Build before that, its images stay in the registry, and you delete them yourself. [Registry tokens and cleanup](https://github.com/zeabur-oss/builder/blob/main/docs/operations/registry-tokens.mdx#permissions) shows how to list these records.
+
+Cancelling a run deletes only its own Job.
+
+#### The chart's objects carry its version in the label `app.kubernetes.io/version`
+
+Zeabur reads it from the Deployment `zeabur-builder` to say when Zeabur Builder must be updated, however it was installed.
+
 ## 0.3.10 (2026-12-22)
 
 ### Fixes
