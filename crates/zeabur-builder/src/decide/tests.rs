@@ -3215,6 +3215,24 @@ fn an_unrecorded_run_is_recorded_and_a_deleted_one_is_not_forgotten() {
 }
 
 #[test]
+fn a_status_without_a_number_keeps_its_revision_after_the_run_is_deleted() {
+    let runs = [numbered("a", A, 1, "2026-10-22T07:00:00Z")];
+    let mut status = BuildStatus {
+        last_run_revision: Some(B.to_owned()),
+        last_run_generation: Some(1),
+        last_build_run_ref: Some("b".to_owned()),
+        ..BuildStatus::default()
+    };
+    summarise(&mut status, &runs, now(), Some(1));
+    assert_eq!(status.last_run_revision.as_deref(), Some(B));
+    let build = build_with_status(&status);
+    assert_eq!(
+        next_run(&build, B, &runs, Trigger::Poll),
+        NextRun::default()
+    );
+}
+
+#[test]
 fn a_run_started_by_hand_stands_for_its_own_commit_only() {
     let mut automatic = run(
         "automatic",

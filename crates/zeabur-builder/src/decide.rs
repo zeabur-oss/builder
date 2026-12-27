@@ -1385,18 +1385,33 @@ pub(crate) fn from_job(status: BuildRunStatus, job: &Job) -> BuildRunStatus {
     }
 }
 
+/// The number of the last run in the `Build` status.
+fn recorded_sequence(status: &BuildStatus, runs: &[BuildRun]) -> Option<u64> {
+    status.last_run_sequence.or_else(|| {
+        // Builder v0.4.1 and earlier recorded the name only. If that run was deleted, no
+        // run that is left came after it.
+        status.last_run_revision.as_ref()?;
+        let name = status.last_build_run_ref.as_ref()?;
+        runs.iter()
+            .find(|r| r.metadata.name.as_ref() == Some(name))
+            .map_or_else(|| runs.iter().filter_map(sequence).max(), sequence)
+    })
+}
+
 /// The newest run that was created but is not in the `Build` status, because the controller
 /// stopped in between.
 pub(crate) fn unrecorded<'a>(
     status: Option<&BuildStatus>,
     runs: &'a [BuildRun],
 ) -> Option<&'a BuildRun> {
+    let recorded = status.and_then(|s| recorded_sequence(s, runs));
     runs.iter()
         .max_by_key(|r| sequence(r))
-        .filter(|r| sequence(r) > status.and_then(|s| s.last_run_sequence))
+        .filter(|r| sequence(r) > recorded)
 }
 
 fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun]) {
+    status.last_run_sequence = recorded_sequence(status, runs);
     if let Some(run) = unrecorded(Some(status), runs) {
         status.last_run_revision = Some(run.spec.revision.clone());
         status.last_run_generation = recorded_generation(run);
