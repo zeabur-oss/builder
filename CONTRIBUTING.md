@@ -129,8 +129,10 @@ so Docker must treat `127.0.0.0/8` as an insecure registry. That is the default,
 
 `scripts/deploy-example.sh` starts the test registry in `deploy/examples/registry.yaml` with a
 new token key, creates the namespaces in `NAMESPACES` (default `team-a team-b`), installs the
-chart, applies `deploy/examples/builds.yaml` and waits for each named Build's
-`status.latestImage`. It stops at the first failed `BuildRun`.
+chart, applies `deploy/examples/builds.yaml` and requests a rebuild for each named sample.
+It follows `status.lastBuildRunRef` and waits for the run that reports this request in
+`status.observedRebuild`. It stops on failure or cancellation. The previous successful image
+can still be in `status.latestImage`.
 
 ```sh
 kubectl -n team-a get build -o wide        # Ready, Revision, Image

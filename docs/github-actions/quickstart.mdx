@@ -46,7 +46,9 @@ Push to the default branch and open **Actions → Publish app**. To run it again
 
 Builder uses the root `Dockerfile` when present and Railpack otherwise. Neither calls a model. For help generating a Dockerfile, see [Run the AI builder in GitHub Actions](./agent.mdx).
 
-The default target is Linux x86-64. For ARM64, add `with: { architecture: arm64 }` below `uses` at the same indentation. Use one architecture per package. Publishing again overwrites matching tags.
+The default target is Linux x86-64. For ARM64, add `with: { architecture: arm64 }` below `uses` at the same indentation. Use one architecture per package.
+
+Images are published one at a time, and `latest` is the newest one. To publish again after newer commits have landed, start a new run. Re-running an old one fails, so that it can't replace a newer image.
 
 ## Watch specific paths
 

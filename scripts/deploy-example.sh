@@ -30,6 +30,7 @@ case $rbac in
   *) echo "RBAC must be clusterWide or namespaced, not $rbac" >&2; exit 1 ;;
 esac
 root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/lib.sh"
 manifests="$root/deploy/examples"
 registry=registry.builder-registry.svc.cluster.local:5000
 
@@ -87,12 +88,20 @@ k -n builder-registry rollout status deployment/registry --timeout 120s
 
 start=$(date +%s)
 deadline=$((start + timeout))
-k apply -f "$manifests/builds.yaml" >/dev/null
 pending=()
 for build in "${builds[@]}"; do
   [[ $build == */* ]] || build="team-a/$build"
   pending+=("$build")
 done
+# Apply the request with the spec so the first install starts only one run.
+request=$(openssl rand -hex 16)
+# shellcheck disable=SC2016 # yq binds $name
+BUILDS="${pending[*]}" REQUEST="$request" yq '
+  (select(.kind == "Build") |
+   select((.metadata.namespace + "/" + .metadata.name) as $name |
+          strenv(BUILDS) | split(" ") | any_c(. == $name)) |
+   .metadata.annotations."builder.zeabur.com/rebuild") = strenv(REQUEST)
+' "$manifests/builds.yaml" | k apply -f - >/dev/null
 echo "waiting for ${pending[*]}"
 # All at once, so that the first failure stops the wait, whichever Build it is.
 while :; do
@@ -100,17 +109,17 @@ while :; do
   for build in "${pending[@]}"; do
     ns="${build%%/*}"
     name="${build#*/}"
-    image=$(k -n "$ns" get build "$name" -o jsonpath='{.status.latestImage}')
-    if [[ -n $image ]]; then
-      echo "$build: $image after $(($(date +%s) - start))s"
-      continue
-    fi
-    failed=$(k -n "$ns" get buildrun -l "builder.zeabur.com/build=$name" \
-      -o jsonpath='{range .items[?(@.status.phase=="Failed")]}{.metadata.name}{" "}{.status.reason}{": "}{.status.message}{"\n"}{end}')
-    if [[ -n $failed ]]; then
-      echo "$build failed: $failed" >&2
-      exit 1
-    fi
+    result=$(build_result "$ns" "$name" "$request" "")
+    case "$result" in
+      "image "*)
+        echo "$build: ${result#image } after $(($(date +%s) - start))s"
+        continue
+        ;;
+      "failed "*)
+        echo "$build failed: ${result#failed }" >&2
+        exit 1
+        ;;
+    esac
     waiting+=("$build")
   done
   [[ ${#waiting[@]} -gt 0 ]] || break

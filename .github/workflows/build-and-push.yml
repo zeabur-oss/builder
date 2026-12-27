@@ -56,8 +56,8 @@ jobs:
       packages: write
     runs-on: ${{ inputs.architecture == 'arm64' && 'ubuntu-26.04-arm' || 'ubuntu-26.04' }}
     concurrency:
-      group: zeabur-ghcr-${{ github.repository }}-${{ github.workflow }}-${{ inputs.architecture }}-${{ github.ref }}
-      cancel-in-progress: true
+      group: zeabur-ghcr-${{ github.repository }}
+      cancel-in-progress: false
     timeout-minutes: 45
     outputs:
       image: ${{ steps.publish.outputs.image }}
@@ -69,11 +69,21 @@ jobs:
         env:
           ARCH: ${{ inputs.architecture }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           case "$ARCH" in amd64|arm64) ;; *) echo "::error::Expected amd64 or arm64"; exit 1 ;; esac
           if [[ "$GITHUB_REF" != "refs/heads/$DEFAULT_BRANCH" ]]; then
             echo "::error::Run this workflow from the default branch."
             exit 1
+          fi
+
+          # Runs publish in the order they start. Only a re-run can come back with an older commit.
+          if ((GITHUB_RUN_ATTEMPT > 1)); then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)
+            if [[ $GITHUB_SHA != "$head" ]]; then
+              echo "::error::The default branch has newer commits than $GITHUB_SHA. Start a new run instead of re-running this one."
+              exit 1
+            fi
           fi
 
       - name: Check out the app
