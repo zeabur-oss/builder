@@ -34,17 +34,17 @@ export PATH="$PWD/target/release:$PATH"
 ```sh
 export ANTHROPIC_API_KEY=…
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
-  --provider anthropic --model claude-opus-5-5 --out ./plan
+  --provider anthropic --model claude-opus-5-6 --out ./plan
 ```
 
-`--provider` 填供應商在 Rig 裡的名稱，Rig 是工具用來連線模型的函式庫。這個名稱決定端點、API 格式和金鑰變數。`--model` 填供應商自己的模型名稱，這個版本之後才推出的模型也可以用。建議使用能力較強、支援工具呼叫的模型，例如 `anthropic` 的 `claude-opus-5-5` 或 `openai` 的 `gpt-6.1-sol`。
+`--provider` 填供應商在 Rig 裡的名稱，Rig 是工具用來連線模型的函式庫。這個名稱決定端點、API 格式和金鑰變數。`--model` 填供應商自己的模型名稱，這個版本之後才推出的模型也可以用。建議使用能力較強、支援工具呼叫的模型，例如 `anthropic` 的 `claude-opus-5-6` 或 `openai` 的 `gpt-6.2-sol`。
 
 | 供應商 | `--provider` | `--model` 例子 | API 格式 | 金鑰變數 |
 | --- | --- | --- | --- | --- |
-| Anthropic | `anthropic` | `claude-opus-5-5` | Messages | `ANTHROPIC_API_KEY` |
-| OpenAI | `openai` | `gpt-6.1-sol` | Responses | `OPENAI_API_KEY` |
+| Anthropic | `anthropic` | `claude-opus-5-6` | Messages | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai` | `gpt-6.2-sol` | Responses | `OPENAI_API_KEY` |
 | Google Gemini | `gcp.gemini` | `gemini-2.5-pro` | Gemini | `GEMINI_API_KEY` |
-| OpenRouter | `openrouter` | `anthropic/claude-opus-5.5` | Chat Completions | `OPENROUTER_API_KEY` |
+| OpenRouter | `openrouter` | `anthropic/claude-opus-5.6` | Chat Completions | `OPENROUTER_API_KEY` |
 | DeepSeek | `deepseek` | `deepseek-v4-flash` | Chat Completions | `DEEPSEEK_API_KEY` |
 | Mistral | `mistral` | `mistral-large-latest` | Chat Completions | `MISTRAL_API_KEY` |
 | xAI | `xai` | `grok-4.7` | Responses | `XAI_API_KEY` |
@@ -101,7 +101,7 @@ cp ./plan/Dockerfile ./plan/Dockerfile.dockerignore ./my-app/
 
 ```sh
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
-  --provider anthropic --model claude-opus-5-5 \
+  --provider anthropic --model claude-opus-5-6 \
   --previous ./plan --out ./next-plan
 ```
 

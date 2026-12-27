@@ -45,7 +45,7 @@ pub(crate) struct Args {
     /// the endpoint, the API format and the key variable, such as `ANTHROPIC_API_KEY`.
     #[arg(long)]
     provider: String,
-    /// The model, as the provider names it: `claude-opus-5-5`, or `anthropic/claude-opus-5.5` on
+    /// The model, as the provider names it: `claude-opus-5-6`, or `anthropic/claude-opus-5.6` on
     /// OpenRouter.
     #[arg(long)]
     model: String,
@@ -180,10 +180,7 @@ async fn connect(
             ),
         )
     })?;
-    let spec = catalog.get(provider, model).map_or_else(
-        || ModelSpec::new(provider, model),
-        |found| found.spec.clone(),
-    );
+    let spec = spec(catalog, &provider, model);
     let http = HyperClient::new().map_err(|e| Refusal::new(Reason::ModelFailed, e.to_string()))?;
     if key.is_none()
         && let Some(source) = federation::from_env(provider.vendor())?
@@ -207,6 +204,23 @@ async fn connect(
             Refusal::new(Reason::ModelFailed, e.to_string())
         }
     })
+}
+
+/// The most tokens a model may write in one reply when the catalogue does not know its limit.
+/// Thinking counts toward it; the longest answer is one Dockerfile.
+const MAX_OUTPUT_TOKENS: u32 = 32_000;
+
+/// `provider`'s `model` as the catalogue lists it, always with an output limit. The Messages API
+/// requires `max_tokens`, and Rig sends none for a model without a limit.
+pub(crate) fn spec(catalog: &Catalog, provider: &ProviderId, model: &str) -> ModelSpec {
+    let spec = catalog.get(*provider, model).map_or_else(
+        || ModelSpec::new(*provider, model),
+        |found| found.spec.clone(),
+    );
+    match spec.max_output_tokens {
+        Some(_) => spec,
+        None => spec.with_max_output_tokens(MAX_OUTPUT_TOKENS),
+    }
 }
 
 /// The order: the repository's Dockerfile, the last plan if it still builds, the agent.

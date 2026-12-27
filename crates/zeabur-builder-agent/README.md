@@ -5,7 +5,7 @@ the `agent` builder ([#152](https://github.com/zeabur-oss/builder/issues/152)).
 
 ```text
 ANTHROPIC_API_KEY=… zeabur-builder-agent --context <dir> --buildkit <addr> [--tlsdir <dir>] \
-  --provider anthropic --model claude-opus-5-5 [--base-url <url>] [--previous <dir>] [--review] [--out <dir>]
+  --provider anthropic --model claude-opus-5-6 [--base-url <url>] [--previous <dir>] [--review] [--out <dir>]
 ```
 
 It takes the first of:

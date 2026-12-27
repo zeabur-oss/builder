@@ -1548,7 +1548,7 @@ fn only_a_run_that_plans_needs_the_model_key() {
             resources: None,
             model: ModelSpec {
                 provider: "anthropic".to_owned(),
-                model: "claude-opus-5-5".to_owned(),
+                model: "claude-opus-5-6".to_owned(),
                 base_url: None,
                 auth: auth.clone(),
             },

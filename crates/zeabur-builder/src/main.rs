@@ -716,14 +716,14 @@ mod tests {
         apply_agent(
             &builders,
             "kubectl",
-            serde_json::json!({"provider": "anthropic", "model": "claude-opus-5-5", "auth": auth}),
+            serde_json::json!({"provider": "anthropic", "model": "claude-opus-5-6", "auth": auth}),
         )
         .await
         .unwrap();
         let edited = apply_agent(
             &builders,
             "screen",
-            serde_json::json!({"provider": "openai", "model": "gpt-5.5"}),
+            serde_json::json!({"provider": "openai", "model": "gpt-6.2-sol"}),
         )
         .await;
         builders
@@ -735,7 +735,7 @@ mod tests {
         };
         assert_eq!(
             serde_json::to_value(agent.model).unwrap(),
-            serde_json::json!({"provider": "openai", "model": "gpt-5.5", "auth": auth})
+            serde_json::json!({"provider": "openai", "model": "gpt-6.2-sol", "auth": auth})
         );
     }
 }
