@@ -180,7 +180,8 @@ pub(crate) async fn put_client(
         data: Some(data(pems)),
         ..Secret::default()
     };
-    apply_secret(client, &secret).await
+    let api = Api::namespaced(client.clone(), &run.namespace().unwrap_or_default());
+    write::run_secret(&api, &secret).await
 }
 
 #[cfg(test)]

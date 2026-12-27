@@ -5,6 +5,8 @@ description: 在 GitHub Actions 中读取 Build 配置，测试本地镜像，�
 
 应用在仓库根目录时，可以直接[用 GitHub Actions 构建](./quickstart.mdx)。需要指定子目录或在发布前插入测试时，请在**同一个 job** 中依次运行下面三个 action。它们共享 runner 上的目录和仅供本机访问的 registry。
 
+构建步骤会登记临时镜像仓库的容器，方便 runner 在任务结束时清理。即使测试没通过，或跳过了发布，容器也会被删除。发布失败时会直接清理容器，需要重试请重新运行任务。默认分支的构建缓存会在任务成功后保存。
+
 ## 指定构建目录
 
 将以下内容保存为 `.github/build.yaml`，把 `acme/shop` 换成实际检出的仓库。示例以 `apps/web` 为构建上下文，读取 `apps/web/docker/Containerfile`。要使用 Railpack，设置 `builderRef: railpack` 并移除 `dockerfile`。

@@ -170,7 +170,7 @@ verbs() { # $1 = a ClusterRole, $2 = resource: its verbs, sorted
 shared=$(role "$plain" ClusterRole builder-zeabur-builder)
 scoped=$(role "$plain" ClusterRole builder-zeabur-builder-namespace)
 for resource in secrets jobs; do
-  want=$([[ $resource == secrets ]] && echo create,get,patch || echo create,delete)
+  want=$([[ $resource == secrets ]] && echo create,get,patch || echo create,delete,patch)
   if [[ $(verbs "$scoped" "$resource") != "$want" ]]; then
     echo "namespace role: $resource verbs are $(verbs "$scoped" "$resource"), not $want" >&2
     exit 1

@@ -1587,6 +1587,28 @@
                     ],
                     "type": "object"
                   },
+                  "githubStatusPending": {
+                    "description": "Destination of a pending commit status until GitHub accepts the result.",
+                    "nullable": true,
+                    "properties": {
+                      "installationId": {
+                        "description": "The GitHub App installation.",
+                        "format": "int64",
+                        "minimum": 1.0,
+                        "type": "integer"
+                      },
+                      "repository": {
+                        "description": "The canonical repository key without credentials or query parameters.",
+                        "maxLength": 2048,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "installationId",
+                      "repository"
+                    ],
+                    "type": "object"
+                  },
                   "image": {
                     "description": "The repository the Job pushed the image and the plan to, read from the Job when the run\nfinishes.",
                     "maxLength": 1024,

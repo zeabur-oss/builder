@@ -5,6 +5,8 @@ description: Use the Build manifest in GitHub Actions, test the local image and 
 
 For a single app at the repository root, use [Build with GitHub Actions](./quickstart.mdx). To build a subdirectory or run tests before publishing, use the three actions below in the **same job**. They share a directory and a loopback registry on the runner.
 
+The build action registers its staging registry for cleanup at the end of the job. If tests fail or you skip publish, the runner’s post step removes the container. Publish removes it even on failure. To try again, start a new job. The default branch saves its build cache when the job succeeds.
+
 ## Choose the build context
 
 Save this as `.github/build.yaml`. Replace `acme/shop` with the checked-out repository. This builds `apps/web/docker/Containerfile` with `apps/web` as the Docker context. To use Railpack, set `builderRef: railpack` and remove `dockerfile`.

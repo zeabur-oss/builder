@@ -4,7 +4,7 @@
 //! build reuses its layers and its cache mounts (Railpack's package caches among them), and a
 //! `gcpolicy` bounds its size. On a runner the plan action restores that directory from the
 //! Actions cache, buildkitd runs on it with the same kind of policy, and after a build of the
-//! default branch the build action saves it again. Other refs restore the default branch's state
+//! default branch the job saves it again. Other refs restore the default branch's state
 //! but never save it, so a branch cannot change what the default branch reuses.
 //!
 //! The state travels as one tar file that a root container packs and unpacks with GNU tar

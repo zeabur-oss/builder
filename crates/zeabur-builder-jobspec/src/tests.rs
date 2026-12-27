@@ -172,7 +172,6 @@ fn inputs<'a>(
         buildkit_tls_secret: "zeabur-builder-buildkit-client",
         registry_auth_secret: "api-x7k2p-registry",
         deadline_seconds: 3600,
-        ttl_seconds: 600,
         placement: &NOWHERE,
         memory: &MEMORY,
         saved_plan: None,
@@ -183,6 +182,24 @@ static NOWHERE: Placement = Placement {
     node_selector: BTreeMap::new(),
     tolerations: Vec::new(),
 };
+
+#[test]
+fn a_new_job_can_neither_start_nor_expire_before_the_run_records_it() {
+    let job = job(&inputs(
+        &archive_run("team-a"),
+        &archive_build("team-a"),
+        "dockerfile",
+        &dockerfile(),
+        &["app".to_owned()],
+        GitAuth::Anonymous,
+    ))
+    .unwrap();
+    let spec = job.spec.unwrap();
+    assert_eq!(
+        (spec.suspend, spec.ttl_seconds_after_finished),
+        (Some(true), None)
+    );
+}
 
 static MEMORY: std::sync::LazyLock<JobMemory> = std::sync::LazyLock::new(|| JobMemory {
     request: "128Mi".to_owned(),

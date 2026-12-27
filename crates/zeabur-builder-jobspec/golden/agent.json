@@ -29,6 +29,7 @@
     "spec": {
       "activeDeadlineSeconds": 3600,
       "backoffLimit": 0,
+      "suspend": true,
       "template": {
         "metadata": {
           "annotations": {
@@ -324,8 +325,7 @@
             }
           ]
         }
-      },
-      "ttlSecondsAfterFinished": 600
+      }
     }
   },
   {

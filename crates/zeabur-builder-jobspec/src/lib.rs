@@ -159,8 +159,6 @@ pub struct JobInputs<'a> {
     pub registry_auth_secret: &'a str,
     /// `activeDeadlineSeconds`: how long the whole Job may take.
     pub deadline_seconds: i64,
-    /// `ttlSecondsAfterFinished`, long enough for log collectors to read the last lines.
-    pub ttl_seconds: i32,
     /// The nodes the Job runs on.
     pub placement: &'a Placement,
     /// The memory of each container.
@@ -296,7 +294,7 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         spec: Some(JobSpec {
             backoff_limit: Some(0),
             active_deadline_seconds: Some(inputs.deadline_seconds),
-            ttl_seconds_after_finished: Some(inputs.ttl_seconds),
+            suspend: Some(true),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(labels),

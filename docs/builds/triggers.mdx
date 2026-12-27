@@ -5,6 +5,8 @@ description: Configure polling and push webhooks, rebuild manually, and choose h
 
 You can trigger Zeabur Builder builds with polling, push webhooks, a [GitHub App](./private-repos.mdx), or manual rebuilds.
 
+When a branch moves from commit A to B and back to A, the controller builds A again. It doesn't retry a failed build while the branch stays on the same commit.
+
 ## Polling
 
 The controller queries the Git server for the ref every minute by default. A Build with `spec.source.git.githubApp` polls every 10 minutes when the controller receives webhooks. Set the polling interval with `spec.triggers.pollInterval`. The shortest interval is 5 seconds, and a smaller value counts as `5s`.
@@ -99,6 +101,8 @@ Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still 
 | --- | --- |
 | `Replace` (default) | Cancels the running build. |
 | `Queue` | Lets the running build finish. |
+
+A finished Job keeps its result even if a replacement arrives before the controller reads it. Cancelling a running Job cannot recall a push already sent to the registry. To deploy a specific result, use its digest.
 
 ## Do the same with kubectl
 

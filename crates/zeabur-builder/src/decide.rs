@@ -388,13 +388,14 @@ pub(crate) fn run_prefix(build: &Build) -> String {
 }
 
 /// The name of the run the `Build` reconciler creates for `revision`: [`run_prefix`] and five
-/// characters from a SHA-256 of the `Build`'s UID and generation, the commit and the `rebuild`
+/// characters from a SHA-256 of the `Build`'s UID and generation, sequence, commit and `rebuild`
 /// value, so two replicas that decide the same run give it the same name and the second create
 /// gets `409 Conflict`.
-pub(crate) fn run_name(build: &Build, revision: &str) -> String {
+pub(crate) fn run_name(build: &Build, revision: &str, attempt: u64) -> String {
     let input: Vec<u8> = [
         build.metadata.uid.as_deref().unwrap_or_default(),
         &build.metadata.generation.unwrap_or_default().to_string(),
+        &attempt.to_string(),
         revision,
         rebuild_value(&build.metadata).unwrap_or_default(),
     ]
@@ -429,8 +430,8 @@ pub(crate) struct NextRun {
 
 /// Decides whether `remote` needs a build.
 ///
-/// A commit that already has a `BuildRun`, in any phase, gets no other, so a broken commit is not
-/// retried by itself. A spec edit is the exception: when the last run was created for another
+/// Only the latest attempt suppresses a repeat, even on failure. A spec edit is the exception:
+/// when the last run was created for another
 /// generation and no run in `runs` records this one, the commit builds again, as `Manual`. The
 /// check of `runs` matters because the cached `Build` can lag the status this reconciler wrote. A
 /// [pending rebuild](pending_rebuild) does the same. A new commit is built with `found_by`.
@@ -446,9 +447,16 @@ pub(crate) fn next_run(
     let status = build.status.as_ref();
     let latest = status.and_then(|s| s.latest_revision.as_deref());
     let last_run = status.and_then(|s| s.last_run_revision.as_deref());
-    let new_commit = latest != Some(remote)
-        && last_run != Some(remote)
-        && !runs.iter().any(|r| r.spec.revision == remote);
+    let attempt = unrecorded(status, runs)
+        .map(|r| r.spec.revision.as_str())
+        .or(last_run)
+        .or_else(|| {
+            runs.iter()
+                .max_by_key(|r| creation_order(r))
+                .map(|r| r.spec.revision.as_str())
+        })
+        .or(latest);
+    let new_commit = attempt != Some(remote);
     let spec_changed = last_run.is_some()
         && status.and_then(|s| s.last_run_generation) != build.metadata.generation
         && !runs
@@ -527,6 +535,11 @@ pub(crate) fn prune(runs: &[BuildRun], limit: usize, generation: Option<i64>) ->
     let mut names: Vec<String> = finished
         .into_iter()
         .skip(limit)
+        .filter(|r| {
+            r.status
+                .as_ref()
+                .is_none_or(|s| s.github_status_pending.is_none())
+        })
         .filter_map(|r| r.metadata.name.clone())
         .filter(|name| !keep.contains(&Some(name.as_str())))
         .collect();
@@ -1123,9 +1136,6 @@ pub(crate) fn idlest<'a>(
 /// run waits for: a replaced build never overlaps the one that replaced it.
 pub(crate) fn previous_running(jobs: &[Job], pods: &[Pod], run: &str) -> Option<String> {
     let other = |name: &Option<String>| name.as_deref() != Some(run);
-    let unfinished = |job: &Job| {
-        job_condition(job, "Complete").is_none() && job_condition(job, "Failed").is_none()
-    };
     let label = |meta: &ObjectMeta| {
         meta.labels
             .as_ref()
@@ -1134,7 +1144,7 @@ pub(crate) fn previous_running(jobs: &[Job], pods: &[Pod], run: &str) -> Option<
     };
     let job = jobs
         .iter()
-        .filter(|j| other(&j.metadata.name) && unfinished(j))
+        .filter(|j| other(&j.metadata.name) && !job_finished(j))
         .find_map(|j| j.metadata.name.clone());
     let pod = pods
         .iter()
@@ -1360,24 +1370,32 @@ pub(crate) fn from_job(status: BuildRunStatus, job: &Job) -> BuildRunStatus {
 }
 
 /// A run can reach the API server before the Build status. Do not rewind after a deletion.
-fn recover_last_run(status: &mut BuildStatus, runs: &[BuildRun]) {
-    let Some(run) = runs
+pub(crate) fn unrecorded<'a>(
+    status: Option<&BuildStatus>,
+    runs: &'a [BuildRun],
+) -> Option<&'a BuildRun> {
+    let run = runs
         .iter()
         .filter(|r| sequence(r).is_some())
-        .max_by_key(|r| creation_order(r))
-    else {
-        return;
-    };
-    let previous = runs
-        .iter()
-        .find(|r| r.metadata.name == status.last_build_run_ref);
-    if let Some(generation) = recorded_generation(run)
-        && (status.last_run_generation < Some(generation)
-            || previous.is_some_and(|r| creation_order(r) < creation_order(run)))
-    {
+        .max_by_key(|r| creation_order(r))?;
+    let generation = recorded_generation(run)?;
+    let previous = status
+        .and_then(|s| s.last_build_run_ref.as_ref())
+        .and_then(|name| runs.iter().find(|r| r.metadata.name.as_ref() == Some(name)));
+    (status.and_then(|s| s.last_run_generation) < Some(generation)
+        || previous.is_some_and(|r| creation_order(r) < creation_order(run)))
+    .then_some(run)
+}
+
+fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun]) {
+    if let Some(run) = unrecorded(Some(status), runs) {
         status.last_run_revision = Some(run.spec.revision.clone());
-        status.last_run_generation = Some(generation);
+        status.last_run_generation = recorded_generation(run);
     }
+    status.last_build_run_ref = runs
+        .iter()
+        .max_by_key(|r| creation_order(r))
+        .and_then(|r| r.metadata.name.clone());
 }
 
 /// `Build.status` fields that follow from its runs. The image and the plan name the repository
@@ -1407,11 +1425,7 @@ pub(crate) fn summarise(
         }
         status.exposed_ports = run_status.exposed_ports;
     }
-    recover_last_run(status, runs);
-    status.last_build_run_ref = runs
-        .iter()
-        .max_by_key(|r| creation_order(r))
-        .and_then(|r| r.metadata.name.clone());
+    summarise_attempt(status, runs);
     let current = || runs.iter().filter(|r| built_from(r, generation));
     let newest = current().max_by_key(|r| creation_order(r));
     let (ready, reason, message) = newest.map_or_else(
@@ -1610,6 +1624,11 @@ pub(crate) enum Observed {
     Running(Phase),
     /// Finished.
     Finished(Box<BuildRunStatus>),
+}
+
+/// A terminal Job still holds the result until its run records it.
+pub(crate) fn job_finished(job: &Job) -> bool {
+    job_condition(job, "Complete").is_some() || job_condition(job, "Failed").is_some()
 }
 
 fn job_condition(job: &Job, kind: &str) -> Option<String> {

@@ -623,10 +623,12 @@ impl GitHub {
         key: &RepoKey,
         sha: &str,
         body: &StatusBody<'_>,
-    ) {
+    ) -> bool {
         if let Err(e) = self.try_report(installation, key, sha, body).await {
             tracing::warn!(repository = %key, revision = sha, error = %e, "commit status not set");
+            return false;
         }
+        true
     }
 
     async fn try_report(

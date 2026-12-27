@@ -434,6 +434,40 @@ fn queue_waits_and_failures_are_not_retried() {
 }
 
 #[test]
+fn returning_to_a_previous_commit_is_a_new_attempt_even_if_b_failed() {
+    let mut build = build();
+    let a = succeeded("api-a", A, "2026-10-22T07:00:00Z", &["first"]);
+    for phase in [Phase::Failed, Phase::Succeeded, Phase::Building] {
+        let b = run("api-b", B, Some(phase), "2026-10-22T07:01:00Z");
+        let history = [b, a.clone()];
+        let mut status = BuildStatus {
+            last_run_revision: Some(B.to_owned()),
+            last_run_generation: Some(1),
+            ..BuildStatus::default()
+        };
+        summarise(&mut status, &history, now(), Some(1));
+        build.status = Some(status);
+        assert_eq!(
+            next_run(&build, A, &history, Trigger::Webhook).create,
+            Some(Trigger::Webhook)
+        );
+        let mut again = run("api-again", A, None, "2026-10-22T07:02:00Z");
+        again
+            .annotations_mut()
+            .insert(annotations::RUN_SEQUENCE.to_owned(), "3".to_owned());
+        assert_eq!(
+            next_run(
+                &build,
+                A,
+                &[again, history[0].clone(), a.clone()],
+                Trigger::Poll
+            ),
+            NextRun::default()
+        );
+    }
+}
+
+#[test]
 fn a_built_commit_is_not_built_again_after_pruning() {
     let mut build = build();
     build.status = Some(BuildStatus {
@@ -1812,25 +1846,29 @@ fn a_run_controls_only_a_job_that_names_its_uid() {
 fn a_run_name_follows_the_build_the_commit_and_the_rebuild_value() {
     let mut build = build();
     build.metadata.uid = Some("uid-1".to_owned());
-    let name = run_name(&build, A);
-    assert_eq!(name, run_name(&build, A), "two replicas name the same run");
+    let name = run_name(&build, A, 1);
+    assert_eq!(
+        name,
+        run_name(&build, A, 1),
+        "two replicas name the same run"
+    );
     assert!(
         name.starts_with("api-") && name.len() == "api-".len() + 5,
         "{name}"
     );
-    assert_ne!(name, run_name(&build, B), "a new commit");
+    assert_ne!(name, run_name(&build, B, 1), "a new commit");
     let mut rebuilt = build.clone();
     rebuilt.metadata.annotations = Some(BTreeMap::from([(
         annotations::REBUILD.to_owned(),
         "1".to_owned(),
     )]));
-    assert_ne!(name, run_name(&rebuilt, A), "a rebuild");
+    assert_ne!(name, run_name(&rebuilt, A, 1), "a rebuild");
     let mut edited = build.clone();
     edited.metadata.generation = Some(2);
-    assert_ne!(name, run_name(&edited, A), "a spec edit");
+    assert_ne!(name, run_name(&edited, A, 1), "a spec edit");
     let mut recreated = build;
     recreated.metadata.uid = Some("uid-2".to_owned());
-    assert_ne!(name, run_name(&recreated, A), "a Build created again");
+    assert_ne!(name, run_name(&recreated, A, 1), "a Build created again");
 }
 
 /// A run's name is its Job's too, which takes 63 characters.
@@ -1840,7 +1878,7 @@ fn a_long_build_name_is_cut_in_the_name_of_its_run() {
         let mut build = build();
         build.metadata.name = Some(name.to_owned());
         build.metadata.uid = Some(uid.to_owned());
-        run_name(&build, A)
+        run_name(&build, A, 1)
     };
     let kept = "n".repeat(57);
     assert!(named(&kept, "uid-1").starts_with(&format!("{kept}-")));
@@ -3150,8 +3188,17 @@ fn a_lost_update_advances_the_revision_but_a_deletion_does_not_rewind_it() {
     };
     summarise(&mut status, &[old.clone(), new], now(), Some(1));
     assert_eq!(status.last_run_revision.as_deref(), Some(B));
-    summarise(&mut status, &[old], now(), Some(1));
+    summarise(&mut status, std::slice::from_ref(&old), now(), Some(1));
     assert_eq!(status.last_run_revision.as_deref(), Some(B));
+    let build = build_with_status(&status);
+    assert_eq!(
+        next_run(&build, B, std::slice::from_ref(&old), Trigger::Poll),
+        NextRun::default()
+    );
+    assert_eq!(
+        next_run(&build, A, &[old], Trigger::Poll).create,
+        Some(Trigger::Poll)
+    );
 }
 
 #[test]

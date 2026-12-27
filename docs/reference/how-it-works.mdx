@@ -27,7 +27,7 @@ When `status.resolvedRef` is `HEAD`, any matching repository push can wake the B
 
 ### Create a BuildRun and Job
 
-When the controller decides to build a detected commit, it creates a `BuildRun`, then creates a Job for that build.
+A new Job starts suspended. The controller records it on the `BuildRun` before letting it start, then watches the build Pod to follow `Planning` and `Building`. Retries use the same run’s copies of the registry credentials, GitHub App token and client certificate. A plain Git source still mounts the Secret you named.
 
 After a restart, the controller can recover the scheduled revision from the BuildRun and resume watching its existing Job, even while it is `Pending`. If a status write conflicts with a newer result, the controller reads the updated object before retrying. The controller records the new attempt on the Build before pruning older runs to meet `spec.historyLimit`.
 
@@ -52,6 +52,8 @@ The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in b
 The Job pushes the image to `spec.output.image`, which defaults to `<registry.host>/<namespace>/<name>`. The controller records the reported digest and tags in `BuildRun.status`. For the most recently created successful run, it uses the first tag and digest to set `Build.status.latestImage`.
 
 The `Build` field `status.latestImage` records the image in the format `<repository>:<tag>@<digest>`.
+
+The controller sets `ttlSecondsAfterFinished` only after saving the outcome on the run. Kubernetes measures the TTL from Job completion, so cleanup may happen immediately after a long outage. Keep the Job and its Pod until the run finishes. Deleting the Pod can remove the only copy of its result.
 
 </Step>
 

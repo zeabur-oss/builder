@@ -51,7 +51,7 @@ outputs:
   cache:
     description: >-
       For a review of the default branch: buildkitd's packed state, for actions/cache/save.
-      Other runs save it in the build action.
+      Other default branch jobs save it on success.
     value: ${{ steps.plan.outputs.cache }}
 runs:
   using: composite
@@ -93,8 +93,15 @@ runs:
           echo "ZEABUR_BUILDER_RAILPACK=$railpack"
           echo "ZEABUR_BUILDER_RAILPACK_FRONTEND=$frontend"
         } >>"$GITHUB_ENV"
+    - name: Restore buildkitd's state and save it after a successful job
+      if: inputs.cache == 'true' && inputs.review != 'true' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/zeabur-buildkit.tar
+        key: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-
     - name: Restore buildkitd's state
-      if: inputs.cache == 'true'
+      if: inputs.cache == 'true' && (inputs.review == 'true' || github.ref != format('refs/heads/{0}', github.event.repository.default_branch))
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/zeabur-buildkit.tar

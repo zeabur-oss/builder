@@ -5,6 +5,8 @@ description: 在 GitHub Actions 讀取 Build 設定，測試本機映像檔，�
 
 應用程式位於儲存庫根目錄時，可以直接[用 GitHub Actions 建置](./quickstart.mdx)。要指定子目錄或在發佈前插入測試，請在**同一個 job** 依序執行以下三個 action。它們共用 runner 上的目錄和只開放給本機的 registry。
 
+建置時，動作會記下這次使用的暫存 registry。測試失敗或略過發布時，runner 會在工作結束時移除容器。發布失敗也會清掉容器，想重試請重新執行工作。預設分支會在工作成功後儲存建置快取。
+
 ## 指定建置目錄
 
 將以下內容存成 `.github/build.yaml`，把 `acme/shop` 換成實際簽出的儲存庫。範例使用 `apps/web` 當作建置目錄，讀取 `apps/web/docker/Containerfile`。要改用 Railpack，請設定 `builderRef: railpack` 並移除 `dockerfile`。
