@@ -247,7 +247,7 @@ CMD ["node", "server.js"]
 | `reason` | 怎麼做 |
 | --- | --- |
 | `ModelKeyMissing` | 設定 `detail` 指出的變數，例如 `ANTHROPIC_API_KEY`。供應商拒絕服務帳戶權杖時，`detail` 會說明要檢查什麼。 |
-| `ModelFailed` | 模型 API 拒絕請求，或呼叫失敗時，依照 `detail` 的 API 訊息檢查供應商、模型名稱、金鑰或額度。 |
+| `ModelFailed` | 模型 API 拒絕請求，或呼叫失敗時，依照 `detail` 的 API 訊息檢查供應商、模型名稱、金鑰或額度。如果模型未在 10 分鐘內完成回覆，請檢查端點與模型速度。agent 會等待完整回覆，所以回覆過慢也可能逾時。 |
 | `NoAppFound` | 資料夾內沒有可建置的應用程式，例如只有 README；加入程式碼，或將 `--context` 指向應用程式資料夾。 |
 | `SeveralApps` | 找到多個應用程式，例如 monorepo；將 `--context` 指向其中一個。 |
 | `NeedsBuildVariable` | 建置需要 `detail` 指出的變數。用 `--secret` 傳入這個變數，再執行一次工具。 |
@@ -263,6 +263,7 @@ CMD ["node", "server.js"]
 | 項目 | 上限 |
 | --- | --- |
 | 模型呼叫 | 40 次 |
+| 每次模型呼叫的時間（含重試） | 10 分鐘 |
 | agent 對話期間的建置失敗次數 | 4 次 |
 | 單次建置時間 | 10 分鐘 |
 | agent 對話時間，不含 `--previous` 或 `--review` 事先試建置的時間 | 20 分鐘 |

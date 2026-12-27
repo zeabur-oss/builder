@@ -1,8 +1,9 @@
 //! The limits of one run, kept by the host: the prompt cannot change them.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use rig_core::completion::Usage;
+use tokio::time::Instant;
 use zeabur_builder_core::refusal::Refusal;
 
 use crate::plan::Reason;
@@ -12,6 +13,8 @@ use crate::plan::Reason;
 pub(crate) struct Limits {
     /// Model calls.
     pub(crate) turns: u32,
+    /// One model call, including retries.
+    pub(crate) per_call: Duration,
     /// Trial builds that failed.
     pub(crate) failed_builds: u32,
     /// The longest one trial build may take.
@@ -28,6 +31,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             turns: 40,
+            per_call: Duration::from_mins(10),
             failed_builds: 4,
             per_build: Duration::from_mins(10),
             per_run: Duration::from_mins(20),
