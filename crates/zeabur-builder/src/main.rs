@@ -225,7 +225,7 @@ struct ControllerArgs {
     /// The buildkitd image, rootful.
     #[arg(
         long,
-        default_value = "docker.io/moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
+        default_value = "docker.io/moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
     )]
     buildkitd_image: String,
     /// The `ConfigMap` with `buildkitd.toml`, in buildkitd's namespace.
