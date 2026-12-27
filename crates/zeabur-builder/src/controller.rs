@@ -663,12 +663,11 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
                 sha,
                 status.resolved_ref.clone(),
                 trigger,
-                decide::next_sequence(&runs),
+                decide::next_sequence(build.status.as_ref(), &runs),
             )
             .await?;
-            status.last_run_revision = Some(sha.clone());
-            status.last_run_generation = build.metadata.generation;
             tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
+            // `summarise` records it from its annotations.
             if !runs.iter().any(|r| r.metadata.name == run.metadata.name) {
                 runs.push(run);
             }

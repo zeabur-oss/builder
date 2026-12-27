@@ -1240,7 +1240,7 @@ fn sequence_orders_runs_from_the_same_generation() {
         .as_mut()
         .unwrap()
         .insert(annotations::RUN_SEQUENCE.to_owned(), "9".to_owned());
-    let next = next_sequence(std::slice::from_ref(&older));
+    let next = next_sequence(None, std::slice::from_ref(&older));
     assert_eq!(next, 10);
     newer
         .metadata
@@ -3172,33 +3172,46 @@ fn the_last_start_decides_the_turn_even_if_jobs_finish_out_of_order() {
     assert!(admission(&runs, &runs[0], 1, 1).is_err());
 }
 
+fn numbered(name: &str, revision: &str, sequence: u64, at: &str) -> BuildRun {
+    let mut run = run(name, revision, Some(Phase::Failed), at);
+    run.annotations_mut()
+        .insert(annotations::RUN_SEQUENCE.to_owned(), sequence.to_string());
+    run
+}
+
 #[test]
-fn a_lost_update_advances_the_revision_but_a_deletion_does_not_rewind_it() {
-    let mut old = run("old", A, Some(Phase::Failed), "2026-10-22T07:00:00Z");
-    let mut new = run("new", B, Some(Phase::Failed), "2026-10-22T07:01:00Z");
-    old.annotations_mut()
-        .insert(annotations::RUN_SEQUENCE.to_owned(), "1".to_owned());
-    new.annotations_mut()
-        .insert(annotations::RUN_SEQUENCE.to_owned(), "2".to_owned());
-    let mut status = BuildStatus {
-        last_run_revision: Some(A.to_owned()),
-        last_run_generation: Some(1),
-        last_build_run_ref: old.metadata.name.clone(),
-        ..BuildStatus::default()
-    };
-    summarise(&mut status, &[old.clone(), new], now(), Some(1));
-    assert_eq!(status.last_run_revision.as_deref(), Some(B));
-    summarise(&mut status, std::slice::from_ref(&old), now(), Some(1));
-    assert_eq!(status.last_run_revision.as_deref(), Some(B));
-    let build = build_with_status(&status);
-    assert_eq!(
-        next_run(&build, B, std::slice::from_ref(&old), Trigger::Poll),
-        NextRun::default()
-    );
-    assert_eq!(
-        next_run(&build, A, &[old], Trigger::Poll).create,
-        Some(Trigger::Poll)
-    );
+fn an_unrecorded_run_is_recorded_and_a_deleted_one_is_not_forgotten() {
+    let a = numbered("a", A, 1, "2026-10-22T07:00:00Z");
+    let b = numbered("b", B, 2, "2026-10-22T07:01:00Z");
+    // The controller stopped before it recorded `b`. `a` may be deleted by then.
+    for runs in [vec![a.clone(), b.clone()], vec![b]] {
+        let mut status = BuildStatus {
+            last_run_revision: Some(A.to_owned()),
+            last_run_generation: Some(1),
+            last_run_sequence: Some(1),
+            last_build_run_ref: Some("a".to_owned()),
+            ..BuildStatus::default()
+        };
+        let build = build_with_status(&status);
+        assert_eq!(
+            next_run(&build, B, &runs, Trigger::Poll),
+            NextRun::default()
+        );
+
+        summarise(&mut status, &runs, now(), Some(1));
+        assert_eq!(status.last_run_revision.as_deref(), Some(B));
+
+        // `b` is deleted.
+        let left = std::slice::from_ref(&a);
+        summarise(&mut status, left, now(), Some(1));
+        let build = build_with_status(&status);
+        assert_eq!(next_run(&build, B, left, Trigger::Poll), NextRun::default());
+        assert_eq!(
+            next_run(&build, A, left, Trigger::Poll).create,
+            Some(Trigger::Poll)
+        );
+        assert_eq!(next_sequence(build.status.as_ref(), left), 3);
+    }
 }
 
 #[test]
@@ -3216,6 +3229,7 @@ fn a_run_started_by_hand_stands_for_its_own_commit_only() {
     let build = build_with_status(&BuildStatus {
         last_run_revision: Some(A.to_owned()),
         last_run_generation: Some(1),
+        last_run_sequence: Some(1),
         ..BuildStatus::default()
     });
     let runs = [automatic.clone(), by_hand];

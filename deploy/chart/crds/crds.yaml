@@ -1172,6 +1172,13 @@
                     "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
                     "type": "string"
                   },
+                  "lastRunSequence": {
+                    "description": "The sequence of the last `BuildRun` recorded here. A run with a higher one was created but\nnot recorded yet. The next run takes the number after it, also when runs were deleted.",
+                    "format": "uint64",
+                    "minimum": 0.0,
+                    "nullable": true,
+                    "type": "integer"
+                  },
                   "lastWebhookAt": {
                     "description": "When a webhook last woke this `Build`; written by the receiver only. Later than\n`lastResolvedAt`: the ref is asked again.",
                     "format": "date-time",

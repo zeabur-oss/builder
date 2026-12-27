@@ -509,10 +509,11 @@ fn finished_at(run: &BuildRun) -> Option<Timestamp> {
         .or_else(|| run.metadata.creation_timestamp.as_ref().map(|t| t.0))
 }
 
-/// The next run only needs to sort after the runs still present for this Build.
-pub(crate) fn next_sequence(runs: &[BuildRun]) -> u64 {
+/// The number of the next run: above every run there was, deleted ones included.
+pub(crate) fn next_sequence(status: Option<&BuildStatus>, runs: &[BuildRun]) -> u64 {
     runs.iter()
         .filter_map(sequence)
+        .chain(status.and_then(|s| s.last_run_sequence))
         .max()
         .unwrap_or_default()
         .saturating_add(1)
@@ -1384,28 +1385,22 @@ pub(crate) fn from_job(status: BuildRunStatus, job: &Job) -> BuildRunStatus {
     }
 }
 
-/// A run can reach the API server before the Build status. Do not rewind after a deletion.
+/// The newest run that was created but is not in the `Build` status, because the controller
+/// stopped in between.
 pub(crate) fn unrecorded<'a>(
     status: Option<&BuildStatus>,
     runs: &'a [BuildRun],
 ) -> Option<&'a BuildRun> {
-    let run = runs
-        .iter()
-        .filter(|r| sequence(r).is_some())
-        .max_by_key(|r| creation_order(r))?;
-    let generation = recorded_generation(run)?;
-    let previous = status
-        .and_then(|s| s.last_build_run_ref.as_ref())
-        .and_then(|name| runs.iter().find(|r| r.metadata.name.as_ref() == Some(name)));
-    (status.and_then(|s| s.last_run_generation) < Some(generation)
-        || previous.is_some_and(|r| creation_order(r) < creation_order(run)))
-    .then_some(run)
+    runs.iter()
+        .max_by_key(|r| sequence(r))
+        .filter(|r| sequence(r) > status.and_then(|s| s.last_run_sequence))
 }
 
 fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun]) {
     if let Some(run) = unrecorded(Some(status), runs) {
         status.last_run_revision = Some(run.spec.revision.clone());
         status.last_run_generation = recorded_generation(run);
+        status.last_run_sequence = sequence(run);
     }
     status.last_build_run_ref = runs
         .iter()
