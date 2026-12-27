@@ -1380,12 +1380,16 @@ async fn source_refused(
     status: BuildRunStatus,
     Refusal { reason, message }: Refusal<ConditionReason>,
 ) -> Result<Action, ControllerError> {
-    let reason = match reason {
-        ConditionReason::CredentialsUnreadable | ConditionReason::ResolveFailed => {
-            return pending(ctx, run, status, Reason::InfraError, message).await;
-        }
-        ConditionReason::NamespaceNotAllowed => Reason::NamespaceNotAllowed,
-        _ => Reason::SourceFailed,
+    if matches!(
+        reason,
+        ConditionReason::CredentialsUnreadable | ConditionReason::ResolveFailed
+    ) {
+        return pending(ctx, run, status, Reason::InfraError, message).await;
+    }
+    let reason = if reason == ConditionReason::NamespaceNotAllowed {
+        Reason::NamespaceNotAllowed
+    } else {
+        Reason::SourceFailed
     };
     finish(ctx, run, run_failed(reason, message)).await
 }
