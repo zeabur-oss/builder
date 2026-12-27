@@ -55,7 +55,7 @@ Job 會把映像檔推送到 `spec.output.image` 指定的倉庫，預設為 `<r
 
 buildkitd 的磁碟區會保留快取，供後續建置使用，因此 `RUN --mount=type=cache` 的內容可以保留。這些快取不會推送到 registry。
 
-buildkitd 閒置 10 分鐘後會縮到零。
+buildkitd 閒置 10 分鐘後，控制器會再確認一次，沒有建置在用才會把副本數調成零。如果這段時間有人更新或換掉 StatefulSet，控制器就會略過這次調整。
 
 刪除 Namespace 時，Kubernetes 的垃圾回收會一起刪掉它的 buildkitd、快取和 CA。
 
@@ -79,7 +79,13 @@ Zeabur Builder 使用 `Build`、`BuildRun` 與 `ClusterBuilder` 三種自訂資�
 
 每個 `ClusterBuilder` 的狀態會列出控制器給每次建置的設定，所有建置器都一樣：`buildDefaults` 是一次建置的 `requests` 和 `limits`，各有 `cpu` 與 `memory`；`buildCeiling` 是一次建置最多能拿到的 CPU 與記憶體，不管命名空間的註解要多少都不會超過，沒有這個值就代表沒有上限；`defaultConcurrentBuilds` 是命名空間沒用註解另外設定時，同時能跑幾個建置。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。
 
-在所在 Namespace 還有名額的建置中，控制器會先安排沒有讓出名額的建置，越早建立的越優先。讓出名額的建置則排在後面，依上次讓出名額的時間由早到晚安排。某個 Namespace 用完名額時，其他 Namespace 仍可使用叢集的剩餘名額。
+各命名空間輪流取得建置名額。控制器會跳過名額已滿的命名空間，優先安排沒有分配紀錄的命名空間。其他命名空間則看上次拿到名額的時間，等得最久的優先。
+
+同一個命名空間內，先建立的建置先跑。讓出過名額的建置排到隊伍後面，其中先讓出的先跑。兩個命名空間順位相同時，控制器會比較各自排第一個的建置。
+
+例如，A 已經有十個建置在排隊，B 才加入一個。如果兩邊都還沒拿過名額，第一個名額給 A，第二個就輪到 B。有好幾個名額時，建置會一起開始。等候叢集名額的訊息會顯示前面有幾個建置可以先跑。
+
+只要命名空間內還有建置沒結束，控制器就會在記憶體中保留上次分配名額的時間，清掉歷史紀錄也不影響順位。控制器重新啟動後，會參考剩下的 BuildRun 上記錄的 Job 開始時間和讓出名額的時間。
 
 ```sh
 kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'
