@@ -30,4 +30,4 @@ fi
 # All callers that write this package must hold the same lock through publication.
 # shellcheck disable=SC2016 # GitHub expression
 yq -o json '.jobs.publish.concurrency' "$workflow" |
-  jq -e '.group == "zeabur-ghcr-${{ github.repository }}" and ."cancel-in-progress" == false' >/dev/null
+  jq -e '.group == "zeabur-ghcr-${{ github.repository }}" and ."cancel-in-progress" == false and .queue == "max"' >/dev/null
