@@ -107,7 +107,7 @@ The controller deletes only repositories recorded for that Build, even if no pus
 
 The record also names the Build's UID and the registry. A new Build of the same name deletes what the earlier Build left, and keeps its own images. After you change the default registry, the controller no longer deletes images in the old one.
 
-The controller handles deletion events. It also checks its records at startup and every 10 minutes to catch missed cleanup. The controller retries failed cleanup. Removing images can take more than one scan cycle.
+The controller handles deletion events. It also checks its records at startup and every 10 minutes to catch missed cleanup. If cleanup fails for one Build, the controller continues with the other Builds and retries the sweep after 15 seconds. Removing images can take more than one scan cycle.
 
 Admins can get a deletion token from the controller Pod.
 

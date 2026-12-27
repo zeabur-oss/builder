@@ -19,6 +19,8 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 省略 `ref` 時，控制器會追蹤儲存庫的預設分支，並將完整的 ref 名稱（例如 `refs/heads/main`）寫入 `status.resolvedRef`。如果伺服器有提供 `HEAD`，卻沒有說明它指向哪個分支，控制器就會寫入 `HEAD`。
 
+如果 `status.resolvedRef` 是 `HEAD`，推送到這個儲存庫的任何分支或標籤都能喚醒 Build。控制器會再向 Git 查詢要建置的 commit。
+
 </Step>
 
 <Step>
@@ -26,6 +28,10 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 ### 建立 BuildRun 與 Job
 
 控制器決定建置偵測到的 commit 時，會先建立 `BuildRun`，再為這次建置建立 Job。
+
+控制器重新啟動後，會從 BuildRun 找回已安排建置的版本。即使狀態還是 `Pending`，控制器也會繼續追蹤原本的 Job。寫入狀態時，如果已有較新的結果，控制器會先讀取最新狀態再重試。控制器會先把這次建置記在 Build 上，再依照 `spec.historyLimit` 清理舊紀錄。
+
+刪除 Build 後再用同一個名稱建立 Build，新 Build 會略過舊 Build 擁有的執行紀錄。手動建立的 BuildRun 如果沒有指定 Build 為擁有者，仍會依照 `spec.buildRef` 找到 Build。
 
 </Step>
 

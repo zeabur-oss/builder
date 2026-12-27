@@ -97,19 +97,21 @@ pub(crate) fn wake(status: Option<&BuildStatus>, now: Timestamp) -> Wake {
 /// The longest wait between two asks of a ref that does not resolve.
 pub(crate) const MAX_BACKOFF: Duration = APP_POLL;
 
-/// How long until the reconcile asks the Git server again: `interval`, or, while `SourceReady` is
-/// `False`, as long as it has been `False`, up to [`MAX_BACKOFF`]. A broken source thus costs
-/// fewer requests each time, and a source that comes back is asked within twice its downtime.
+/// Time left to the next poll. A failed lookup backs off up to [`MAX_BACKOFF`].
 pub(crate) fn next_poll(status: &BuildStatus, interval: Duration, now: Timestamp) -> Duration {
-    let failing = status
+    if let Some(failing) = status
         .conditions
         .iter()
         .find(|c| c.kind == ConditionType::SourceReady && c.status == ConditionStatus::False)
-        .map(|c| c.last_transition_time)
-        .map_or(Duration::ZERO, |since| {
-            now.duration_since(since).unsigned_abs()
-        });
-    interval.max(failing.min(MAX_BACKOFF))
+    {
+        let age = now
+            .duration_since(failing.last_transition_time)
+            .unsigned_abs();
+        return interval.max(age.min(MAX_BACKOFF));
+    }
+    status.last_resolved_at.map_or(interval, |last| {
+        interval.saturating_sub(now.duration_since(last).unsigned_abs())
+    })
 }
 
 /// Whether the registry refuses, at `now`, every token that expires by `until`, even with its
@@ -135,6 +137,18 @@ pub(crate) const fn is_finished(phase: Option<Phase>) -> bool {
         phase,
         Some(Phase::Succeeded | Phase::Failed | Phase::Cancelled)
     )
+}
+
+/// A run made by hand can have no Build owner. An owned run follows its Build's UID.
+pub(crate) fn belongs_to(run: &BuildRun, build: &Build) -> bool {
+    run.spec.build_ref == build.metadata.name.as_deref().unwrap_or_default()
+        && run
+            .metadata
+            .owner_references
+            .iter()
+            .flatten()
+            .filter(|o| o.controller == Some(true) && o.kind == "Build")
+            .all(|o| Some(&o.uid) == build.metadata.uid.as_ref())
 }
 
 /// Whether `run` is the controller of `job`: a Job of the same name that an earlier run of that
@@ -1345,6 +1359,27 @@ pub(crate) fn from_job(status: BuildRunStatus, job: &Job) -> BuildRunStatus {
     }
 }
 
+/// A run can reach the API server before the Build status. Do not rewind after a deletion.
+fn recover_last_run(status: &mut BuildStatus, runs: &[BuildRun]) {
+    let Some(run) = runs
+        .iter()
+        .filter(|r| sequence(r).is_some())
+        .max_by_key(|r| creation_order(r))
+    else {
+        return;
+    };
+    let previous = runs
+        .iter()
+        .find(|r| r.metadata.name == status.last_build_run_ref);
+    if let Some(generation) = recorded_generation(run)
+        && (status.last_run_generation < Some(generation)
+            || previous.is_some_and(|r| creation_order(r) < creation_order(run)))
+    {
+        status.last_run_revision = Some(run.spec.revision.clone());
+        status.last_run_generation = Some(generation);
+    }
+}
+
 /// `Build.status` fields that follow from its runs. The image and the plan name the repository
 /// and the builder the run's Job used, not the ones the `Build` names now.
 pub(crate) fn summarise(
@@ -1372,6 +1407,7 @@ pub(crate) fn summarise(
         }
         status.exposed_ports = run_status.exposed_ports;
     }
+    recover_last_run(status, runs);
     status.last_build_run_ref = runs
         .iter()
         .max_by_key(|r| creation_order(r))
