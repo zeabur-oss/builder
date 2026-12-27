@@ -192,7 +192,7 @@ mod tests {
             .model(
                 "sk-ant-oat01-abc".to_owned(),
                 catalog,
-                &spec(catalog, provider, "a-model-from-next-year"),
+                &spec(catalog, &provider, "a-model-from-next-year"),
                 DynHttpClient::new(replay.clone()),
                 None,
             )

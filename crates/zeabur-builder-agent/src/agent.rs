@@ -528,6 +528,11 @@ fn size(message: &Message) -> usize {
 
 #[cfg(test)]
 mod tests {
+    #![expect(
+        clippy::disallowed_types,
+        reason = "test fixtures are JSON of any shape"
+    )]
+
     use std::time::Duration;
 
     use pretty_assertions::assert_eq;

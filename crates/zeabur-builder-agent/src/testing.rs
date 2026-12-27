@@ -81,7 +81,7 @@ impl Replay {
         let provider = ProviderId::catalog("anthropic").unwrap();
         catalog
             .connect_with(
-                &spec(catalog, provider, model),
+                &spec(catalog, &provider, model),
                 ConnectOptions::new().api_key("test").http(self.clone()),
             )
             .unwrap()

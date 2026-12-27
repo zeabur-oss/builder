@@ -180,7 +180,7 @@ async fn connect(
             ),
         )
     })?;
-    let spec = spec(catalog, provider, model);
+    let spec = spec(catalog, &provider, model);
     let http = HyperClient::new().map_err(|e| Refusal::new(Reason::ModelFailed, e.to_string()))?;
     if key.is_none()
         && let Some(source) = federation::from_env(provider.vendor())?
@@ -212,9 +212,9 @@ const MAX_OUTPUT_TOKENS: u32 = 32_000;
 
 /// `provider`'s `model` as the catalogue lists it, always with an output limit. The Messages API
 /// requires `max_tokens`, and Rig sends none for a model without a limit.
-pub(crate) fn spec(catalog: &Catalog, provider: ProviderId, model: &str) -> ModelSpec {
-    let spec = catalog.get(provider, model).map_or_else(
-        || ModelSpec::new(provider, model),
+pub(crate) fn spec(catalog: &Catalog, provider: &ProviderId, model: &str) -> ModelSpec {
+    let spec = catalog.get(*provider, model).map_or_else(
+        || ModelSpec::new(*provider, model),
         |found| found.spec.clone(),
     );
     match spec.max_output_tokens {
