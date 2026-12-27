@@ -247,7 +247,7 @@ CMD ["node", "server.js"]
 | `reason` | 怎么做 |
 | --- | --- |
 | `ModelKeyMissing` | 设置 `detail` 指出的变量，例如 `ANTHROPIC_API_KEY`。厂商拒绝服务账号令牌时，`detail` 会说明要检查什么。 |
-| `ModelFailed` | 模型 API 拒绝了请求，或调用失败。按 `detail` 里 API 返回的消息检查厂商、模型名称、密钥或额度。 |
+| `ModelFailed` | 模型 API 拒绝了请求，或调用失败。按 `detail` 里 API 返回的消息检查厂商、模型名称、密钥或额度。如果模型未在 10 分钟内完成回复，请检查端点和模型速度。agent 会等待完整回复，因此回复过慢也可能超时。 |
 | `NoAppFound` | 目录里没有可构建的应用，例如只有 README。加入应用代码，或把 `--context` 指向应用所在目录。 |
 | `SeveralApps` | 目录里有多个应用，例如 monorepo。把 `--context` 指向其中一个。 |
 | `NeedsBuildVariable` | 构建需要 `detail` 指出的变量。用 `--secret` 传入这个变量，再运行一次工具。 |
@@ -263,6 +263,7 @@ CMD ["node", "server.js"]
 | 项目 | 上限 |
 | --- | --- |
 | 模型调用 | 40 次 |
+| 每次模型调用的时长（含重试） | 10 分钟 |
 | agent 对话期间的构建失败次数 | 4 次 |
 | 单次构建时长 | 10 分钟 |
 | agent 对话时长，不含 `--previous` 或 `--review` 提前试构建的时间 | 20 分钟 |

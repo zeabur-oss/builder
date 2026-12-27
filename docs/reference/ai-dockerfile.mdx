@@ -247,7 +247,7 @@ With exit code `2`, act on `reason`. `detail` names what to check or holds the e
 | `reason` | What to do |
 | --- | --- |
 | `ModelKeyMissing` | Set the variable that `detail` names, such as `ANTHROPIC_API_KEY`. If the provider refused the service account token, `detail` says what to check. |
-| `ModelFailed` | The model API refused the request or returned an error. Check the provider, the model name, the key or your quota against the API's message in `detail`. |
+| `ModelFailed` | The model API refused the request or returned an error. Check the provider, the model name, the key or your quota against the API's message in `detail`. If the model does not finish within 10 minutes, check the endpoint and model speed. The agent waits for the whole reply, so a slow reply can also time out. |
 | `NoAppFound` | The folder has no app to build, for example only a README. Add the app's code, or point `--context` at the app's folder. |
 | `SeveralApps` | The folder has several apps, such as a monorepo. Point `--context` at one of them. |
 | `NeedsBuildVariable` | The build needs the variable that `detail` names. Pass it with `--secret` and run the tool again. |
@@ -263,6 +263,7 @@ The tool enforces these limits itself:
 | Item | Limit |
 | --- | --- |
 | Model calls | 40 |
+| Time per model call, including retries | 10 minutes |
 | Failed builds during the agent conversation | 4 |
 | Time per build | 10 minutes |
 | Agent conversation time, excluding any preliminary `--previous` or `--review` build | 20 minutes |
