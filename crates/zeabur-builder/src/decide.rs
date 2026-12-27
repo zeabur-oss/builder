@@ -428,9 +428,24 @@ pub(crate) struct NextRun {
     pub(crate) cancel: Vec<String>,
 }
 
+/// Whether a person started a run of `remote` after the last run of `attempt`.
+///
+/// A run of another commit says nothing about `remote`: it can be a step back on purpose.
+fn built_by_hand(runs: &[BuildRun], remote: &str, attempt: Option<&str>) -> bool {
+    let last = runs
+        .iter()
+        .filter(|r| Some(r.spec.revision.as_str()) == attempt)
+        .map(creation_order)
+        .max();
+    runs.iter()
+        .filter(|r| sequence(r).is_none() && r.spec.revision == remote)
+        .any(|r| Some(creation_order(r)) > last)
+}
+
 /// Decides whether `remote` needs a build.
 ///
-/// Only the latest attempt suppresses a repeat, even on failure. A spec edit is the exception:
+/// Only the latest attempt suppresses a repeat, even on failure, and so does a newer run that a
+/// person started for the same commit. A spec edit is the exception:
 /// when the last run was created for another
 /// generation and no run in `runs` records this one, the commit builds again, as `Manual`. The
 /// check of `runs` matters because the cached `Build` can lag the status this reconciler wrote. A
@@ -456,7 +471,7 @@ pub(crate) fn next_run(
                 .map(|r| r.spec.revision.as_str())
         })
         .or(latest);
-    let new_commit = attempt != Some(remote);
+    let new_commit = attempt != Some(remote) && !built_by_hand(runs, remote, attempt);
     let spec_changed = last_run.is_some()
         && status.and_then(|s| s.last_run_generation) != build.metadata.generation
         && !runs

@@ -3202,6 +3202,40 @@ fn a_lost_update_advances_the_revision_but_a_deletion_does_not_rewind_it() {
 }
 
 #[test]
+fn a_run_started_by_hand_stands_for_its_own_commit_only() {
+    let mut automatic = run(
+        "automatic",
+        A,
+        Some(Phase::Succeeded),
+        "2026-10-22T07:00:00Z",
+    );
+    automatic
+        .annotations_mut()
+        .insert(annotations::RUN_SEQUENCE.to_owned(), "1".to_owned());
+    let by_hand = run("by-hand", B, None, "2026-10-22T07:01:00Z");
+    let build = build_with_status(&BuildStatus {
+        last_run_revision: Some(A.to_owned()),
+        last_run_generation: Some(1),
+        ..BuildStatus::default()
+    });
+    let runs = [automatic.clone(), by_hand];
+    assert_eq!(
+        next_run(&build, B, &runs, Trigger::Poll),
+        NextRun::default()
+    );
+    assert_eq!(
+        next_run(&build, A, &runs, Trigger::Poll),
+        NextRun::default()
+    );
+
+    let older = run("older", B, Some(Phase::Succeeded), "2026-10-22T06:00:00Z");
+    assert_eq!(
+        next_run(&build, B, &[older, automatic], Trigger::Poll).create,
+        Some(Trigger::Poll)
+    );
+}
+
+#[test]
 fn a_manual_run_with_no_owner_still_follows_its_build() {
     let manual = run("manual", A, None, "2026-10-22T07:00:00Z");
     assert!(belongs_to(&manual, &build()));
