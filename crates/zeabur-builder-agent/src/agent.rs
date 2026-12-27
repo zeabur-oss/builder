@@ -342,7 +342,15 @@ impl<B: TrialBuild> Agent<B> {
                         detail: e.to_string(),
                     };
                 }
-                Err(_) if left <= limit => continue,
+                Err(_) if left <= limit => {
+                    return Outcome::NeedsUser {
+                        reason: Reason::BudgetSpent,
+                        detail: format!(
+                            "The {} s run limit expired while waiting for the model. Check the model service and try again.",
+                            self.limits.per_run.as_secs()
+                        ),
+                    };
+                }
                 Err(_) => {
                     return Outcome::NeedsUser {
                         reason: Reason::ModelFailed,
@@ -440,7 +448,10 @@ impl<B: TrialBuild> Agent<B> {
         let Ok(attempt) = tokio::time::timeout(spent.time_left(&self.limits), build).await else {
             return Step::done(Outcome::NeedsUser {
                 reason: Reason::BudgetSpent,
-                detail: format!("ran for {} s", self.limits.per_run.as_secs()),
+                detail: format!(
+                    "The {} s run limit expired during a trial build. Check the build steps or supply a Dockerfile.",
+                    self.limits.per_run.as_secs()
+                ),
             });
         };
         let facts = &state.facts;
@@ -809,8 +820,8 @@ mod tests {
             run.outcome,
             Outcome::NeedsUser {
                 reason: Reason::BudgetSpent,
-                ..
-            }
+                detail
+            } if detail.contains("Dockerfile")
         ));
         assert_eq!(replay.requests.lock().unwrap().len(), 3);
     }
@@ -851,8 +862,8 @@ mod tests {
             run.outcome,
             Outcome::NeedsUser {
                 reason: Reason::BudgetSpent,
-                ..
-            }
+                detail
+            } if detail.contains("trial build")
         ));
     }
 

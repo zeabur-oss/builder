@@ -29,6 +29,8 @@
 //! [pkt-line]: https://git-scm.com/docs/protocol-common#_pkt_line_format
 //! [capabilities]: https://git-scm.com/docs/gitprotocol-capabilities#_symref
 
+use std::ops::ControlFlow;
+
 use thiserror::Error;
 
 use crate::is_commit_sha;
@@ -189,7 +191,8 @@ pub fn parse_advertisement(body: &[u8]) -> Result<Advertisement, GitError> {
             .filter(|(oid, _)| is_commit_sha(oid))
             .ok_or_else(|| GitError::RefLine(line.clone()))?;
         if let Some(tag) = name.strip_suffix("^{}") {
-            if let Some(r) = refs.iter_mut().find(|r| r.name == tag) {
+            // Git sends the peeled object just after its tag.
+            if let Some(r) = refs.iter_mut().rev().find(|r| r.name == tag) {
                 r.peeled = Some(oid.to_owned());
             }
             continue;
@@ -210,31 +213,33 @@ pub fn parse_advertisement(body: &[u8]) -> Result<Advertisement, GitError> {
     Ok(Advertisement::Refs(refs))
 }
 
-/// Where a version 0 advertisement read from a stream ends: its length up to and including the
-/// first flush, or `None` while more must be read. Over SSH the stream does not end by itself.
+/// Scan a version 0 advertisement from byte `at` (initially zero). Break after the first flush,
+/// or continue at the first incomplete packet when more bytes arrive.
 ///
 /// # Errors
 ///
 /// When the bytes so far are not pkt-lines, exceed [`MAX_RESPONSE_BYTES`], or carry an error.
-pub fn advertisement_end(body: &[u8]) -> Result<Option<usize>, GitError> {
-    let mut at = 0;
+pub fn advertisement_end(
+    body: &[u8],
+    mut at: usize,
+) -> Result<ControlFlow<usize, usize>, GitError> {
     loop {
         if at > MAX_RESPONSE_BYTES {
             return Err(GitError::TooLarge);
         }
         let Some(head) = body.get(at..at + 4) else {
-            return Ok(None);
+            return Ok(ControlFlow::Continue(at));
         };
         let len = std::str::from_utf8(head)
             .ok()
             .and_then(|hex| usize::from_str_radix(hex, 16).ok())
             .ok_or(GitError::PktLine)?;
         match len {
-            0 => return Ok(Some(at + 4)),
+            0 => return Ok(ControlFlow::Break(at + 4)),
             1..=3 => return Err(GitError::PktLine),
             _ => {
                 let Some(data) = body.get(at + 4..at + len) else {
-                    return Ok(None);
+                    return Ok(ControlFlow::Continue(at));
                 };
                 if let Some(message) = data.strip_prefix(b"ERR ") {
                     return Err(GitError::Server(text(message)));
@@ -370,10 +375,15 @@ mod tests {
         ]);
         let end = body.len();
         body.extend_from_slice(b"0009more");
-        assert_eq!(advertisement_end(&body), Ok(Some(end)));
-        for cut in [0, 3, 4, 20, end - 1] {
-            assert_eq!(advertisement_end(&body[..cut]), Ok(None), "{cut}");
+        let mut at = 0;
+        for cut in 0..end {
+            let ControlFlow::Continue(next) = advertisement_end(&body[..cut], at).unwrap() else {
+                panic!("early flush");
+            };
+            at = next;
         }
+        assert_eq!(&body[at..end], b"0000");
+        assert_eq!(advertisement_end(&body, at), Ok(ControlFlow::Break(end)));
         let Ok(Advertisement::Refs(refs)) = parse_advertisement(&body[..end]) else {
             panic!("not refs");
         };
@@ -381,11 +391,11 @@ mod tests {
 
         let denied = pkts(&["ERR access denied\n"]);
         assert_eq!(
-            advertisement_end(&denied),
+            advertisement_end(&denied, 0),
             Err(GitError::Server("access denied".to_owned()))
         );
-        assert_eq!(advertisement_end(b"00zz"), Err(GitError::PktLine));
-        assert_eq!(advertisement_end(b"0003"), Err(GitError::PktLine));
+        assert_eq!(advertisement_end(b"00zz", 0), Err(GitError::PktLine));
+        assert_eq!(advertisement_end(b"0003", 0), Err(GitError::PktLine));
     }
 
     #[test]
@@ -411,6 +421,8 @@ mod tests {
             &first,
             &format!("{A} refs/heads/main\n"),
             &format!("{B} refs/tags/v1\n"),
+            &format!("{A} refs/tags/v2\n"),
+            &format!("{B} refs/tags/v2^{{}}\n"),
             &format!("{C} refs/tags/v1^{{}}\n"),
             "0000",
         ]);
@@ -419,6 +431,7 @@ mod tests {
         };
         assert_eq!(sha("main", &refs), Ok(A.to_owned()));
         assert_eq!(sha("v1", &refs), Ok(C.to_owned()), "peeled");
+        assert_eq!(sha("v2", &refs), Ok(B.to_owned()));
         assert_eq!(sha("refs/tags/v1", &refs), Ok(C.to_owned()));
         assert_eq!(
             sha("dev", &refs),

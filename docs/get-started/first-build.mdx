@@ -39,6 +39,8 @@ This example omits `ref`, so it tracks the repository's default branch. Check `s
 
 Use `spec.env` to pass build variables. You can specify values directly or read them from keys in a Secret. Zeabur Builder passes these values to the build as BuildKit secrets.
 
+If a run fails with `InfraError` because a variable or the whole Job is too long, shorten the value to the limit in `status.message`, or move it to a Secret and use `spec.env[].valueFrom.secretKeyRef`. One environment entry, with its name, can have at most 128 KiB, also from a Secret.
+
 </Step>
 
 <Step>

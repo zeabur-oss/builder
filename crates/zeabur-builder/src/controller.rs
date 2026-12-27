@@ -1452,6 +1452,9 @@ async fn create_job(
     };
     match write::create_once(&Api::namespaced(ctx.client.clone(), namespace), &job).await {
         Ok(_) => Ok(Ok(())),
+        Err(kube::Error::Api(refusal)) if refusal.code == 413 => Ok(Err(
+            "The Job is too large. Shorten literal values in spec.env or reference Secret keys with valueFrom.".to_owned(),
+        )),
         Err(kube::Error::Api(refusal)) if refusal.is_invalid() => Ok(Err(refusal.message)),
         Err(e) => Err(e.into()),
     }

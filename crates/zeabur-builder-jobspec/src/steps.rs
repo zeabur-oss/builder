@@ -321,8 +321,10 @@ fn resolve<'a>(inputs: &RunInputs<'a>, context: &str) -> Resolved<'a> {
 /// # Errors
 ///
 /// When there is no tag, the revision does not fit the source, the repository URL is not one
-/// `fetch` may use, or an archive run has no namespace.
+/// `fetch` may use, an archive run has no namespace, or a literal variable is too long.
 pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
+    // Linux allows 32 pages per string. Allow for 4 KiB pages, the prefix, '=' and the NUL.
+    const MAX_STRING: usize = 32 * 4096;
     if inputs.tags.is_empty() {
         return Err(JobError::NoTags);
     }
@@ -335,6 +337,15 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
             return Err(JobError::Revision(revision.clone()));
         }
     };
+    for var in &inputs.build.spec.env {
+        let max = MAX_STRING.saturating_sub(SECRET_ENV_PREFIX.len() + var.name.len() + 2);
+        if var.value.as_ref().is_some_and(|value| value.len() > max) {
+            return Err(JobError::EnvTooLong {
+                name: var.name.clone(),
+                max,
+            });
+        }
+    }
     let context = context_path(inputs);
     let resolved = resolve(inputs, &context);
     let fetch = match &source.kind {

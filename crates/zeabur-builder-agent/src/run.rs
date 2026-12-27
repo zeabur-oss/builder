@@ -616,6 +616,31 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_run_reports_what_it_was_waiting_for() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let dir = Dir::new();
+        let repo = Repo::new(dir.path()).unwrap();
+        let limits = Limits {
+            per_run: std::time::Duration::from_millis(100),
+            ..Limits::default()
+        };
+        let (outcome, _) = plan(&repo, &Script::default(), None, limits, async || {
+            connect(
+                "anthropic",
+                "claude-opus-5-5",
+                Some(&url),
+                Some("test".to_owned()),
+            )
+            .await
+        })
+        .await;
+        assert!(matches!(outcome, Outcome::NeedsUser {
+            reason: Reason::BudgetSpent, detail
+        } if detail.contains("waiting for the model") && detail.contains("Check")));
+    }
+
+    #[tokio::test]
     async fn no_key_names_the_vendor_s_variable() {
         // Assumes `HYPERBOLIC_API_KEY` is unset: removing a variable needs `unsafe`.
         let Err(error) = connect("hyperbolic", "some-model", None, None).await else {

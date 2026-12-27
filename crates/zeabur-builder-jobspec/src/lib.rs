@@ -179,6 +179,14 @@ pub enum JobError {
     /// The `BuildRun`'s name does not fit the `job-name` label (63 characters).
     #[error("the BuildRun name `{0}` is longer than 63 characters")]
     Name(String),
+    /// A literal build variable is too long for the container environment.
+    #[error("Shorten the value of {name} in spec.env to at most {max} bytes.")]
+    EnvTooLong {
+        /// The build variable.
+        name: String,
+        /// Bytes available for its value.
+        max: usize,
+    },
     /// No tag to push.
     #[error("no tags to push")]
     NoTags,
@@ -195,7 +203,8 @@ pub enum JobError {
 /// # Errors
 ///
 /// When the `BuildRun` lacks metadata or has a name too long for a Job, the revision does not fit
-/// the source, or the repository URL is not one `fetch` may use.
+/// the source, the repository URL is not one `fetch` may use, or a literal build variable is
+/// too long for the container environment.
 pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
     let meta = &inputs.build_run.metadata;
     let name = meta.name.as_deref().ok_or(JobError::Metadata("name"))?;
