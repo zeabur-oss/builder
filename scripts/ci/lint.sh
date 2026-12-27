@@ -17,7 +17,7 @@ static() {
   ./scripts/ci/patterns.sh
   ./scripts/ci/package-tags.sh
   ./scripts/ci/examples.sh
-  jactionlint
+  arbitre
   bun install --frozen-lockfile
   node_modules/.bin/zeabur-oss-levels
   ./scripts/check-chart.sh

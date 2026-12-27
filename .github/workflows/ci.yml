@@ -36,12 +36,12 @@ jobs:
           persist-credentials: false
           fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
       - name: Set up Nix
-        uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           rust-cache: true
       - name: Check release dependencies
         if: github.head_ref == 'release/next' || github.event_name == 'merge_group'
-        uses: zeabur-oss/.github/actions/release-check@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        uses: zeabur-oss/.github/actions/release-check@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
       - parallel:
           - name: Static checks
             run: nix develop -c scripts/ci/lint.sh static
@@ -58,11 +58,11 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Nix
-        uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           rust-cache: true
       - name: Test
-        uses: zeabur-oss/.github/actions/ci-test@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        uses: zeabur-oss/.github/actions/ci-test@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
 
   kubernetes:
     if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -79,7 +79,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Set up Nix
-        uses: zeabur-oss/.github/actions/ci-setup@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           rust-cache: true
       - parallel:
@@ -122,6 +122,6 @@ jobs:
       actions: read
     steps:
       - name: Report failed jobs
-        uses: zeabur-oss/.github/actions/ci-result@8a393f247724d5b6c1d1b42b779e39765f2d7a59 # main
+        uses: zeabur-oss/.github/actions/ci-result@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           results: ${{ toJSON(needs) }}

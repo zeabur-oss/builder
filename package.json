@@ -1,7 +1,7 @@
 {
   "private": true,
   "dependencies": {
-    "@zeabur-oss/release": "github:zeabur-oss/.github#8a393f247724d5b6c1d1b42b779e39765f2d7a59"
+    "@zeabur-oss/release": "github:zeabur-oss/.github#0a44550c8505667011a18ed5b763e1dbfa08da44"
   },
   "devDependencies": {
     "@types/bun": "^1.4.4"
