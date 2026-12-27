@@ -46,7 +46,9 @@ jobs:
 
 Builder 先找儲存庫根目錄的 `Dockerfile`，找不到就用 Railpack。兩者都不會呼叫模型。需要 AI 協助撰寫 Dockerfile 時，請看[用 GitHub Actions 執行 AI 建置器](./agent.mdx)。
 
-預設建置 Linux x86-64 映像檔。主機是 ARM64 時，在 `uses` 下方以相同縮排加入 `with: { architecture: arm64 }`。同一個套件請選一種架構，後一次發佈會覆寫相同的標籤。
+預設建置 Linux x86-64 映像檔。主機是 ARM64 時，在 `uses` 下方以相同縮排加入 `with: { architecture: arm64 }`。同一個套件請選一種架構。
+
+映像檔會依序發佈，`latest` 一律是最新的那個。預設分支有新的 commit 之後，要再發佈一次請執行新的工作流程。重新執行舊的那次會失敗，以免舊映像檔蓋掉新的。
 
 ## 只在指定檔案變更時建置
 

@@ -46,7 +46,9 @@ jobs:
 
 Builder 先查找仓库根目录的 `Dockerfile`，找不到就用 Railpack。两者都不会调用模型。需要 AI 协助编写 Dockerfile 时，参阅[在 GitHub Actions 中运行 AI 构建器](./agent.mdx)。
 
-默认构建 Linux x86-64 镜像。服务器是 ARM64 时，在 `uses` 下方以相同缩进添加 `with: { architecture: arm64 }`。同一个软件包请选择一种架构，后一次发布会覆盖相同标签。
+默认构建 Linux x86-64 镜像。服务器是 ARM64 时，在 `uses` 下方以相同缩进添加 `with: { architecture: arm64 }`。同一个软件包请选择一种架构。
+
+镜像会依次发布，`latest` 始终是最新的一个。默认分支有了新提交之后，要再次发布请发起新的运行。重新运行旧的那次会报错，以免旧镜像盖掉新镜像。
 
 ## 只在指定文件变更时构建
 

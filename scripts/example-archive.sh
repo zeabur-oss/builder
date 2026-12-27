@@ -10,6 +10,8 @@
 # Environment: A and B (team-a, team-b), TIMEOUT (600).
 set -euo pipefail
 
+root="$(cd "$(dirname "$0")/.." && pwd)"
+source "$root/scripts/lib.sh"
 context="${1:?usage: example-archive.sh <context>}"
 a="${A:-team-a}"
 b="${B:-team-b}"
@@ -120,17 +122,11 @@ build "$b" app "$archive" | k apply -f - >/dev/null
 
 echo "== builds"
 wait_for() { # $1 = namespace, $2 = name; prints the image, or the failed run's reason and message
-  local deadline=$(($(date +%s) + timeout)) image failed
+  local deadline=$(($(date +%s) + timeout)) result
   while (($(date +%s) < deadline)); do
-    image=$(k -n "$1" get build "$2" -o jsonpath='{.status.latestImage}')
-    if [[ -n $image ]]; then
-      echo "image $image"
-      return
-    fi
-    failed=$(k -n "$1" get buildrun -l "builder.zeabur.com/build=$2" \
-      -o jsonpath='{range .items[?(@.status.phase=="Failed")]}{.status.reason}{": "}{.status.message}{"\n"}{end}')
-    if [[ -n $failed ]]; then
-      echo "failed $failed"
+    result=$(build_result "$1" "$2" "" "$digest") || return 1
+    if [[ -n $result ]]; then
+      echo "$result"
       return
     fi
     sleep 5
@@ -141,8 +137,6 @@ wait_for() { # $1 = namespace, $2 = name; prints the image, or the failed run's 
 result=$(wait_for "$a" app)
 if [[ $result == image* ]]; then
   ok "$a/app builds its own archive: ${result#image }"
-  revision=$(k -n "$a" get buildrun -l builder.zeabur.com/build=app -o jsonpath='{.items[0].spec.revision}')
-  if [[ $revision == "$digest" ]]; then ok "the BuildRun records the digest"; else wrong "the BuildRun records $revision"; fi
 else
   wrong "$a/app: $result"
   k -n "$a" logs -l builder.zeabur.com/build=app --all-containers --tail 20 || true
@@ -171,11 +165,24 @@ check() {
 }
 status() { # $1 = path below /v2/
   # shellcheck disable=SC2016 # expanded in the Pod
-  check sh -c 'curl -s -o /dev/null -w "%{http_code}" -H "$AUTH" "$BASE/v2/$0"' "$1"
+  check sh -c 'curl -sS --max-time 15 -o /dev/null -w "%{http_code}" -H "$AUTH" "$BASE/v2/$0"' "$1"
 }
-tagged() { # $1 = repository; succeeds when it has a tag. Zot answers [] or 404 for none.
+tags() { # Zot returns 404 or an empty list for a repository without tags.
+  local reply code
   # shellcheck disable=SC2016 # expanded in the Pod
-  check sh -c 'curl -s -H "$AUTH" "$BASE/v2/$0/tags/list"' "$1" | jq -e '.tags | length > 0' >/dev/null
+  reply=$(check sh -c 'curl -sS --max-time 15 -w "\n%{http_code}" -H "$AUTH" "$BASE/v2/$0/tags/list"' "$1") || {
+    echo "cannot list tags for $1: registry request failed" >&2
+    return 1
+  }
+  code=${reply##*$'\n'}
+  case $code in
+    404) echo missing ;;
+    200)
+      jq -er 'select(.tags | type == "array") | if .tags == [] then "missing" else "present" end' \
+        <<<"${reply%$'\n'*}" || { echo "cannot list tags for $1: invalid tag list" >&2; return 1; }
+      ;;
+    *) echo "cannot list tags for $1: HTTP $code" >&2; return 1 ;;
+  esac
 }
 
 # An image someone pushed to a path of the Build layout, before any Build of that name.
@@ -209,15 +216,29 @@ k -n "$a" wait build/handmade --timeout 60s --for=jsonpath='{.status.observedGen
 k -n "$a" delete build handmade >/dev/null
 k -n "$a" delete build app >/dev/null
 deadline=$(($(date +%s) + 120))
-while (($(date +%s) < deadline)); do
-  tagged "$a/app" || tagged "$a/app/source" || break
-  sleep 3
-done
 for repository in "$a/app" "$a/app/source"; do
-  if tagged "$repository"; then wrong "$repository has tags after deleting $a/app"; else ok "deleting $a/app deletes $repository"; fi
+  while :; do
+    state=$(tags "$repository")
+    if [[ $state == missing ]]; then
+      ok "deleting $a/app deletes $repository"
+      break
+    fi
+    if (($(date +%s) >= deadline)); then
+      wrong "$repository has tags after deleting $a/app"
+      break
+    fi
+    sleep 3
+  done
 done
-code=$(status "$a/handmade/manifests/1")
-if [[ $code == 200 ]]; then ok "$a/handmade, pushed by hand, stays"; else wrong "$a/handmade after its Build came and went: $code"; fi
+code=$(status "$a/handmade/manifests/1") || {
+  echo "cannot check $a/handmade: registry request failed" >&2
+  exit 1
+}
+case $code in
+  200) ok "$a/handmade, pushed by hand, stays" ;;
+  404) wrong "$a/handmade: missing tag 1" ;;
+  *) wrong "cannot check $a/handmade: HTTP $code" ;;
+esac
 
 if ((failures)); then
   echo "$failures checks failed" >&2
