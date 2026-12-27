@@ -39,6 +39,7 @@ enum Fault {
     Refuse,
     /// It is answered with a 422, as when an admission policy denies it.
     Invalid,
+    TooLarge,
     /// Another object of the name takes the place of the stored one just before it.
     Replace,
 }
@@ -114,6 +115,7 @@ impl Cluster {
             .take_if(|(m, end, _)| m == method && path.ends_with(end.as_str()));
         match fault {
             Some((.., Fault::Refuse)) => return failure(500, "InternalError"),
+            Some((.., Fault::TooLarge)) => return failure(413, "RequestEntityTooLarge"),
             Some((.., Fault::Invalid)) => return failure(422, "Invalid"),
             Some((.., Fault::Replace)) => {
                 if let Some(object) = self.objects.get_mut(path) {
@@ -682,7 +684,7 @@ async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
 }
 
 #[tokio::test]
-async fn a_job_the_admission_policy_denies_ends_with_the_servers_message() {
+async fn a_job_the_api_refuses_permanently_ends_with_a_message() {
     let world = World::in_memory().await;
     let job: Job = serde_json::from_value(json!({
         "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": NAME},
@@ -694,6 +696,12 @@ async fn a_job_the_admission_policy_denies_ends_with_the_servers_message() {
         .await
         .unwrap();
     assert_eq!(denied, Err("Invalid".to_owned()));
+
+    world.fault(Method::POST, "/jobs", Fault::TooLarge);
+    let oversized = create_job(&world.ctx, &world.namespace, made.clone()).await;
+    assert!(
+        matches!(oversized, Ok(Err(message)) if message.contains("spec.env") && message.contains("Secret"))
+    );
 
     world.fault(Method::POST, "/jobs", Fault::Refuse);
     assert!(

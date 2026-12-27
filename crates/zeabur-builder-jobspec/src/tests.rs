@@ -916,6 +916,37 @@ fn a_memory_request_never_exceeds_the_limit() {
 }
 
 #[test]
+fn a_literal_must_fit_the_build_environment() {
+    let run = build_run();
+    let builder = railpack();
+    let tags = ["main".to_owned()];
+    let render = |value| {
+        let env = BuildEnvVar {
+            name: "K".to_owned(),
+            value: Some(value),
+            value_from: None,
+        };
+        let build = build("https://git.example/acme/app", None, vec![env]);
+        job(&inputs(
+            &run,
+            &build,
+            "railpack",
+            &builder,
+            &tags,
+            GitAuth::Anonymous,
+        ))
+    };
+    let mut value = "𝕏".repeat(32764);
+    value.push_str("abc");
+    assert!(render(value.clone()).is_ok());
+    value.push('d');
+    assert_eq!(
+        render(value).err().map(|e| e.to_string()),
+        Some("Shorten the value of K in spec.env to at most 131059 bytes.".to_owned())
+    );
+}
+
+#[test]
 fn the_largest_build_fits_its_pod() {
     // A 4-byte character stays 4 bytes in JSON, a quote or a backslash becomes 2, and a control
     // character becomes 6 (`\u0001`).

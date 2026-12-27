@@ -5,6 +5,7 @@
 //! its flush, answers with a flush of its own (it wants nothing) and disconnects. Ed25519 and
 //! ECDSA keys only, for the host and the client: RSA would need the `rsa` crate.
 
+use std::ops::ControlFlow;
 use std::str::FromStr as _;
 use std::sync::Arc;
 use std::time::Duration;
@@ -182,6 +183,7 @@ async fn read_advertisement(
         .await
         .map_err(|e| transport(&e))?;
     let mut out = Vec::new();
+    let mut at = 0;
     let mut stderr = Vec::new();
     let mut exit = None;
     while let Some(message) = channel.wait().await {
@@ -192,17 +194,20 @@ async fn read_advertisement(
         match message {
             ChannelMsg::Data { data } => {
                 out.extend_from_slice(&data);
-                if let Some(end) = git::advertisement_end(&out)? {
-                    out.truncate(end);
-                    // A flush instead of `want` lines: the server ends without sending a pack.
-                    channel
-                        .data_bytes(&b"0000"[..])
-                        .await
-                        .map_err(|e| transport(&e))?;
-                    if let Err(e) = channel.eof().await {
-                        tracing::debug!(error = %e, "SSH channel already closed");
+                match git::advertisement_end(&out, at)? {
+                    ControlFlow::Continue(next) => at = next,
+                    ControlFlow::Break(end) => {
+                        out.truncate(end);
+                        // A flush instead of `want` lines: the server ends without sending a pack.
+                        channel
+                            .data_bytes(&b"0000"[..])
+                            .await
+                            .map_err(|e| transport(&e))?;
+                        if let Err(e) = channel.eof().await {
+                            tracing::debug!(error = %e, "SSH channel already closed");
+                        }
+                        return Ok(out);
                     }
-                    return Ok(out);
                 }
             }
             ChannelMsg::ExtendedData { data, .. } => {

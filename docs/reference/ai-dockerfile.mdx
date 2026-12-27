@@ -269,6 +269,8 @@ The tool enforces these limits itself:
 | Input tokens | 1,000,000 |
 | Conversation size | 200 KiB |
 
+Each model reply uses one turn, including a reply without a tool call, a retry after a failed build and the final `finish` reply. A successful trial build still needs `finish`. The clock runs while the tool waits for the model or runs a trial build. If time runs out, check `detail` to see which step was in progress.
+
 ## What the model can read
 
 The model reads the repository at `--context` with tools that list, read and search files. It cannot read files outside that folder. What it reads is sent to the model's vendor, so before you run the tool, check that the repository holds nothing you cannot send.
