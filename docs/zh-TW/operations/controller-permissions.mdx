@@ -39,11 +39,11 @@ kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-n
   --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
 ```
 
-ClusterRole 的名稱是 `<release>-zeabur-builder-namespace`；指令使用安裝指南中的 release 名稱 `builder` 和 Namespace `builder-system`。在沒有這個 RoleBinding 的 Namespace 裡，建置會以 `InfraError` 失敗，訊息會寫出控制器在那裡缺少的權限、kube-apiserver 的拒絕訊息，以及要綁定的 ClusterRole。如果 Build 指定了 Git 憑證的 Secret，Build 的 `SourceReady` 狀況會顯示 kube-apiserver 的拒絕訊息，例如 `secrets "git-token" is forbidden`。
+ClusterRole 的名稱是 `<release>-zeabur-builder-namespace`，標籤 `builder.zeabur.com/controller-namespace` 的值是控制器所在的 Namespace。指令使用安裝指南中的 release 名稱 `builder` 和 Namespace `builder-system`。在沒有這個 RoleBinding 的 Namespace 裡，建置會以 `NamespaceNotAllowed` 失敗，訊息會寫出控制器在那裡缺少的權限、kube-apiserver 的拒絕訊息，以及要綁定的 ClusterRole。如果 Build 指定了 Git 憑證的 Secret，或在等上傳，Build 的 `SourceReady` 狀況會有同樣的原因和訊息。
 
-## 兩個 ValidatingAdmissionPolicy 的限制
+## ValidatingAdmissionPolicy 的限制
 
-Helm chart 的兩項政策會檢查控制器的 ServiceAccount 送出的建立和更新請求。容器規則也適用於初始化容器。
+Helm chart 的政策會檢查控制器的 ServiceAccount 送出的建立和更新請求。容器規則也適用於初始化容器。
 
 ### Job 政策
 
@@ -67,9 +67,13 @@ Helm chart 的兩項政策會檢查控制器的 ServiceAccount 送出的建立�
 - Pod 範本裡直接宣告的磁碟區只能是 emptyDir、Secret 和 ConfigMap。持久化快取的磁碟區則由 `volumeClaimTemplates` 另行建立。
 - ServiceAccount 名稱只能填 `default` 或省略。Pod 必須設定 `automountServiceAccountToken: false`。
 
+### Secret 政策
+
+`<release>-zeabur-builder-secrets` 不允許類型為 `kubernetes.io/service-account-token` 的 Secret。
+
 ## 政策擋不住的事
 
-兩項政策都不檢查 Secret 的內容。Job 可以掛載所在 Namespace 中的任何 Secret。Job 政策不檢查 ServiceAccount 名稱，也不確認 API 伺服器是否接受權杖的 audience。
+這些政策都不檢查 Secret 的內容。Job 可以掛載所在 Namespace 中的任何 Secret。Job 政策不檢查 ServiceAccount 名稱，也不確認 API 伺服器是否接受權杖的 audience。
 
 ## 檢視與編輯政策
 

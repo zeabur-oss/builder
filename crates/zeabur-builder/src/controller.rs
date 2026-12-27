@@ -655,7 +655,23 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         runs.retain(|r| r.metadata.name.as_deref() != Some(old.as_str()));
     }
 
-    answer_upload_request(&ctx, &build, &mut status, at).await?;
+    match answer_upload_request(&ctx, &build, &mut status, at).await {
+        Err(ControllerError::Kube(kube::Error::Api(refusal))) => {
+            let Some(message) = not_allowed(&ctx, &namespace, &refusal).await? else {
+                return Err(kube::Error::Api(refusal).into());
+            };
+            decide::set_condition(
+                &mut status.conditions,
+                ConditionType::SourceReady,
+                ConditionStatus::False,
+                ConditionReason::NamespaceNotAllowed,
+                &message,
+                at,
+                generation,
+            );
+        }
+        answered => answered?,
+    }
     decide::summarise(&mut status, &runs, at, generation);
     status.observed_generation = generation;
     let unchanged = build.status.as_ref().is_some_and(|old| {
@@ -777,20 +793,51 @@ async fn git_credentials(
     let namespace = build.namespace().unwrap_or_default();
     let secret = Api::<Secret>::namespaced(ctx.client.clone(), &namespace)
         .get_opt(name)
-        .await
-        .map_err(|e| {
-            Refusal::new(
-                ConditionReason::CredentialsUnreadable,
-                format!("Secret `{name}`: {e}"),
-            )
-        })?
-        .ok_or_else(|| {
-            Refusal::new(
-                ConditionReason::CredentialsMissing,
-                format!("no Secret `{name}` in `{namespace}`"),
-            )
-        })?;
+        .await;
+    let secret = match secret {
+        Ok(secret) => secret,
+        Err(e) => return Err(unreadable(ctx, &namespace, name, &e).await),
+    };
+    let secret = secret.ok_or_else(|| {
+        Refusal::new(
+            ConditionReason::CredentialsMissing,
+            format!("no Secret `{name}` in `{namespace}`"),
+        )
+    })?;
     GitCredentials::from_secret(name, &secret).map(Some)
+}
+
+/// Why kube-apiserver refused a request in `namespace`, when the controller lacks a right of its
+/// namespace role there. Any other refusal, such as a `ResourceQuota`, is `None`.
+async fn not_allowed(
+    ctx: &Context,
+    namespace: &str,
+    refusal: &kube::core::Status,
+) -> Result<Option<String>, kube::Error> {
+    if refusal.code != 403 {
+        return Ok(None);
+    }
+    let missing = rights::missing(&ctx.client, namespace).await?;
+    let role = ctx.settings.namespace_role.as_deref();
+    Ok((!missing.is_empty()).then(|| rights::unbound(namespace, &missing, &refusal.message, role)))
+}
+
+/// Why the Git Secret `name` could not be read.
+async fn unreadable(
+    ctx: &Context,
+    namespace: &str,
+    name: &str,
+    error: &kube::Error,
+) -> Refusal<ConditionReason> {
+    if let kube::Error::Api(refusal) = error
+        && let Ok(Some(message)) = not_allowed(ctx, namespace, refusal).await
+    {
+        return Refusal::new(ConditionReason::NamespaceNotAllowed, message);
+    }
+    Refusal::new(
+        ConditionReason::CredentialsUnreadable,
+        format!("Secret `{name}`: {error}"),
+    )
 }
 
 /// The plain Git credentials the Job mounts; a `githubApp` source gets its token later.
@@ -1329,25 +1376,17 @@ fn run_failed(reason: Reason, message: String) -> BuildRunStatus {
 }
 
 /// A run that kube-apiserver refused in its namespace fails when the controller lacks a right of
-/// its namespace role there, with a message that names the `ClusterRole` to bind. Any other
-/// refusal, such as a `ResourceQuota`, is retried.
+/// its namespace role there. Any other refusal is retried.
 async fn refused_by_rbac(
     ctx: &Context,
     run: &BuildRun,
     namespace: &str,
     refusal: Box<kube::core::Status>,
 ) -> Result<Action, ControllerError> {
-    let missing = rights::missing(&ctx.client, namespace).await?;
-    if missing.is_empty() {
-        return Err(kube::Error::Api(refusal).into());
+    match not_allowed(ctx, namespace, &refusal).await? {
+        Some(message) => finish(ctx, run, run_failed(Reason::NamespaceNotAllowed, message)).await,
+        None => Err(kube::Error::Api(refusal).into()),
     }
-    let message = rights::unbound(
-        namespace,
-        &missing,
-        &refusal.message,
-        ctx.settings.namespace_role.as_deref(),
-    );
-    finish(ctx, run, run_failed(Reason::InfraError, message)).await
 }
 
 /// [`pending`] with the reason and message of a refusal.
@@ -1709,6 +1748,12 @@ async fn start(
             message,
         }) => {
             return pending(ctx, run, status, Reason::InfraError, message).await;
+        }
+        Err(Refusal {
+            reason: ConditionReason::NamespaceNotAllowed,
+            message,
+        }) => {
+            return finish(ctx, run, run_failed(Reason::NamespaceNotAllowed, message)).await;
         }
         Err(Refusal { message, .. }) => {
             return finish(ctx, run, run_failed(Reason::SourceFailed, message)).await;

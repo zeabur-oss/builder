@@ -39,11 +39,11 @@ kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-n
   --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
 ```
 
-The ClusterRole is named `<release>-zeabur-builder-namespace`; the command uses the release name `builder` and the Namespace `builder-system` of the install guide. In a Namespace without the RoleBinding, a build fails with `InfraError`. Its message names the rights the controller lacks there, kube-apiserver's refusal and the ClusterRole to bind. If the Build names a Git credentials Secret, the Build's `SourceReady` condition shows kube-apiserver's refusal, such as `secrets "git-token" is forbidden`.
+The ClusterRole is named `<release>-zeabur-builder-namespace` and has the label `builder.zeabur.com/controller-namespace`, whose value is the controller's Namespace. The command uses the release name `builder` and the Namespace `builder-system` of the install guide. In a Namespace without the RoleBinding, a build fails with `NamespaceNotAllowed`. Its message names the rights the controller lacks there, kube-apiserver's refusal and the ClusterRole to bind. If the Build names a Git credentials Secret or waits for an upload, the Build's `SourceReady` condition has the same reason and message.
 
-## Limits of the two ValidatingAdmissionPolicies
+## Limits of the ValidatingAdmissionPolicies
 
-The chart's two policies check create and update requests from the controller's ServiceAccount. Container rules also apply to init containers.
+The chart's policies check create and update requests from the controller's ServiceAccount. Container rules also apply to init containers.
 
 ### Job policy
 
@@ -67,9 +67,13 @@ The chart's two policies check create and update requests from the controller's 
 - Volumes declared in the Pod template are limited to emptyDir, Secret, and ConfigMap. The persistent cache uses a separate `volumeClaimTemplates` entry.
 - Use the `default` ServiceAccount or omit its name. Set `automountServiceAccountToken: false`.
 
+### Secret policy
+
+`<release>-zeabur-builder-secrets` denies Secrets of type `kubernetes.io/service-account-token`.
+
 ## What the policies don't block
 
-Neither policy checks Secret contents. A Job can mount any Secret in its Namespace. The Job policy checks neither the ServiceAccount name nor whether the API server accepts a token's audience.
+No policy checks Secret contents. A Job can mount any Secret in its Namespace. The Job policy checks neither the ServiceAccount name nor whether the API server accepts a token's audience.
 
 ## View and edit policies
 

@@ -144,9 +144,9 @@ cluster_failure_context() {
 }
 
 # A Build in a namespace that has no RoleBinding of the controller's namespace role fails, and its
-# message names the binding to create.
+# status says so and names the binding to create.
 unbound_namespace() {
-  local ns=team-unbound run message
+  local ns=team-unbound run reason message
   kubectl create namespace "$ns" --dry-run=client -o yaml | kubectl apply -f - >/dev/null
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: builder.zeabur.com/v1alpha1
@@ -161,11 +161,39 @@ EOF
     return 1
   run=$(kubectl -n "$ns" get build/whoami -o jsonpath='{.status.lastBuildRunRef}') &&
     kubectl -n "$ns" wait "buildrun/$run" --timeout 300s --for 'jsonpath={.status.phase}=Failed' &&
+    reason=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.reason}') &&
     message=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.message}') ||
     return 1
-  echo "$ns: $message"
+  echo "$ns: $reason: $message"
+  [[ $reason == NamespaceNotAllowed ]] ||
+    { echo "the reason is not NamespaceNotAllowed" >&2; return 1; }
   [[ $message == *builder-zeabur-builder-namespace* ]] ||
     { echo "the message does not name the ClusterRole to bind" >&2; return 1; }
+
+  # A Git Secret and an upload token are refused before there is a BuildRun.
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: v1
+kind: Secret
+metadata: {name: git-token, namespace: $ns}
+stringData: {username: probe, password: probe}
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata: {name: private, namespace: $ns}
+spec:
+  source: {type: git, git: {url: https://github.com/traefik/whoami, credentialsRef: {name: git-token}}}
+  builderRef: dockerfile
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata: {name: uploaded, namespace: $ns, annotations: {builder.zeabur.com/upload-token-request: up-1}}
+spec:
+  source: {type: archive}
+  builderRef: dockerfile
+EOF
+  kubectl -n "$ns" wait build/private build/uploaded --timeout 120s \
+    --for 'jsonpath={.status.conditions[?(@.type=="SourceReady")].reason}=NamespaceNotAllowed' ||
+    { kubectl -n "$ns" get builds -o jsonpath='{.items[*].status.conditions}' >&2; return 1; }
 }
 
 tag="${ZEABUR_CI_IMAGE_TAG:-ci}"
