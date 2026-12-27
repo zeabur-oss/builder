@@ -595,8 +595,23 @@ fn admission(
     limit: u32,
     cluster: u32,
 ) -> Result<(), Refusal<Reason>> {
+    admit_with_turns(runs, run, limit, cluster, &Turns::new())
+}
+
+fn admit_with_turns(
+    runs: &[BuildRun],
+    run: &BuildRun,
+    limit: u32,
+    cluster: u32,
+    recent: &Turns,
+) -> Result<(), Refusal<Reason>> {
+    let unfinished: Vec<_> = runs
+        .iter()
+        .filter(|r| !is_finished(phase(r)))
+        .cloned()
+        .collect();
     super::admission(
-        &contenders(runs, run),
+        &contenders(&unfinished, run, runs.iter(), recent),
         run.metadata.namespace.as_deref().unwrap_or_default(),
         limit,
         cluster,
@@ -614,7 +629,7 @@ fn a_full_namespace_cannot_reserve_the_last_cluster_slot() {
     let reserved = started("a", "reserved", "2026-10-22T07:02:00Z");
     assert!(admission(std::slice::from_ref(&second), &reserved, 1, 1).is_ok());
     let runs = [first, second.clone()];
-    let counts = contenders(&runs, &next);
+    let counts = contenders(&runs, &next, runs.iter(), &Turns::new());
     assert!(super::admission(&counts, "b", 1, 2, &BTreeMap::from([("a", 1)])).is_ok());
     assert!(super::admission(&counts, "b", 1, 2, &BTreeMap::from([("a", 2)])).is_err());
     assert!(admission(&runs, &next, 1, 1).is_err());
@@ -2928,4 +2943,164 @@ fn newest_attempt_controls_ready_independently_of_the_artifact() {
         Some(format!("r/team-a/api:old@{DIGEST}"))
     );
     assert_eq!(notify_due(&build, &runs).unwrap().spec.revision, A);
+}
+
+#[test]
+fn ten_older_runs_leave_the_second_slot_to_the_other_namespace() {
+    let mut runs: Vec<_> = (0..10)
+        .map(|i| waiting("team-a", &format!("a-{i}"), "2026-10-22T07:00:00Z"))
+        .collect();
+    let b = waiting("team-b", "b", "2026-10-22T07:00:01Z");
+    runs.push(b.clone());
+    assert!(admission(&runs, &runs[0], 1, 1).is_ok());
+    let first = runs[0].status.as_mut().unwrap();
+    first.phase = Some(Phase::Failed);
+    first.start_time = Some(now());
+    first.job_ref = Some("a-0".to_owned());
+    assert!(admission(&runs, &b, 1, 1).is_ok());
+    assert!(admission(&runs, &runs[1], 1, 1).is_err());
+}
+
+#[test]
+fn the_message_counts_turns_and_skips_full_namespaces() {
+    let runs = [
+        waiting("a", "a1", "2026-10-22T07:00:00Z"),
+        waiting("a", "a2", "2026-10-22T07:01:00Z"),
+        waiting("b", "b1", "2026-10-22T07:02:00Z"),
+        waiting("c", "c1", "2026-10-22T07:03:00Z"),
+        started("d", "d0", "2026-10-22T06:00:00Z"),
+        waiting("d", "d1", "2026-10-22T06:00:00Z"),
+    ];
+    let err = admission(&runs, &runs[1], 2, 2).unwrap_err();
+    assert_eq!(
+        err.message,
+        "1 of the cluster's 2 builds are running, 3 wait ahead"
+    );
+}
+
+#[test]
+fn a_returned_slot_goes_behind_its_own_namespace() {
+    let back = given_back("a", "old", "2026-10-22T07:00:00Z");
+    let next = waiting("a", "new", "2026-10-22T07:10:00Z");
+    assert!(admission(std::slice::from_ref(&back), &next, 1, 1).is_ok());
+    assert!(admission(&[next], &back, 1, 1).is_err());
+
+    let other = waiting("b", "other", "2026-10-22T07:05:00Z");
+    let recent = Turns::from([
+        ("a".to_owned(), ts("2026-10-22T07:20:00Z")),
+        ("b".to_owned(), now()),
+    ]);
+    assert!(admit_with_turns(&[other], &back, 1, 1, &recent).is_ok());
+}
+
+#[test]
+fn a_run_ahead_that_makes_no_progress_keeps_only_one_slot() {
+    let a = waiting("a", "a2", "2026-10-22T07:00:00Z");
+    let b = waiting("b", "b1", "2026-10-22T07:01:00Z");
+    let recent = Turns::from([("a".to_owned(), now())]);
+    let runs = [a, b];
+    assert!(admit_with_turns(&runs, &runs[0], 2, 1, &recent).is_err());
+    assert!(admit_with_turns(&runs, &runs[1], 2, 1, &recent).is_ok());
+    assert!(admit_with_turns(&runs, &runs[0], 2, 2, &recent).is_ok());
+}
+
+#[test]
+fn pruning_does_not_reset_turns() {
+    for limits in [[0, 0, 0], [1, 1, 1], [2, 2, 2], [0, 1, 2]] {
+        let mut runs = Vec::new();
+        for (ns, at) in [("a", "07:00"), ("b", "07:10"), ("c", "07:20")] {
+            for i in 0..4 {
+                runs.push(waiting(
+                    ns,
+                    &format!("{ns}-{i:03}"),
+                    &format!("2026-10-22T{at}:00Z"),
+                ));
+            }
+        }
+        let mut recent = Turns::new();
+        for round in 0..120 {
+            let winners: Vec<_> = runs
+                .iter()
+                .enumerate()
+                .filter(|(_, r)| queued(r) && admit_with_turns(&runs, r, 1, 1, &recent).is_ok())
+                .map(|(i, _)| i)
+                .collect();
+            let [winner] = winners.as_slice() else {
+                panic!("expected one winner")
+            };
+            let run = &mut runs[*winner];
+            let ns = run.namespace().unwrap();
+            assert_eq!(
+                ns,
+                ["a", "b", "c"][round % 3],
+                "round {round}, limits {limits:?}"
+            );
+            let at = now() + SignedDuration::from_secs(i64::try_from(round).unwrap());
+            recent.insert(ns.clone(), at);
+            let name = run.name_any();
+            let status = run.status.as_mut().unwrap();
+            status.job_ref = Some(name.clone());
+            status.start_time = Some(at);
+            status.phase = Some(Phase::Failed);
+            status.completion_time = Some(at);
+            runs.push(waiting(
+                &ns,
+                &format!("{ns}-{:03}", round + 4),
+                &at.to_string(),
+            ));
+            let local: Vec<_> = runs
+                .iter()
+                .filter(|r| r.metadata.namespace.as_ref() == Some(&ns))
+                .cloned()
+                .collect();
+            let limit = limits[round % 3];
+            let remove = prune(&local, limit, Some(1));
+            if limit == 0 {
+                assert!(remove.contains(&name));
+            }
+            runs.retain(|r| !remove.contains(&r.name_any()));
+            if round == 0 && limit == 0 {
+                // Without the grant, the same queue looks like a first turn for A.
+                assert!(admission(&runs, &runs[0], 1, 1).is_ok());
+                assert!(admit_with_turns(&runs, &runs[0], 1, 1, &recent).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn long_namespaces_keep_their_full_repository_path() {
+    for suffix in ["a", "b"] {
+        let ns = format!("{}{suffix}", "n".repeat(62));
+        let mut build = build();
+        build.metadata.namespace = Some(ns.clone());
+        let registry = "registry:5000/builds/";
+        let owned = owned(&build, registry).unwrap();
+        assert_eq!(owned.source, format!("builds/{ns}/api/source"));
+        assert_eq!(
+            image(&build, registry),
+            format!("{}/{}", owned.host, owned.image.unwrap())
+        );
+    }
+}
+
+#[test]
+fn the_last_start_decides_the_turn_even_if_jobs_finish_out_of_order() {
+    let mut runs = [
+        waiting("a", "a1", "2026-10-22T07:00:00Z"),
+        waiting("b", "b1", "2026-10-22T07:01:00Z"),
+        started("a", "a0", "2026-10-22T06:00:00Z"),
+        started("b", "b0", "2026-10-22T06:00:00Z"),
+    ];
+    for (run, (start, end)) in runs[2..]
+        .iter_mut()
+        .zip([("07:10", "07:15"), ("07:05", "07:20")])
+    {
+        let status = run.status.as_mut().unwrap();
+        status.phase = Some(Phase::Succeeded);
+        status.start_time = Some(ts(&format!("2026-10-22T{start}:00Z")));
+        status.completion_time = Some(ts(&format!("2026-10-22T{end}:00Z")));
+    }
+    assert!(admission(&runs, &runs[1], 1, 1).is_ok());
+    assert!(admission(&runs, &runs[0], 1, 1).is_err());
 }

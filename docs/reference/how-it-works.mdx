@@ -55,7 +55,7 @@ Each Namespace that runs builds has its own buildkitd, cache, certificate author
 
 The cache persists on the buildkitd volume between builds, so the contents of `RUN --mount=type=cache` can persist. These caches aren't pushed to the registry.
 
-buildkitd scales to zero after 10 minutes of inactivity.
+After 10 idle minutes, the controller checks for active runs again before scaling buildkitd to zero. If the StatefulSet changed or another one took its place, the controller skips it.
 
 When you delete the Namespace, Kubernetes garbage collection deletes its buildkitd, cache and CA.
 
@@ -79,7 +79,13 @@ Zeabur Builder uses three custom resources: `Build`, `BuildRun`, and `ClusterBui
 
 The status of each `ClusterBuilder` shows the controller's per-build settings, which are the same for every builder: `buildDefaults` (the `requests` and `limits` of one build, each with `cpu` and `memory`), `buildCeiling` (the most CPU and memory one build may get, whatever a Namespace annotation asks; a missing value means no ceiling) and `defaultConcurrentBuilds` (builds a Namespace runs at once unless its annotation sets another number). buildkitd's container asks for the per-build values times the Namespace's concurrent builds.
 
-Among builds that fit their Namespace limits, the controller first assigns slots to builds that have not returned a slot, oldest first. Builds that returned a slot follow in order of their last release, earliest first. A full namespace does not reserve capacity in another namespace.
+Namespaces take turns. The controller skips namespaces at their limit. A namespace with no recorded slot goes first. Otherwise, the next slot goes to the namespace that has gone longest since its last slot.
+
+Within a namespace, the oldest build goes first. Builds that returned a slot go to the back, earliest release first. To break a tie between namespaces, the controller compares the builds at the front of their queues.
+
+For example, ten builds in A arrive before one in B. If neither namespace has had a slot, A gets the first and B gets the second. When several slots are free, builds start together. The cluster wait message counts the eligible builds ahead in this order.
+
+While a namespace has unfinished runs, the controller remembers its last reservation in memory even after that run is deleted. After a restart, it uses the Job start times and slot release times on the remaining BuildRuns.
 
 ```sh
 kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'

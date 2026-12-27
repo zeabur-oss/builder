@@ -162,7 +162,7 @@ struct Context {
     settings: Settings,
     github: Arc<GitHub>,
     /// Held from a run's admission until its slot is recorded.
-    admitting: tokio::sync::Mutex<()>,
+    admitting: Arc<tokio::sync::Mutex<decide::Turns>>,
     /// Held while repositories are deleted, so a new `Build` of the name waits before it pushes.
     clearing: tokio::sync::Mutex<()>,
     /// The `BuildRun`s the reconciler watches.
@@ -426,7 +426,7 @@ async fn run_replica(
     let context = Arc::new(Context {
         runs: store,
         leader: leader.clone(),
-        admitting: tokio::sync::Mutex::new(()),
+        admitting: Arc::default(),
         clearing: tokio::sync::Mutex::new(()),
         github: Arc::clone(&github),
         recorder: Recorder::new(
@@ -469,7 +469,13 @@ async fn run_replica(
         });
     let builders = builders(client.clone(), &leader, Arc::clone(&context));
     let janitor = janitor(Arc::clone(&context));
-    let sweep = daemon::sweep_forever(client.clone(), daemon_settings, runs.store(), leader);
+    let sweep = daemon::sweep_forever(
+        client.clone(),
+        daemon_settings,
+        runs.store(),
+        leader,
+        Arc::clone(&context.admitting),
+    );
     let runs = runs
         .shutdown_on_signal()
         .run(reconcile_run, retry, context)
@@ -1476,6 +1482,7 @@ async fn admit(
     run: &BuildRun,
     build: &Build,
     owned: &decide::Owned,
+    recent: &mut decide::Turns,
     limits: &decide::Limits,
 ) -> Result<Result<ByteString, Refusal<Reason>>, ControllerError> {
     let namespace = build.namespace().unwrap_or_default();
@@ -1490,15 +1497,20 @@ async fn admit(
             _ => break,
         }
     }
-    let counts = decide::contenders(&unfinished, run);
+    let counts = decide::contenders(
+        &unfinished,
+        run,
+        ctx.runs.state().iter().map(AsRef::as_ref),
+        recent,
+    );
+    // Pruning can remove every grant while the namespace still has runs in the queue.
+    recent.retain(|ns, _| ns == &namespace || counts.contains_key(ns.as_str()));
     let mut overrides = BTreeMap::new();
-    let capacity = usize::try_from(ctx.settings.max_cluster_builds).unwrap_or(usize::MAX);
-    if counts.values().map(|c| c.0).sum::<usize>() < capacity
-        && counts
-            .get(namespace.as_str())
-            .is_none_or(|&(held, waiting)| {
-                held + waiting < usize::try_from(limits.concurrent).unwrap_or(usize::MAX)
-            })
+    if counts
+        .get(namespace.as_str())
+        .is_none_or(|&(held, waiting)| {
+            held + waiting < usize::try_from(limits.concurrent).unwrap_or(usize::MAX)
+        })
     {
         for (&ns, &(held, waiting)) in &counts {
             if ns != namespace && waiting > 0 && held + waiting > 1 {
@@ -1541,8 +1553,8 @@ async fn reserve(
     limits: &decide::Limits,
     status: &mut BuildRunStatus,
 ) -> Result<Result<ByteString, Refusal<Reason>>, ControllerError> {
-    let _admitting = ctx.admitting.lock().await;
-    let auth = match admit(ctx, run, build, owned, limits).await? {
+    let mut recent = ctx.admitting.lock().await;
+    let auth = match admit(ctx, run, build, owned, &mut recent, limits).await? {
         Ok(auth) => auth,
         Err(wait) => return Ok(Err(wait)),
     };
@@ -1561,7 +1573,9 @@ async fn reserve(
             status.clone(),
         )
         .await?;
+        recent.insert(namespace, now());
     }
+    drop(recent);
     Ok(Ok(auth))
 }
 

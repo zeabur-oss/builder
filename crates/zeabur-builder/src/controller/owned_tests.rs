@@ -130,7 +130,7 @@ impl Cluster {
         let status = path.strip_suffix("/status");
         let path = status.unwrap_or(path);
         let Some(mut stored) = self.objects.get(path).cloned() else {
-            let collections = ["builds", "buildruns", "configmaps"];
+            let collections = ["builds", "buildruns", "configmaps", "jobs", "pods"];
             let last = path.rsplit('/').next().unwrap_or_default();
             return if *method == Method::GET && collections.contains(&last) {
                 self.list(path, query)
@@ -301,7 +301,7 @@ fn context(client: &Client, namespace: &str, default_registry: &str) -> Arc<Cont
         recorder: Recorder::new(client.clone(), MANAGER.into()),
         settings,
         github: Arc::new(github),
-        admitting: tokio::sync::Mutex::new(()),
+        admitting: Arc::default(),
         clearing: tokio::sync::Mutex::new(()),
         runs: kube::runtime::reflector::store().0,
     })
@@ -770,4 +770,83 @@ async fn deletes_only_its_own_on_a_cluster() {
         a_cancelled_run_leaves_a_job_it_does_not_control,
     )
     .await;
+}
+
+#[tokio::test]
+async fn permission_diagnostics_use_the_configured_role_and_build_namespace() {
+    use k8s_openapi::api::authorization::v1::{SelfSubjectAccessReview, SubjectAccessReviewStatus};
+    let ns = format!("{}a", "n".repeat(62));
+    let expected = ns.clone();
+    let reviews = tower::service_fn(move |request: Request<kube::client::Body>| {
+        let expected = expected.clone();
+        async move {
+            let body = request.into_body().collect().await.unwrap().to_bytes();
+            let mut review: SelfSubjectAccessReview = serde_json::from_slice(&body).unwrap();
+            let attrs = review.spec.resource_attributes.as_ref().unwrap();
+            assert_eq!(attrs.namespace.as_ref(), Some(&expected));
+            review.status = Some(SubjectAccessReviewStatus {
+                allowed: attrs.resource.as_deref() != Some("jobs")
+                    || attrs.verb.as_deref() != Some("create"),
+                ..SubjectAccessReviewStatus::default()
+            });
+            Ok::<_, Infallible>(Response::new(Full::new(Bytes::from(
+                serde_json::to_vec(&review).unwrap(),
+            ))))
+        }
+    });
+    let mut ctx = context(
+        &Client::new(reviews, "default"),
+        "builder-system",
+        "registry",
+    );
+    Arc::get_mut(&mut ctx).unwrap().settings.namespace_role = Some("project-builder".to_owned());
+    let refusal = kube::core::Status::failure("denied", "Forbidden").with_code(403);
+    let message = not_allowed(&ctx, &ns, &refusal).await.unwrap().unwrap();
+    assert!(message.contains(&format!("create jobs in {ns} (denied)")));
+    assert!(message.contains("bind the ClusterRole project-builder"));
+}
+
+#[tokio::test]
+async fn a_full_cluster_still_counts_namespace_overrides() {
+    let world = World::in_memory().await;
+    let (build, mut run) = world.build_with_run().await;
+    let ctx = &world.ctx;
+    let owned = decide::owned(&build, &ctx.settings.default_registry).unwrap();
+    let limits = namespace_limits(ctx, &world.namespace).await.unwrap();
+    let mut status = BuildRunStatus::default();
+    reserve(ctx, &run, &build, &owned, &limits, &mut status)
+        .await
+        .unwrap()
+        .unwrap();
+    world
+        .api::<BuildRun>()
+        .delete(&run.name_any(), &DeleteParams::default())
+        .await
+        .unwrap();
+    run.metadata.name = Some("mine".to_owned());
+    let mut other = run.clone();
+    other.metadata.namespace = Some("team-b".to_owned());
+    let api = Api::all(ctx.client.clone());
+    write::create_once(&api, &other).await.unwrap();
+    other.metadata.name = Some("busy".to_owned());
+    other.status = Some(BuildRunStatus {
+        job_ref: Some("busy".to_owned()),
+        ..BuildRunStatus::default()
+    });
+    write::create_once(&api, &other).await.unwrap();
+    let ns: Namespace = serde_json::from_value(json!({
+        "metadata": {"name": "team-b", "annotations": { (annotations::MAX_CONCURRENT_BUILDS): "2" }}
+    }))
+    .unwrap();
+    write::create_once(&Api::all(ctx.client.clone()), &ns)
+        .await
+        .unwrap();
+    let error = reserve(ctx, &run, &build, &owned, &limits, &mut status)
+        .await
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(
+        error.message,
+        "1 of the cluster's 1 builds are running, 1 wait ahead"
+    );
 }

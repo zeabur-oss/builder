@@ -15,6 +15,7 @@ use std::time::Duration;
 
 use jiff::Timestamp;
 use k8s_openapi::api::apps::v1::StatefulSet;
+use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
 use k8s_openapi::api::core::v1::{Event, Namespace, Pod, PodSpec};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, Preconditions};
 use kube::runtime::reflector::Store;
@@ -357,17 +358,6 @@ fn selector() -> String {
     )
 }
 
-/// A merge patch of the `scale` subresource that sets only `spec.replicas`.
-#[derive(Debug, serde::Serialize)]
-struct ScalePatch {
-    spec: Replicas,
-}
-
-#[derive(Debug, serde::Serialize)]
-struct Replicas {
-    replicas: i32,
-}
-
 /// Scales the daemon of `namespace` to zero, unless a live list shows an admitted run there: the
 /// cache that made it look idle can lag. Returns whether it did.
 async fn scale_to_zero(
@@ -382,16 +372,25 @@ async fn scale_to_zero(
     if live.items.iter().any(decide::holds_slot) {
         return Ok(false);
     }
-    Api::<StatefulSet>::namespaced(client.clone(), &settings.namespace)
+    let (Some(uid), Some(version)) = (&set.metadata.uid, &set.metadata.resource_version) else {
+        return Ok(false);
+    };
+    let mut scale = Scale::default();
+    scale.metadata.uid = Some(uid.clone());
+    scale.metadata.resource_version = Some(version.clone());
+    scale.spec = Some(ScaleSpec { replicas: Some(0) });
+    match Api::<StatefulSet>::namespaced(client.clone(), &settings.namespace)
         .patch_scale(
             &set.name_any(),
             &PatchParams::default(),
-            &Patch::Merge(ScalePatch {
-                spec: Replicas { replicas: 0 },
-            }),
+            &Patch::Merge(scale),
         )
-        .await?;
-    Ok(true)
+        .await
+    {
+        Ok(_) => Ok(true),
+        Err(kube::Error::Api(status)) if matches!(status.code, 404 | 409) => Ok(false),
+        Err(e) => Err(e),
+    }
 }
 
 /// Scales to zero the daemon of the namespace that has been idle longest, other than `mine`, and
@@ -450,6 +449,7 @@ async fn sweep(
     client: &Client,
     settings: &Settings,
     runs: &Store<BuildRun>,
+    admitting: &tokio::sync::Mutex<decide::Turns>,
 ) -> Result<(), kube::Error> {
     let sets: Api<StatefulSet> = Api::namespaced(client.clone(), &settings.namespace);
     let sets = sets
@@ -474,10 +474,13 @@ async fn sweep(
         let runs = runs_by_namespace
             .get(namespace)
             .map_or(&[][..], Vec::as_slice);
-        if replicas > 0
-            && decide::idle(runs.iter().map(AsRef::as_ref), now, settings.idle_after)
-            && scale_to_zero(client, settings, set, namespace).await?
+        if replicas <= 0 || !decide::idle(runs.iter().map(AsRef::as_ref), now, settings.idle_after)
         {
+            continue;
+        }
+        // A new reservation need not change the StatefulSet.
+        let _admitting = admitting.lock().await;
+        if scale_to_zero(client, settings, set, namespace).await? {
             tracing::info!(%namespace, statefulset = %set.name_any(), "idle; buildkitd scaled to zero");
         }
     }
@@ -492,6 +495,7 @@ pub(crate) async fn sweep_forever(
     settings: Arc<Settings>,
     runs: Store<BuildRun>,
     leader: Leader,
+    admitting: Arc<tokio::sync::Mutex<decide::Turns>>,
 ) {
     if runs.wait_until_ready().await.is_err() {
         return;
@@ -503,7 +507,7 @@ pub(crate) async fn sweep_forever(
         if !leader.is_leader() {
             continue;
         }
-        if let Err(e) = sweep(&client, &settings, &runs).await {
+        if let Err(e) = sweep(&client, &settings, &runs, &admitting).await {
             tracing::warn!(error = %e, "buildkitd sweep");
         }
     }

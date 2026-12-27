@@ -721,7 +721,7 @@ type QueueKey<'a> = (
     Option<&'a str>,
 );
 
-/// The order in which queued runs get a slot: oldest first, but a run that gave its slot back
+/// The order within a namespace: oldest first, but a run that gave its slot back
 /// comes after every run that did not, and after every run that gave its slot back earlier. So
 /// the runs that cannot start take turns, and none takes back the slot it just gave.
 fn queue_key(run: &BuildRun) -> QueueKey<'_> {
@@ -734,29 +734,73 @@ fn queue_key(run: &BuildRun) -> QueueKey<'_> {
     )
 }
 
-/// Count current reservations and older waiters together. A namespace with just one
-/// contender always has room for its first run, so it needs no annotation lookup.
-pub(crate) fn contenders<'a>(
+/// The last grant in each namespace. A Job can start long after its grant.
+pub(crate) type Turns = BTreeMap<String, Timestamp>;
+
+/// Use Job starts and slot releases when this replica did not see the grant.
+fn turns<'a>(
+    watched: impl Iterator<Item = &'a BuildRun>,
+    recent: &'a Turns,
+) -> BTreeMap<&'a str, Timestamp> {
+    let mut last = BTreeMap::new();
+    for run in watched {
+        let (Some(ns), Some(status)) = (run.metadata.namespace.as_deref(), &run.status) else {
+            continue;
+        };
+        if let Some(at) = status.start_time.or(status.slot_released_at) {
+            let turn = last.entry(ns).or_insert(at);
+            *turn = (*turn).max(at);
+        }
+    }
+    last.extend(recent.iter().map(|(ns, &at)| (ns.as_str(), at)));
+    last
+}
+
+/// Count reservations and the runs ahead of this run, before namespace limits apply.
+pub(crate) fn contenders<'a: 'b, 'b>(
     runs: &'a [BuildRun],
-    run: &BuildRun,
+    run: &'b BuildRun,
+    watched: impl Iterator<Item = &'b BuildRun>,
+    recent: &'b Turns,
 ) -> BTreeMap<&'a str, (usize, usize)> {
     let mut counts = BTreeMap::new();
-    // Reconciliation while buildkitd starts must not queue an existing reservation again.
+    let mut heads = BTreeMap::new();
+    let mine = run.metadata.namespace.as_deref().unwrap_or_default();
     let reserved = holds_slot(run);
+    let key = queue_key(run);
+    let mut head = key;
     for other in runs {
         let Some(ns) = other.metadata.namespace.as_deref() else {
             continue;
         };
-        if other.metadata.namespace == run.metadata.namespace
-            && other.metadata.name == run.metadata.name
-        {
+        if ns == mine && other.metadata.name == run.metadata.name {
             continue;
         }
         let (running, waiting) = counts.entry(ns).or_insert((0, 0));
         if holds_slot(other) {
             *running += 1;
-        } else if !reserved && queued(other) && queue_key(other) < queue_key(run) {
-            *waiting += 1;
+        } else if !reserved && queued(other) {
+            let other_key = queue_key(other);
+            if ns == mine {
+                head = head.min(other_key);
+                *waiting += usize::from(other_key < key);
+            } else {
+                let first = heads.entry(ns).or_insert(other_key);
+                *first = (*first).min(other_key);
+                *waiting += 1;
+            }
+        }
+    }
+    if heads.is_empty() {
+        return counts;
+    }
+    let last = turns(watched.chain(runs).chain(std::iter::once(run)), recent);
+    // Each other namespace gets one slot per prior round, then at most one in this round.
+    let round = counts.get(mine).map_or(0, |c| c.1);
+    for (&ns, (_, waiting)) in &mut counts {
+        if let Some(&first) = heads.get(ns) {
+            let earlier = (last.get(ns), first) < (last.get(mine), head);
+            *waiting = (*waiting).min(round + usize::from(earlier));
         }
     }
     counts
@@ -765,8 +809,8 @@ pub(crate) fn contenders<'a>(
 /// Whether `run` may start, given every unfinished run in the cluster, or why it waits.
 ///
 /// A run holds a slot from the moment it is admitted until it finishes, through its daemon's
-/// start and its Job's creation. The cluster's slots go to eligible queued runs in [`queue_key`]
-/// order: a run starts only when the free slots outnumber the runs waiting ahead of it.
+/// start and its Job's creation. A run starts when the free slots outnumber the runs ahead of it,
+/// so a run ahead that makes no progress keeps one slot free, not all.
 ///
 /// This queue stays in the controller: a `ResourceQuota` on Jobs limits one namespace but cannot
 /// share a cluster's slots fairly across namespaces, and Pod priority does not scale a buildkitd
