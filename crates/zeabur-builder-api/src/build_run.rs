@@ -337,6 +337,9 @@ pub enum Reason {
     /// The Pod disappeared, the API server refused the buildkitd, or buildkitd could not be
     /// reached.
     InfraError,
+    /// The controller lacks a right of its namespace role in the namespace. The message names the
+    /// `ClusterRole` to bind.
+    NamespaceNotAllowed,
     /// A reason this version does not know. It encodes as `Unknown`, so a writer must not send
     /// back a status it read.
     #[serde(other)]

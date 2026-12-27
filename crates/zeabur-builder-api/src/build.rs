@@ -544,6 +544,8 @@ pub enum ConditionReason {
     CredentialsInvalid,
     /// `SourceReady`: the credentials' Secret could not be read.
     CredentialsUnreadable,
+    /// `SourceReady`: the controller lacks a right of its namespace role in the namespace.
+    NamespaceNotAllowed,
     /// `SourceReady`: the SSH host key is not in `known_hosts`.
     HostKeyMismatch,
     /// `SourceReady`: the ref could not be asked, or the answer was not understood.

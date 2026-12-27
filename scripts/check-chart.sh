@@ -176,6 +176,17 @@ for resource in secrets jobs; do
     exit 1
   fi
 done
+for resource in builds clusterbuilders; do
+  if [[ $(verbs "$shared" "$resource") != get,list,watch ]]; then
+    echo "cluster role: $resource verbs are $(verbs "$shared" "$resource"), not get,list,watch" >&2
+    exit 1
+  fi
+done
+elsewhere=$(role "$(helm template other "$chart" -n builds "${base[@]}")" ClusterRole other-zeabur-builder-namespace)
+if [[ $(yq '.metadata.labels["builder.zeabur.com/controller-namespace"]' <<<"$elsewhere") != builds ]]; then
+  echo "namespace role: its label does not name the controller's namespace" >&2
+  exit 1
+fi
 if [[ -n $(verbs "$shared" secrets) || $(verbs "$shared" jobs) != get,list,watch ]]; then
   echo "cluster role: it holds Secret rights or writes Jobs" >&2
   exit 1

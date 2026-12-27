@@ -777,20 +777,51 @@ async fn git_credentials(
     let namespace = build.namespace().unwrap_or_default();
     let secret = Api::<Secret>::namespaced(ctx.client.clone(), &namespace)
         .get_opt(name)
-        .await
-        .map_err(|e| {
-            Refusal::new(
-                ConditionReason::CredentialsUnreadable,
-                format!("Secret `{name}`: {e}"),
-            )
-        })?
-        .ok_or_else(|| {
-            Refusal::new(
-                ConditionReason::CredentialsMissing,
-                format!("no Secret `{name}` in `{namespace}`"),
-            )
-        })?;
+        .await;
+    let secret = match secret {
+        Ok(secret) => secret,
+        Err(e) => return Err(unreadable(ctx, &namespace, name, &e).await),
+    };
+    let secret = secret.ok_or_else(|| {
+        Refusal::new(
+            ConditionReason::CredentialsMissing,
+            format!("no Secret `{name}` in `{namespace}`"),
+        )
+    })?;
     GitCredentials::from_secret(name, &secret).map(Some)
+}
+
+/// Why kube-apiserver refused a request in `namespace`, when the controller lacks a right of its
+/// namespace role there. Any other refusal, such as a `ResourceQuota`, is `None`.
+async fn not_allowed(
+    ctx: &Context,
+    namespace: &str,
+    refusal: &kube::core::Status,
+) -> Result<Option<String>, kube::Error> {
+    if refusal.code != 403 {
+        return Ok(None);
+    }
+    let missing = rights::missing(&ctx.client, namespace).await?;
+    let role = ctx.settings.namespace_role.as_deref();
+    Ok((!missing.is_empty()).then(|| rights::unbound(namespace, &missing, &refusal.message, role)))
+}
+
+/// Why the Git Secret `name` could not be read.
+async fn unreadable(
+    ctx: &Context,
+    namespace: &str,
+    name: &str,
+    error: &kube::Error,
+) -> Refusal<ConditionReason> {
+    if let kube::Error::Api(refusal) = error
+        && let Ok(Some(message)) = not_allowed(ctx, namespace, refusal).await
+    {
+        return Refusal::new(ConditionReason::NamespaceNotAllowed, message);
+    }
+    Refusal::new(
+        ConditionReason::CredentialsUnreadable,
+        format!("Secret `{name}`: {error}"),
+    )
 }
 
 /// The plain Git credentials the Job mounts; a `githubApp` source gets its token later.
@@ -1329,25 +1360,38 @@ fn run_failed(reason: Reason, message: String) -> BuildRunStatus {
 }
 
 /// A run that kube-apiserver refused in its namespace fails when the controller lacks a right of
-/// its namespace role there, with a message that names the `ClusterRole` to bind. Any other
-/// refusal, such as a `ResourceQuota`, is retried.
+/// its namespace role there. Any other refusal is retried.
 async fn refused_by_rbac(
     ctx: &Context,
     run: &BuildRun,
     namespace: &str,
     refusal: Box<kube::core::Status>,
 ) -> Result<Action, ControllerError> {
-    let missing = rights::missing(&ctx.client, namespace).await?;
-    if missing.is_empty() {
-        return Err(kube::Error::Api(refusal).into());
+    match not_allowed(ctx, namespace, &refusal).await? {
+        Some(message) => finish(ctx, run, run_failed(Reason::NamespaceNotAllowed, message)).await,
+        None => Err(kube::Error::Api(refusal).into()),
     }
-    let message = rights::unbound(
-        namespace,
-        &missing,
-        &refusal.message,
-        ctx.settings.namespace_role.as_deref(),
-    );
-    finish(ctx, run, run_failed(Reason::InfraError, message)).await
+}
+
+/// A run without credentials for its source waits when a read failed, and fails otherwise.
+async fn source_refused(
+    ctx: &Context,
+    run: &BuildRun,
+    status: BuildRunStatus,
+    Refusal { reason, message }: Refusal<ConditionReason>,
+) -> Result<Action, ControllerError> {
+    if matches!(
+        reason,
+        ConditionReason::CredentialsUnreadable | ConditionReason::ResolveFailed
+    ) {
+        return pending(ctx, run, status, Reason::InfraError, message).await;
+    }
+    let reason = if reason == ConditionReason::NamespaceNotAllowed {
+        Reason::NamespaceNotAllowed
+    } else {
+        Reason::SourceFailed
+    };
+    finish(ctx, run, run_failed(reason, message)).await
 }
 
 /// [`pending`] with the reason and message of a refusal.
@@ -1704,15 +1748,7 @@ async fn start(
 
     let credentials = match git_credentials_for_job(ctx, &build).await {
         Ok(credentials) => credentials,
-        Err(Refusal {
-            reason: ConditionReason::CredentialsUnreadable,
-            message,
-        }) => {
-            return pending(ctx, run, status, Reason::InfraError, message).await;
-        }
-        Err(Refusal { message, .. }) => {
-            return finish(ctx, run, run_failed(Reason::SourceFailed, message)).await;
-        }
+        Err(refusal) => return source_refused(ctx, run, status, refusal).await,
     };
     let image = decide::image(&build, &ctx.settings.default_registry);
     let saved_plan = decide::reused_plan(&build, &image);
@@ -1742,15 +1778,7 @@ async fn start(
         // Minted only now, so a run waiting for a slot does not mint a token every retry.
         match app_token(ctx, &build, Access::Fetch).await {
             Ok(token) => ensure_git_secret(ctx, run, &git_secret, token).await?,
-            Err(Refusal {
-                reason: ConditionReason::ResolveFailed,
-                message,
-            }) => {
-                return pending(ctx, run, status, Reason::InfraError, message).await;
-            }
-            Err(Refusal { message, .. }) => {
-                return finish(ctx, run, run_failed(Reason::SourceFailed, message)).await;
-            }
+            Err(refusal) => return source_refused(ctx, run, status, refusal).await,
         }
         git_auth = GitAuth::Basic {
             secret: &git_secret,
@@ -1930,7 +1958,25 @@ async fn answer_upload_request(
         && request.len() <= MAX_UPLOAD_REQUEST
         && status.upload_token.as_ref().map(|t| &t.request) != Some(request)
     {
-        status.upload_token = Some(upload_token(ctx, build, request, at).await?);
+        match upload_token(ctx, build, request, at).await {
+            Ok(token) => status.upload_token = Some(token),
+            Err(ControllerError::Kube(kube::Error::Api(refusal))) => {
+                let namespace = build.namespace().unwrap_or_default();
+                let Some(message) = not_allowed(ctx, &namespace, &refusal).await? else {
+                    return Err(kube::Error::Api(refusal).into());
+                };
+                decide::set_condition(
+                    &mut status.conditions,
+                    ConditionType::SourceReady,
+                    ConditionStatus::False,
+                    ConditionReason::NamespaceNotAllowed,
+                    &message,
+                    at,
+                    build.metadata.generation,
+                );
+            }
+            Err(error) => return Err(error),
+        }
     }
     Ok(())
 }

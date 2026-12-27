@@ -142,3 +142,34 @@ metadata:
 spec:
   policyName: {{ .Release.Name }}-zeabur-builder-buildkitd
   validationActions: [Deny]
+---
+# The controller can create Secrets where its role is bound. It writes build credentials and
+# certificates, never a token of a ServiceAccount, which Kubernetes would fill in for it.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ .Release.Name }}-zeabur-builder-secrets
+  labels: {{- include "builder.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: [CREATE, UPDATE]
+        resources: [secrets]
+  matchConditions:
+    - name: controller
+      expression: request.userInfo.username == '{{ $user }}'
+  validations:
+    - expression: "!has(object.type) || object.type != 'kubernetes.io/service-account-token'"
+      message: the controller writes no ServiceAccount token Secret
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ .Release.Name }}-zeabur-builder-secrets
+  labels: {{- include "builder.labels" . | nindent 4 }}
+spec:
+  policyName: {{ .Release.Name }}-zeabur-builder-secrets
+  validationActions: [Deny]

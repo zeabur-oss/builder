@@ -11,7 +11,10 @@ metadata:
   labels: {{- include "builder.labels" . | nindent 4 }}
 rules:
   - apiGroups: [builder.zeabur.com]
-    resources: [builds, buildruns, clusterbuilders]
+    resources: [builds, clusterbuilders]
+    verbs: [get, list, watch]
+  - apiGroups: [builder.zeabur.com]
+    resources: [buildruns]
     verbs: [get, list, watch, create, delete]
   - apiGroups: [builder.zeabur.com]
     resources: [builds/status, buildruns/status, clusterbuilders/status]
@@ -51,11 +54,14 @@ subjects:
 # Kubernetes deletes them) with create and server-side apply (patch), and creates and deletes
 # build Jobs. It never deletes or replaces a Secret.
 # Cluster-wide get is wider than needed (docs/operations/controller-permissions.mdx).
+# A tool that binds this role for each namespace finds it by the controller-namespace label.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
   name: {{ .Release.Name }}-zeabur-builder-namespace
-  labels: {{- include "builder.labels" . | nindent 4 }}
+  labels:
+    {{- include "builder.labels" . | nindent 4 }}
+    builder.zeabur.com/controller-namespace: {{ .Release.Namespace | quote }}
 rules:
   - apiGroups: [""]
     resources: [secrets]

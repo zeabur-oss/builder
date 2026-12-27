@@ -39,11 +39,11 @@ kubectl create rolebinding zeabur-builder --clusterrole=builder-zeabur-builder-n
   --serviceaccount=builder-system:zeabur-builder --namespace=<namespace>
 ```
 
-ClusterRole 的名称是 `<release>-zeabur-builder-namespace`；命令使用安装指南中的 release 名称 `builder` 和 Namespace `builder-system`。在没有这个 RoleBinding 的 Namespace 里，构建会以 `InfraError` 失败，消息会写出控制器在那里缺少的权限、kube-apiserver 的拒绝信息，以及要绑定的 ClusterRole。如果 Build 指定了 Git 凭据的 Secret，Build 的 `SourceReady` 条件会显示 kube-apiserver 的拒绝信息，例如 `secrets "git-token" is forbidden`。
+ClusterRole 的名称是 `<release>-zeabur-builder-namespace`，标签 `builder.zeabur.com/controller-namespace` 的值是控制器所在的 Namespace。命令使用安装指南中的 release 名称 `builder` 和 Namespace `builder-system`。在没有这个 RoleBinding 的 Namespace 里，构建会以 `NamespaceNotAllowed` 失败，消息会写出控制器在那里缺少的权限、kube-apiserver 的拒绝信息，以及要绑定的 ClusterRole。如果 Build 指定了 Git 凭据的 Secret，或在等上传，Build 的 `SourceReady` 条件会有同样的原因和消息。
 
-## 两个 ValidatingAdmissionPolicy 的限制
+## ValidatingAdmissionPolicy 的限制
 
-Helm chart 的两项策略会检查控制器的 ServiceAccount 发起的创建和更新请求。容器规则也适用于初始化容器。
+Helm chart 的策略会检查控制器的 ServiceAccount 发起的创建和更新请求。容器规则也适用于初始化容器。
 
 ### Job 策略
 
@@ -67,9 +67,13 @@ Helm chart 的两项策略会检查控制器的 ServiceAccount 发起的创建�
 - Pod 模板中直接声明的卷只能是 emptyDir、Secret 和 ConfigMap。持久化缓存使用的卷由 `volumeClaimTemplates` 单独创建。
 - ServiceAccount 名称只能填 `default` 或省略。Pod 必须设置 `automountServiceAccountToken: false`。
 
+### Secret 策略
+
+`<release>-zeabur-builder-secrets` 不允许类型为 `kubernetes.io/service-account-token` 的 Secret。
+
 ## 策略拦不住的事
 
-两项策略都不检查 Secret 内容。Job 可以挂载所在 Namespace 中的任何 Secret。Job 策略不检查 ServiceAccount 名称，也不判断 API 服务器是否接受令牌的 audience。
+这些策略都不检查 Secret 内容。Job 可以挂载所在 Namespace 中的任何 Secret。Job 策略不检查 ServiceAccount 名称，也不判断 API 服务器是否接受令牌的 audience。
 
 ## 查看和编辑策略
 

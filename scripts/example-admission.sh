@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Checks the chart's admission policy: the controller's ServiceAccount may create a build Job and
-# a buildkitd StatefulSet, and no other Job or StatefulSet. With rbac.clusterWide=false, RBAC
+# a buildkitd StatefulSet, and no other Job or StatefulSet, and no ServiceAccount token. With rbac.clusterWide=false, RBAC
 # refuses a Job outside the namespaces that build before the policy sees it; that counts as a
 # refusal too, and each line says which layer refused:
 #   scripts/deploy-example.sh <context>
@@ -94,6 +94,17 @@ job "$a" | plan "metadata.labels" | check fail "a Job with other Pod fields"
 job "$a" | jq '.spec.template.spec.automountServiceAccountToken = true' |
   check fail "a Job with a ServiceAccount token"
 job "$a" | jq "$privileged" | check pass "an admin's privileged Job is not the policy's concern" admin
+
+echo "== Secrets"
+secret() { # $1 = type
+  jq -n --arg ns "$a" --arg type "$1" '{apiVersion: "v1", kind: "Secret", type: $type,
+    metadata: {name: "admission-probe", namespace: $ns,
+      annotations: {"kubernetes.io/service-account.name": "default"}}}'
+}
+secret Opaque | check pass "a Secret in $a"
+secret kubernetes.io/service-account-token | check fail "a ServiceAccount token Secret in $a"
+secret kubernetes.io/service-account-token |
+  check pass "an admin's ServiceAccount token Secret is not the policy's concern" admin
 
 echo "== StatefulSets"
 buildkitd() { # $A's buildkitd StatefulSet under another name
