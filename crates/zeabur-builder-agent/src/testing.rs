@@ -14,8 +14,9 @@ use rig_core::http_client::{
     StatusCode, StreamingResponse,
 };
 use rig_core::operation::Completion;
-use rig_core::providers::registry::ConnectOptions;
+use rig_core::providers::registry::{ConnectOptions, ProviderId};
 
+use crate::run::spec;
 use crate::trial::{Attempt, TrialBuild};
 
 static NEXT: AtomicU32 = AtomicU32::new(0);
@@ -71,9 +72,16 @@ impl Replay {
 
     /// A Claude model that sends through this replay.
     pub(crate) fn model(&self) -> DynModel<Completion> {
-        Catalog::builtin()
+        self.anthropic("claude-opus-5-5")
+    }
+
+    /// Anthropic's `model`, connected as a run connects it, that sends through this replay.
+    pub(crate) fn anthropic(&self, model: &str) -> DynModel<Completion> {
+        let catalog = Catalog::builtin();
+        let provider = ProviderId::catalog("anthropic").unwrap();
+        catalog
             .connect_with(
-                "anthropic/claude-opus-5-5",
+                &spec(catalog, provider, model),
                 ConnectOptions::new().api_key("test").http(self.clone()),
             )
             .unwrap()
@@ -127,13 +135,22 @@ impl HttpClientExt for Replay {
 
 /// A Messages API reply that calls `tool` with `input`.
 pub(crate) fn tool_use(id: &str, tool: &str, input: &impl serde::Serialize) -> String {
+    reply(
+        id,
+        &serde_json::json!([{"type": "tool_use", "id": format!("toolu_{id}"), "name": tool, "input": input}]),
+        "tool_use",
+    )
+}
+
+/// A Messages API reply with `content` that stopped for `stop_reason`.
+pub(crate) fn reply(id: &str, content: &impl serde::Serialize, stop_reason: &str) -> String {
     serde_json::json!({
         "id": format!("msg_{id}"),
         "type": "message",
         "role": "assistant",
         "model": "claude-opus-5-5",
-        "content": [{"type": "tool_use", "id": format!("toolu_{id}"), "name": tool, "input": input}],
-        "stop_reason": "tool_use",
+        "content": content,
+        "stop_reason": stop_reason,
         "stop_sequence": null,
         "usage": {"input_tokens": 1000, "output_tokens": 100}
     })
@@ -142,17 +159,11 @@ pub(crate) fn tool_use(id: &str, tool: &str, input: &impl serde::Serialize) -> S
 
 /// A Messages API reply with only text.
 pub(crate) fn text(id: &str, text: &str) -> String {
-    serde_json::json!({
-        "id": format!("msg_{id}"),
-        "type": "message",
-        "role": "assistant",
-        "model": "claude-opus-5-5",
-        "content": [{"type": "text", "text": text}],
-        "stop_reason": "end_turn",
-        "stop_sequence": null,
-        "usage": {"input_tokens": 1000, "output_tokens": 100}
-    })
-    .to_string()
+    reply(
+        id,
+        &serde_json::json!([{"type": "text", "text": text}]),
+        "end_turn",
+    )
 }
 
 /// A trial builder that answers with prepared attempts, in order, and keeps the Dockerfiles. With

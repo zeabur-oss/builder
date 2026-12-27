@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use rig_core::DynModel;
 use rig_core::completion::{CompletionRequest, ToolDefinition};
-use rig_core::message::{Message, ToolCall, ToolName, ToolResult, ToolResultContent};
+use rig_core::message::{Message, StopReason, ToolCall, ToolName, ToolResult, ToolResultContent};
 use rig_core::operation::Completion;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
@@ -343,6 +343,14 @@ impl<B: TrialBuild> Agent<B> {
                 Err(_) => continue,
             };
             spent.record(&response.usage);
+            // A refusal, or a stop reason Rig does not know. Rig leaves such a turn out of the next
+            // request, so going on would only ask the same again.
+            if let StopReason::Error(detail) = response.stop() {
+                return Outcome::NeedsUser {
+                    reason: Reason::ModelFailed,
+                    detail,
+                };
+            }
             let calls: Vec<ToolCall> = response.tool_calls().cloned().collect();
             if let Some(message) = response.message() {
                 spent.prompt_bytes += size(&message);
@@ -523,10 +531,10 @@ mod tests {
     use std::time::Duration;
 
     use pretty_assertions::assert_eq;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     use super::*;
-    use crate::testing::{Dir, Replay, Script, failed, text, tool_use};
+    use crate::testing::{Dir, Replay, Script, failed, reply, text, tool_use};
 
     const DOCKERFILE: &str = "FROM node:24.9-alpine\nCOPY . .\nCMD [\"node\", \"index.js\"]\n";
 
@@ -643,6 +651,103 @@ mod tests {
         let requests = replay.requests.lock().unwrap().clone();
         assert!(!requests[0].contains("tool_choice"), "{}", requests[0]);
         assert!(requests[1].contains("Reply with a tool call"));
+    }
+
+    /// Claude Opus 5.6 refuses a request whose earlier turns changed ([migration guide][guide]), so
+    /// each request repeats the one before and adds to it.
+    ///
+    /// [guide]: https://platform.claude.com/docs/en/models/opus-5-6/migration-guide
+    #[tokio::test]
+    async fn earlier_turns_go_back_unchanged() {
+        let first = json!([
+            {"type": "thinking", "thinking": "", "signature": "c2lnbmVkLTE="},
+            {"type": "redacted_thinking", "data": "cmVkYWN0ZWQ="},
+            {"type": "text", "text": "I look at the files."},
+            {"type": "tool_use", "id": "toolu_1", "name": "list", "input": {"path": ".", "depth": 1}},
+        ]);
+        let second = json!([
+            {"type": "thinking", "thinking": "Node.", "signature": "c2lnbmVkLTI="},
+            {"type": "tool_use", "id": "toolu_2", "name": "read", "input": {"path": "index.js"}},
+            {"type": "tool_use", "id": "toolu_3", "name": "read", "input": {"path": "package.json"}},
+        ]);
+        let stop = json!({"reason": "NoAppFound", "detail": "empty"});
+        for model in ["claude-opus-5-5", "a-model-from-next-year"] {
+            let replay = Replay::new([
+                reply("1", &first, "tool_use"),
+                reply("2", &second, "tool_use"),
+                tool_use("3", "stop", &stop),
+            ]);
+            let (_dir, mut agent) = agent(&replay, Script::default(), Limits::default());
+            agent.model = replay.anthropic(model);
+
+            agent.run(None).await;
+
+            let requests: Vec<Value> = replay
+                .requests
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|request| serde_json::from_str(request).unwrap())
+                .collect();
+            assert_eq!(requests.len(), 3, "{model}");
+            for pair in requests.windows(2) {
+                let (before, after) = (&pair[0], &pair[1]);
+                assert_eq!(before["system"], after["system"], "{model}");
+                assert_eq!(before["tools"], after["tools"], "{model}");
+                let sent = before["messages"].as_array().unwrap();
+                assert!(
+                    after["messages"].as_array().unwrap().starts_with(sent),
+                    "{model}"
+                );
+            }
+            assert_eq!(requests[2]["messages"][1]["content"], first, "{model}");
+            assert_eq!(requests[2]["messages"][3]["content"], second, "{model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn every_request_limits_the_reply() {
+        let stop = json!({"reason": "NoAppFound", "detail": "empty"});
+        let limit = async |model: &str| {
+            let replay = Replay::new([tool_use("1", "stop", &stop)]);
+            let (_dir, mut agent) = agent(&replay, Script::default(), Limits::default());
+            agent.model = replay.anthropic(model);
+            agent.run(None).await;
+            let requests = replay.requests.lock().unwrap().clone();
+            let request: Value = serde_json::from_str(&requests[0]).unwrap();
+            request["max_tokens"].as_u64()
+        };
+
+        assert_eq!(limit("a-model-from-next-year").await, Some(32_000));
+        assert_eq!(limit("claude-opus-5-5").await, Some(128_000), "its own");
+    }
+
+    #[tokio::test]
+    async fn a_reply_the_api_calls_failed_ends_the_run() {
+        let build = json!([{
+            "type": "tool_use",
+            "id": "toolu_1",
+            "name": "build",
+            "input": {"dockerfile": DOCKERFILE, "facts": ""},
+        }]);
+        for (stop_reason, shown) in [
+            ("schema_enforcement_failed", "schema_enforcement_failed"),
+            ("refusal", "refused"),
+        ] {
+            let replay = Replay::new([reply("1", &build, stop_reason)]);
+            let script = Script::new([Attempt::Built]);
+            let (_dir, agent) = agent(&replay, script.clone(), Limits::default());
+
+            let run = agent.run(None).await;
+
+            let Outcome::NeedsUser { reason, detail } = run.outcome else {
+                panic!("{stop_reason}: {:?}", run.outcome);
+            };
+            assert_eq!(reason, Reason::ModelFailed, "{stop_reason}");
+            assert!(detail.contains(shown), "{detail}");
+            assert!(script.built.lock().unwrap().is_empty(), "{stop_reason}");
+            assert_eq!(replay.requests.lock().unwrap().len(), 1, "{stop_reason}");
+        }
     }
 
     #[tokio::test]

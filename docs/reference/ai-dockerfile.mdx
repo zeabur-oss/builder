@@ -34,17 +34,17 @@ Replace `./my-app` with the folder of your app, and set the API key in the provi
 ```sh
 export ANTHROPIC_API_KEY=…
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
-  --provider anthropic --model claude-opus-5-5 --out ./plan
+  --provider anthropic --model claude-opus-5-6 --out ./plan
 ```
 
-`--provider` takes the provider's name in Rig, the library the tool talks to models through. The name sets the endpoint, the API format and the key variable. `--model` is the model's name as the provider writes it, and may be a model released after this version of the tool. Use a capable model that supports tool calls, such as `claude-opus-5-5` on `anthropic` or `gpt-6.1-sol` on `openai`.
+`--provider` takes the provider's name in Rig, the library the tool talks to models through. The name sets the endpoint, the API format and the key variable. `--model` is the model's name as the provider writes it, and may be a model released after this version of the tool. Use a capable model that supports tool calls, such as `claude-opus-5-6` on `anthropic` or `gpt-6.2-sol` on `openai`.
 
 | Provider | `--provider` | `--model`, for example | API format | Key variable |
 | --- | --- | --- | --- | --- |
-| Anthropic | `anthropic` | `claude-opus-5-5` | Messages | `ANTHROPIC_API_KEY` |
-| OpenAI | `openai` | `gpt-6.1-sol` | Responses | `OPENAI_API_KEY` |
+| Anthropic | `anthropic` | `claude-opus-5-6` | Messages | `ANTHROPIC_API_KEY` |
+| OpenAI | `openai` | `gpt-6.2-sol` | Responses | `OPENAI_API_KEY` |
 | Google Gemini | `gcp.gemini` | `gemini-2.5-pro` | Gemini | `GEMINI_API_KEY` |
-| OpenRouter | `openrouter` | `anthropic/claude-opus-5.5` | Chat Completions | `OPENROUTER_API_KEY` |
+| OpenRouter | `openrouter` | `anthropic/claude-opus-5.6` | Chat Completions | `OPENROUTER_API_KEY` |
 | DeepSeek | `deepseek` | `deepseek-v4-flash` | Chat Completions | `DEEPSEEK_API_KEY` |
 | Mistral | `mistral` | `mistral-large-latest` | Chat Completions | `MISTRAL_API_KEY` |
 | xAI | `xai` | `grok-4.7` | Responses | `XAI_API_KEY` |
@@ -101,7 +101,7 @@ If you did not commit the Dockerfile, pass the last output folder with `--previo
 
 ```sh
 zeabur-builder-agent --context ./my-app --buildkit tcp://127.0.0.1:1234 \
-  --provider anthropic --model claude-opus-5-5 \
+  --provider anthropic --model claude-opus-5-6 \
   --previous ./plan --out ./next-plan
 ```
 

@@ -208,7 +208,7 @@ pub struct ModelSpec {
     /// It sets the endpoint and the API format.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 64)))]
     pub provider: String,
-    /// The model, as the provider names it, such as `claude-opus-5-5`.
+    /// The model, as the provider names it, such as `claude-opus-5-6`.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = 256)))]
     pub model: String,
     /// The model API's base URL, for a proxy or a self-hosted endpoint.
@@ -478,7 +478,7 @@ mod tests {
     #[test]
     fn an_agent_of_the_v0_3_chart_reads_without_its_image_and_timeout() {
         let auth = json!({"type": "apiKey", "apiKey": {"name": "model", "key": "anthropic"}});
-        let model = json!({"provider": "anthropic", "model": "claude-opus-5-5", "auth": auth});
+        let model = json!({"provider": "anthropic", "model": "claude-opus-5-6", "auth": auth});
         let stored: ClusterBuilderSpec = serde_json::from_value(json!({
             "type": "agent",
             "agent": {

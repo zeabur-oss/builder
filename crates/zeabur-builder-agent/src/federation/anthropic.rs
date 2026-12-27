@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rig_core::DynModel;
-use rig_core::catalog::{Catalog, ModelSpec};
+use rig_core::catalog::{Catalog, ModelFacts, ModelSpec};
 use rig_core::http_client::DynHttpClient;
 use rig_core::operation::Completion;
 use rig_core::providers::anthropic::wire::{ANTHROPIC, AnthropicConfig, Auth};
@@ -116,7 +116,7 @@ impl TokenSource for Anthropic {
         if let Some(base_url) = base_url {
             config = config.with_base_url(base_url);
         }
-        let facts = catalog.facts(spec.provider, &spec.id);
+        let facts = ModelFacts::new(spec.clone()).with_catalog(catalog);
         Ok(config.completion_model(&spec.id, http, facts))
     }
 }
@@ -133,9 +133,11 @@ mod tests {
     use pretty_assertions::assert_eq;
     use rig_core::completion::CompletionRequest;
     use rig_core::message::Message;
+    use rig_core::providers::registry::ProviderId;
     use serde_json::{Value, json};
 
     use super::*;
+    use crate::run::spec;
     use crate::testing::{Replay, text};
 
     fn anthropic() -> Anthropic {
@@ -182,15 +184,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn sends_the_access_token_as_a_bearer_token() {
+    async fn sends_the_access_token_as_a_bearer_token_for_any_model() {
         let replay = Replay::new([text("1", "hi")]);
         let catalog = Catalog::builtin();
-        let spec = catalog.resolve("anthropic/claude-opus-5-5").unwrap().spec;
+        let provider = ProviderId::catalog("anthropic").unwrap();
         let model = anthropic()
             .model(
                 "sk-ant-oat01-abc".to_owned(),
                 catalog,
-                spec,
+                &spec(catalog, provider, "a-model-from-next-year"),
                 DynHttpClient::new(replay.clone()),
                 None,
             )
@@ -204,5 +206,8 @@ mod tests {
         let headers = replay.headers.lock().unwrap().clone();
         assert_eq!(headers[0]["authorization"], "Bearer sk-ant-oat01-abc");
         assert!(headers[0].get("x-api-key").is_none());
+        let requests = replay.requests.lock().unwrap().clone();
+        let request: Value = serde_json::from_str(&requests[0]).unwrap();
+        assert!(request["max_tokens"].is_u64(), "{request}");
     }
 }

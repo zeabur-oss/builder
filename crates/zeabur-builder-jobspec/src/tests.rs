@@ -130,7 +130,7 @@ fn agent() -> ClusterBuilderSpec {
                 resources: None,
                 model: ModelSpec {
                     provider: "anthropic".to_owned(),
-                    model: "claude-opus-5-5".to_owned(),
+                    model: "claude-opus-5-6".to_owned(),
                     base_url: None,
                     auth: ModelAuth::ApiKey {
                         api_key: SecretKeyRef {
