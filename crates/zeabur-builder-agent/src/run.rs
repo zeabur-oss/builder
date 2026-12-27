@@ -420,6 +420,52 @@ mod tests {
         panic!("the model was called");
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_silent_model_stops_at_the_call_limit() {
+        use tokio::io::AsyncReadExt as _;
+        use tokio::time::{Duration, Instant};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let dir = Dir::new();
+        let agent = Agent {
+            model: connect(
+                "anthropic",
+                "claude-opus-5-5",
+                Some(&url),
+                Some("test".into()),
+            )
+            .await
+            .unwrap(),
+            repo: Repo::new(dir.path()).unwrap(),
+            builder: Script::default(),
+            limits: Limits::default(),
+        };
+        let started = Instant::now();
+        let run = agent.run(None);
+        tokio::pin!(run);
+        // Keep the paused clock from advancing before the socket is ready.
+        let _socket = tokio::select! {
+            result = &mut run => panic!("no request: {:?}", result.outcome),
+            socket = async {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut method = [0; 4];
+                socket.read_exact(&mut method).await.unwrap();
+                assert_eq!(&method, b"POST");
+                socket
+            } => socket,
+            () = async { loop { tokio::task::yield_now().await; } } => unreachable!(),
+        };
+        assert_eq!(
+            run.await.outcome,
+            Outcome::NeedsUser {
+                reason: Reason::ModelFailed,
+                detail: "model call exceeded 600 s including retries".to_owned(),
+            }
+        );
+        assert_eq!(started.elapsed(), Duration::from_mins(10));
+    }
+
     #[tokio::test]
     async fn the_repository_s_dockerfile_comes_first() {
         let dir = Dir::new();

@@ -212,7 +212,7 @@ struct ControllerArgs {
     /// `builder.zeabur.com/max-concurrent-builds` overrides it.
     #[arg(long, default_value_t = decide::DEFAULT_MAX_CONCURRENT)]
     max_concurrent_builds: u32,
-    /// Builds all namespaces run at once. A run over the limit waits, oldest first.
+    /// Builds all namespaces run at once. Namespaces take turns, oldest build first in each.
     #[arg(long, default_value_t = decide::DEFAULT_MAX_CLUSTER_BUILDS)]
     max_cluster_builds: u32,
     /// How long a run waits for memory or CPU for its buildkitd before it gives its cluster slot

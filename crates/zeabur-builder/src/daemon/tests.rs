@@ -98,6 +98,8 @@ struct Cluster {
     scale_up_before_delete: bool,
     /// The Warning events a list of events returns.
     warnings: Vec<Event>,
+    /// The lock a new admission must take.
+    admitting: Option<Arc<tokio::sync::Mutex<decide::Turns>>>,
     /// The runs a list of `BuildRun`s returns.
     runs: Vec<BuildRun>,
     calls: Vec<Call>,
@@ -162,7 +164,12 @@ impl Cluster {
     }
 
     /// The answer to a list, or to a write of `scale`; `None` for any other request.
-    fn list_or_scale(&mut self, method: &Method, path: &str, body: &[u8]) -> Option<Vec<u8>> {
+    fn list_or_scale(
+        &mut self,
+        method: &Method,
+        path: &str,
+        body: &[u8],
+    ) -> Option<(u16, Vec<u8>)> {
         fn list<K: k8s_openapi::ListableResource + Default + Serialize>(items: Vec<K>) -> Vec<u8> {
             let list = k8s_openapi::List {
                 items,
@@ -175,14 +182,34 @@ impl Cluster {
             let Some(Object::StatefulSet(mut set)) = self.objects.get(&key).cloned() else {
                 return None;
             };
+            if let Some(admitting) = &self.admitting {
+                assert!(
+                    admitting.try_lock().is_err(),
+                    "a new run can take the slot before the patch"
+                );
+            }
             let scale: Scale = serde_json::from_slice(body).unwrap();
+            let want = &scale.metadata;
+            if want.uid.is_some() && want.uid != set.metadata.uid
+                || want.resource_version.is_some()
+                    && want.resource_version != set.metadata.resource_version
+            {
+                let conflict = status(409, "Conflict", "Precondition failed");
+                return Some((409, serde_json::to_vec(&conflict).unwrap()));
+            }
             set.spec.get_or_insert_default().replicas = scale.spec.as_ref()?.replicas;
             self.put(&key, Object::StatefulSet(set));
-            return Some(serde_json::to_vec(&scale).unwrap());
+            return Some((200, serde_json::to_vec(&scale).unwrap()));
         }
         match (method.as_str(), path.rsplit('/').next()?) {
             ("GET", "events") => Some(list(self.warnings.clone())),
             ("GET", "buildruns") => {
+                if let Some(admitting) = &self.admitting {
+                    assert!(
+                        admitting.try_lock().is_err(),
+                        "a new run can take the slot during the idle check"
+                    );
+                }
                 let runs = ObjectList {
                     types: TypeMeta::list::<BuildRun>(),
                     metadata: ListMeta::default(),
@@ -202,6 +229,7 @@ impl Cluster {
             }
             _ => None,
         }
+        .map(|body| (200, body))
     }
 
     fn answer(&mut self, method: &Method, path: &str, body: &[u8]) -> Answer {
@@ -320,9 +348,9 @@ fn client(cluster: &Shared) -> Client {
                     method: method.clone(),
                     body: body.clone(),
                 });
-                if let Some(answer) = cluster.list_or_scale(&method, &path, &body) {
+                if let Some((code, answer)) = cluster.list_or_scale(&method, &path, &body) {
                     let response = Response::builder()
-                        .status(200)
+                        .status(code)
                         .header("content-type", "application/json")
                         .body(Full::new(Bytes::from(answer)))
                         .unwrap_or_default();
@@ -788,10 +816,12 @@ async fn the_sweep_keeps_the_daemon_of_a_run_that_its_cache_misses() {
         buildkitd_instance: Some("pod-1".to_owned()),
         ..BuildRunStatus::default()
     });
+    let admitting = Arc::new(tokio::sync::Mutex::default());
+    lock(&cluster).admitting = Some(Arc::clone(&admitting));
     lock(&cluster).runs = vec![run];
     let (cache, _) = kube::runtime::reflector::store();
     let sweep = async || {
-        super::sweep(&client(&cluster), &settings(), &cache)
+        super::sweep(&client(&cluster), &settings(), &cache, &admitting)
             .await
             .unwrap();
         stored_set(&cluster).spec.and_then(|s| s.replicas)
@@ -830,4 +860,149 @@ async fn a_statefulset_that_cannot_create_its_pod_names_the_cause() {
         matches!(&woken, Ok(Wake::NotReady { cause: Some(c), .. }) if c.starts_with("FailedCreate: ")),
         "{woken:?}"
     );
+}
+
+#[tokio::test]
+async fn a_changed_or_replaced_daemon_keeps_running() {
+    for replaced in [false, true] {
+        let cluster = daemon_at(1, false).await;
+        let observed = stored_set(&cluster);
+        let mut current = observed.clone();
+        if replaced {
+            current.metadata.uid = None;
+        }
+        lock(&cluster).put(&set_key(), Object::StatefulSet(Box::new(current)));
+        let before = stored_set(&cluster);
+        assert!(
+            !super::scale_to_zero(&client(&cluster), &settings(), &observed, NAMESPACE)
+                .await
+                .unwrap()
+        );
+        assert_eq!(stored_set(&cluster), before);
+        let patch: Scale = serde_json::from_slice(&writes(&cluster)[0].body).unwrap();
+        assert_eq!(patch.metadata.uid, observed.metadata.uid);
+        assert_eq!(
+            patch.metadata.resource_version,
+            observed.metadata.resource_version
+        );
+    }
+}
+
+#[tokio::test]
+async fn scale_down_needs_both_preconditions() {
+    let cluster = daemon_at(1, false).await;
+    let before = stored_set(&cluster);
+    for missing_uid in [false, true] {
+        let mut observed = before.clone();
+        if missing_uid {
+            observed.metadata.uid = None;
+        } else {
+            observed.metadata.resource_version = None;
+        }
+        assert!(
+            !super::scale_to_zero(&client(&cluster), &settings(), &observed, NAMESPACE)
+                .await
+                .unwrap()
+        );
+        assert_eq!(stored_set(&cluster), before);
+    }
+}
+
+#[tokio::test]
+async fn long_namespace_workers_keep_their_names_across_upgrades() {
+    let cluster = with_namespace("ns-1");
+    for (suffix, hash) in [("a", "e2cc026c"), ("b", "8247a25d")] {
+        let ns = format!("{}{suffix}", "n".repeat(62));
+        let name = format!("buildkitd-{}-{hash}", "n".repeat(33));
+        lock(&cluster).put(
+            &format!("namespaces/{ns}"),
+            Object::Namespace(Box::new(Namespace {
+                metadata: meta(&ns),
+                ..Namespace::default()
+            })),
+        );
+        let wake = async || {
+            super::wake(&client(&cluster), &settings(), &ns, &limits(), None)
+                .await
+                .unwrap()
+        };
+        assert!(matches!(wake().await, Wake::Starting(_)));
+        let key = format!("statefulsets/{name}");
+        let uid = object(&cluster, &key).meta().uid.clone();
+        assert!(matches!(wake().await, Wake::Starting(_)));
+        assert_eq!(lock(&cluster).uid(&key), uid);
+        for key in [
+            key,
+            format!("services/{name}"),
+            format!("secrets/{name}-tls"),
+            format!("networkpolicies/{name}"),
+        ] {
+            assert_eq!(
+                object(&cluster, &key)
+                    .meta()
+                    .owner_references
+                    .as_ref()
+                    .unwrap()[0]
+                    .name,
+                ns
+            );
+        }
+    }
+
+    // A short namespace can spell the entire suffix of a shortened name.
+    let alias = format!("{}-e2cc026c", "n".repeat(33));
+    lock(&cluster).put(
+        &format!("namespaces/{alias}"),
+        Object::Namespace(Box::new(Namespace {
+            metadata: meta(&alias),
+            ..Namespace::default()
+        })),
+    );
+    lock(&cluster).calls.clear();
+    let wake = super::wake(&client(&cluster), &settings(), &alias, &limits(), None)
+        .await
+        .unwrap();
+    assert!(matches!(wake, Wake::Starting(_)));
+    assert!(writes(&cluster).is_empty());
+}
+
+#[tokio::test]
+async fn the_reported_memory_limit_matches_the_worker_after_clamping() {
+    let cluster = with_namespace("ns-1");
+    let limits = decide::limits(
+        &BTreeMap::from([
+            (annotations::BUILD_MEMORY.to_owned(), "2Gi".to_owned()),
+            (annotations::BUILD_CPU.to_owned(), "1".to_owned()),
+            (
+                annotations::MAX_CONCURRENT_BUILDS.to_owned(),
+                "2".to_owned(),
+            ),
+        ]),
+        1,
+        &Resources::default(),
+        &limits().job_memory,
+        &decide::Ceiling {
+            memory: Some("1.5Gi".to_owned()),
+            cpu: Some("750m".to_owned()),
+        },
+    );
+    super::wake(&client(&cluster), &settings(), NAMESPACE, &limits, None)
+        .await
+        .unwrap();
+    let pod = Pod {
+        spec: stored_set(&cluster).spec.unwrap().template.spec,
+        ..Pod::default()
+    };
+    let reported = super::memory_limit(&settings(), NAMESPACE, &limits);
+    assert_eq!(reported.as_deref(), Some("3Gi"));
+    assert_eq!(super::pod_memory_limit(&pod), reported.as_deref());
+    assert_eq!(limits.job_memory.limit, "1.5Gi");
+    let spec = pod.spec.unwrap();
+    let worker = spec
+        .containers
+        .iter()
+        .find(|c| c.name == "buildkitd")
+        .unwrap();
+    let actual = worker.resources.as_ref().unwrap().limits.as_ref().unwrap();
+    assert_eq!(actual["cpu"].0, "1500m");
 }

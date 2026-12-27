@@ -330,8 +330,10 @@ impl<B: TrialBuild> Agent<B> {
                 // Not `ToolChoice::Required`: Claude models with thinking refuse a forced tool
                 // choice. A reply without a tool call gets a nudge below.
                 .tools(tools.iter().cloned());
-            let call =
-                tokio::time::timeout(spent.time_left(&self.limits), self.model.call(request));
+            // Rig reads the whole reply before it returns.
+            let left = spent.time_left(&self.limits);
+            let limit = self.limits.per_call;
+            let call = tokio::time::timeout(left.min(limit), self.model.call(request));
             let response = match call.await {
                 Ok(Ok(response)) => response,
                 Ok(Err(e)) => {
@@ -340,12 +342,21 @@ impl<B: TrialBuild> Agent<B> {
                         detail: e.to_string(),
                     };
                 }
-                Err(_) => {
+                Err(_) if left <= limit => {
                     return Outcome::NeedsUser {
                         reason: Reason::BudgetSpent,
                         detail: format!(
                             "The {} s run limit expired while waiting for the model. Check the model service and try again.",
                             self.limits.per_run.as_secs()
+                        ),
+                    };
+                }
+                Err(_) => {
+                    return Outcome::NeedsUser {
+                        reason: Reason::ModelFailed,
+                        detail: format!(
+                            "model call exceeded {} s including retries",
+                            limit.as_secs()
                         ),
                     };
                 }

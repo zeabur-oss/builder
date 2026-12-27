@@ -40,9 +40,9 @@ vendor's SDKs read (`ANTHROPIC_FEDERATION_RULE_ID`, `ANTHROPIC_ORGANIZATION_ID`,
 
 ## Limits
 
-The host keeps them, not the prompt: 40 model calls, 4 failed builds, 10 minutes per build, 20
-minutes per run, 1,000,000 input tokens and 200 KiB of conversation. Tool results are at most 12
-KiB, build log pages 8 KiB.
+The host keeps them, not the prompt: 40 model calls, 10 minutes per call including retries,
+4 failed builds, 10 minutes per build, 20 minutes per run, 1,000,000 input tokens and 200 KiB of
+conversation. Tool results are at most 12 KiB, build log pages 8 KiB.
 
 ## Trial builds
 

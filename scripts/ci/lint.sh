@@ -15,6 +15,8 @@ static() {
   fmt
   shellcheck scripts/*.sh scripts/ci/*.sh
   ./scripts/ci/patterns.sh
+  ./scripts/ci/package-tags.sh
+  ./scripts/ci/examples.sh
   jactionlint
   bun install --frozen-lockfile
   node_modules/.bin/zeabur-oss-levels
