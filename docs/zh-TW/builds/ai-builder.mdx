@@ -242,4 +242,5 @@ mkdir plan && oras blob fetch --output - "${plan%@*}@$layer" | tar -xz -C plan
 | `stopped` 是 `SeveralApps` | 在 `spec.source.contextDir` 指定應用程式所在的資料夾。 |
 | `stopped` 是 `NeedsBuildVariable` | 在 `spec.env` 設定 `status.message` 指出的變數。agent 的試建置會以 secret 拿到這個變數，下一次執行就能寫完 Dockerfile。 |
 | `stopped` 是 `NoAppFound`、`NeedsPrivateDependency` 或 `UnsupportedPlatform` | `status.message` 會說明應用程式、私有相依套件或平台需要什麼。 |
-| `stopped` 是 `BudgetSpent` 或 `BuildKeepsFailing` | 檢視 `status.message`。`BudgetSpent` 表示模型呼叫次數、輸入 token 數、對話大小或時間達到上限。`BuildKeepsFailing` 表示試建置失敗了 4 次。 |
+| `stopped` 是 `BudgetSpent` | 先看 `status.message`。如果等模型回覆等到時間用完，請檢查模型服務後重試。如果時間花在試建置，請檢查建置步驟。若是回合數、token 數或對話大小達到上限，可用 `spec.source.contextDir` 指向單一應用程式的資料夾，或自行提供 Dockerfile。 |
+| `stopped` 是 `BuildKeepsFailing` | 試建置失敗了 4 次。請先處理 `status.message` 裡最後一次的錯誤。 |

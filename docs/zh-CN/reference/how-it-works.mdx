@@ -15,6 +15,8 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 
 控制器使用 Git 的 smart HTTP 或 SSH 协议，将 `Build` 的 ref 解析为 commit。
 
+每轮查询都会向 Git 服务器重新请求引用列表。使用 Git 协议 v2 时，请求会指定引用名称的前缀。使用 v0 或 SSH 时，控制器会读取全部引用。服务器会在同一次响应中返回附注标签所指向的提交。
+
 省略 `ref` 时，控制器会跟踪仓库的默认分支，并将完整的 ref 名称（例如 `refs/heads/main`）写入 `status.resolvedRef`。如果服务器提供了 `HEAD`，但没有给出它指向的分支，控制器就会写入 `HEAD`。
 
 如果 `status.resolvedRef` 显示为 `HEAD`，向该仓库推送分支或标签都可以触发查询。控制器会向 Git 确认默认分支当前指向哪个 commit。

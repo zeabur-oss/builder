@@ -15,6 +15,8 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 控制器會使用 Git 的 smart HTTP 或 SSH 協定，找出 `Build` 的 ref 對應的 commit。
 
+每次輪詢都會重新查詢 Git 伺服器。使用 Git 協定 v2 時，控制器只要求列出名稱前綴相符的 ref。使用 v0 或 SSH 時，控制器會讀取完整清單。附註標籤指向的 commit 會隨清單一起傳回。
+
 省略 `ref` 時，控制器會追蹤儲存庫的預設分支，並將完整的 ref 名稱（例如 `refs/heads/main`）寫入 `status.resolvedRef`。如果伺服器有提供 `HEAD`，卻沒有說明它指向哪個分支，控制器就會寫入 `HEAD`。
 
 如果 `status.resolvedRef` 是 `HEAD`，推送到這個儲存庫的任何分支或標籤都能喚醒 Build。控制器會再向 Git 查詢要建置的 commit。

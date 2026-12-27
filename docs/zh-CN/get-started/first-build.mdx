@@ -39,6 +39,8 @@ EOF
 
 需要传入构建变量时，使用 `spec.env`。你可以直接指定值，也可以从 Secret 的 key 获取值。Zeabur Builder 会通过 BuildKit secrets 将这些值传入构建。
 
+如果构建因为变量或整个 Job 太长而出现 `InfraError`，请把内容缩短到 `status.message` 提示的上限，或者放进 Secret，再用 `spec.env[].valueFrom.secretKeyRef` 引用。每条环境变量连同名称最多 128 KiB，值放在 Secret 里也一样。
+
 </Step>
 
 <Step>

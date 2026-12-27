@@ -79,7 +79,12 @@ impl Spent {
 
     /// The first limit reached, with a message for the user, or `None`.
     pub(crate) fn exceeded(&self, limits: &Limits) -> Option<Refusal<Reason>> {
-        let spent = |message: String| Some(Refusal::new(Reason::BudgetSpent, message));
+        let spent = |message: String| {
+            Some(Refusal::new(
+                Reason::BudgetSpent,
+                format!("{message}. Narrow the build context or supply a Dockerfile."),
+            ))
+        };
         if self.failed_builds >= limits.failed_builds {
             Some(Refusal::new(
                 Reason::BuildKeepsFailing,
