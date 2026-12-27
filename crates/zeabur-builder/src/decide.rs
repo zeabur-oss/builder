@@ -737,22 +737,24 @@ fn queue_key(run: &BuildRun) -> QueueKey<'_> {
 /// The last grant in each namespace. A Job can start long after its grant.
 pub(crate) type Turns = BTreeMap<String, Timestamp>;
 
-/// Use Job starts and slot releases when this replica did not see the grant.
+/// When each namespace last had its turn: its last grant, or the last slot it gave back when that
+/// is later. A Job's start stands for a grant that this replica did not see.
 fn turns<'a>(
     watched: impl Iterator<Item = &'a BuildRun>,
     recent: &'a Turns,
 ) -> BTreeMap<&'a str, Timestamp> {
-    let mut last = BTreeMap::new();
+    let mut last: BTreeMap<&str, Timestamp> =
+        recent.iter().map(|(ns, &at)| (ns.as_str(), at)).collect();
     for run in watched {
         let (Some(ns), Some(status)) = (run.metadata.namespace.as_deref(), &run.status) else {
             continue;
         };
-        if let Some(at) = status.start_time.or(status.slot_released_at) {
+        let started = status.start_time.filter(|_| !recent.contains_key(ns));
+        if let Some(at) = started.max(status.slot_released_at) {
             let turn = last.entry(ns).or_insert(at);
             *turn = (*turn).max(at);
         }
     }
-    last.extend(recent.iter().map(|(ns, &at)| (ns.as_str(), at)));
     last
 }
 

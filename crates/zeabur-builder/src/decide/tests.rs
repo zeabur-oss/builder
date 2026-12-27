@@ -2994,6 +2994,22 @@ fn a_returned_slot_goes_behind_its_own_namespace() {
 }
 
 #[test]
+fn a_returned_slot_goes_to_the_namespace_that_waits() {
+    let mut back = given_back("a", "old", "2026-10-22T07:00:00Z");
+    if let Some(status) = back.status.as_mut() {
+        status.slot_released_at = Some(ts("2026-10-22T07:40:00Z"));
+    }
+    let other = waiting("b", "other", "2026-10-22T07:05:00Z");
+    let recent = Turns::from([
+        ("a".to_owned(), ts("2026-10-22T07:20:00Z")),
+        ("b".to_owned(), ts("2026-10-22T07:30:00Z")),
+    ]);
+    let runs = [back, other];
+    assert!(admit_with_turns(&runs, &runs[1], 1, 1, &recent).is_ok());
+    assert!(admit_with_turns(&runs, &runs[0], 1, 1, &recent).is_err());
+}
+
+#[test]
 fn a_run_ahead_that_makes_no_progress_keeps_only_one_slot() {
     let a = waiting("a", "a2", "2026-10-22T07:00:00Z");
     let b = waiting("b", "b1", "2026-10-22T07:01:00Z");
