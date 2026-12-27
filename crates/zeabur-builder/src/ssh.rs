@@ -90,6 +90,17 @@ fn host_label(remote: &SshRemote) -> String {
     }
 }
 
+fn client_config(algorithms: Vec<Algorithm>) -> client::Config {
+    client::Config {
+        preferred: Preferred {
+            key: algorithms.into(),
+            ..Preferred::default()
+        },
+        inactivity_timeout: Some(READ_TIMEOUT),
+        ..client::Config::default()
+    }
+}
+
 /// The version 0 ref advertisement of the repository at `remote`.
 pub(crate) async fn advertisement(
     remote: &SshRemote,
@@ -106,14 +117,7 @@ pub(crate) async fn advertisement(
             "ssh-privatekey is not an unencrypted OpenSSH key: {e}"
         ))
     })?;
-    let config = Arc::new(client::Config {
-        preferred: Preferred {
-            key: algorithms.into(),
-            ..Preferred::default()
-        },
-        inactivity_timeout: Some(READ_TIMEOUT),
-        ..client::Config::default()
-    });
+    let config = Arc::new(client_config(algorithms));
 
     let stream = tokio::time::timeout(
         CONNECT_TIMEOUT,
@@ -374,13 +378,17 @@ mod tests {
     }
 
     /// Serves one connection on loopback; the `ssh://` URL to reach it.
-    async fn serve(host_key: u8, client_key: u8, advertisement: Vec<u8>) -> String {
+    async fn serve(
+        host_key: russh::keys::PrivateKey,
+        client_key: u8,
+        advertisement: Vec<u8>,
+    ) -> String {
         let Ok(listener) = tokio::net::TcpListener::bind("127.0.0.1:0").await else {
             panic!("no loopback port");
         };
         let port = listener.local_addr().map_or(0, |a| a.port());
         let config = Arc::new(russh::server::Config {
-            keys: vec![key(host_key)],
+            keys: vec![host_key],
             auth_rejection_time: Duration::ZERO,
             ..russh::server::Config::default()
         });
@@ -398,13 +406,13 @@ mod tests {
         format!("ssh://git@127.0.0.1:{port}/acme/api.git")
     }
 
-    fn known_hosts(url: &str, host_key: u8) -> String {
+    fn known_hosts(url: &str, host_key: &russh::keys::PrivateKey) -> String {
         let port = url
             .split(':')
             .nth(2)
             .and_then(|p| p.split('/').next())
             .unwrap_or_default();
-        let public = key(host_key).public_key().to_openssh().unwrap_or_default();
+        let public = host_key.public_key().to_openssh().unwrap_or_default();
         format!("[127.0.0.1]:{port} {public}\n")
     }
 
@@ -427,17 +435,45 @@ mod tests {
         advertisement(&remote, &openssh(&key(client_key)), known_hosts).await
     }
 
+    #[test]
+    fn offers_mlkem_first() {
+        let config = client_config(vec![Algorithm::Ed25519]);
+        assert_eq!(
+            config.preferred.kex.first().map(AsRef::as_ref),
+            Some("mlkem768x25519-sha256")
+        );
+    }
+
     #[tokio::test]
     async fn reads_the_advertisement() {
-        let url = serve(1, 2, refs()).await;
-        let answer = ask(&url, 2, &known_hosts(&url, 1)).await;
+        let url = serve(key(1), 2, refs()).await;
+        let answer = ask(&url, 2, &known_hosts(&url, &key(1))).await;
         assert_eq!(answer.ok(), Some(refs()));
     }
 
     #[tokio::test]
+    async fn reads_with_only_an_ecdsa_host_key() -> Result<(), Box<dyn std::error::Error>> {
+        // Made for this test only.
+        let host = russh::keys::PrivateKey::from_openssh(
+            "-----BEGIN OPENSSH PRIVATE KEY-----
+b3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAaAAAABNlY2RzYS
+1zaGEyLW5pc3RwMjU2AAAACG5pc3RwMjU2AAAAQQTfNWSdz/GKs9G0eOaonARsfaA5CCN8
+9f9Ld1y11OKupFmJNGbCWyml0lS/p5kZEk99lK3QNgRMows9+W7asvA0AAAAoCw7/O4sO/
+zuAAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBN81ZJ3P8Yqz0bR4
+5qicBGx9oDkII3z1/0t3XLXU4q6kWYk0ZsJbKaXSVL+nmRkST32UrdA2BEyjCz35btqy8D
+QAAAAhAKKvcro8i2EuHoS98dFGeLfLuGI6okTMt3qWo/mlkBftAAAABHRlc3QBAgM=
+-----END OPENSSH PRIVATE KEY-----
+",
+        )?;
+        let url = serve(host.clone(), 2, refs()).await;
+        assert_eq!(ask(&url, 2, &known_hosts(&url, &host)).await?, refs());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn refuses_another_host_key() {
-        let url = serve(1, 2, refs()).await;
-        let answer = ask(&url, 2, &known_hosts(&url, 3)).await;
+        let url = serve(key(1), 2, refs()).await;
+        let answer = ask(&url, 2, &known_hosts(&url, &key(3))).await;
         let Err(ResolveError::HostKey(_)) = answer else {
             panic!("expected a host key error");
         };
@@ -445,8 +481,8 @@ mod tests {
 
     #[tokio::test]
     async fn reports_a_refused_client_key() {
-        let url = serve(1, 2, refs()).await;
-        let answer = ask(&url, 4, &known_hosts(&url, 1)).await;
+        let url = serve(key(1), 2, refs()).await;
+        let answer = ask(&url, 4, &known_hosts(&url, &key(1))).await;
         let Err(ResolveError::Denied(_)) = answer else {
             panic!("expected the client key to be refused");
         };
