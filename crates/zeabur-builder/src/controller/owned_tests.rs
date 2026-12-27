@@ -142,6 +142,17 @@ impl Cluster {
         match method.as_str() {
             "GET" => (200, stored),
             "PATCH" if status.is_some() => {
+                #[derive(serde::Deserialize)]
+                struct RequestMeta {
+                    metadata: ObjectMeta,
+                }
+                let requested: RequestMeta = serde_json::from_slice(body).unwrap();
+                let current: ObjectMeta = serde_json::from_value(meta.clone()).unwrap();
+                if requested.metadata.resource_version.is_some()
+                    && requested.metadata.resource_version != current.resource_version
+                {
+                    return failure(409, "Conflict");
+                }
                 stored["status"] = sent["status"].clone();
                 (200, self.put(path.to_owned(), stored))
             }
@@ -462,11 +473,11 @@ impl World {
     /// A `Build` with its first run, which has not ended.
     async fn build_with_run(&self) -> (Build, BuildRun) {
         let build = self.create_build().await;
-        reconcile_build(Arc::new(build.clone()), Arc::clone(&self.ctx))
+        reconcile_build(Arc::new(build), Arc::clone(&self.ctx))
             .await
             .unwrap();
         let [run] = <[BuildRun; 1]>::try_from(self.runs().await).unwrap();
-        (build, run)
+        (self.api::<Build>().get(NAME).await.unwrap(), run)
     }
 }
 
@@ -521,7 +532,14 @@ async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
     assert_eq!(world.runs().await.len(), 1);
 
     world.run_pushes(&new, "new").await;
-    reconcile_build(new, Arc::clone(&world.ctx)).await.unwrap();
+    let replay = reconcile_build(new, Arc::clone(&world.ctx)).await;
+    if failing {
+        replay.unwrap();
+    } else {
+        assert!(
+            matches!(replay, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict())
+        );
+    }
     assert_eq!(world.tags(), ["new"]);
 }
 
@@ -814,7 +832,7 @@ async fn a_full_cluster_still_counts_namespace_overrides() {
     let owned = decide::owned(&build, &ctx.settings.default_registry).unwrap();
     let limits = namespace_limits(ctx, &world.namespace).await.unwrap();
     let mut status = BuildRunStatus::default();
-    reserve(ctx, &run, &build, &owned, &limits, &mut status)
+    reserve(ctx, &mut run.clone(), &build, &owned, &limits, &mut status)
         .await
         .unwrap()
         .unwrap();
@@ -841,7 +859,7 @@ async fn a_full_cluster_still_counts_namespace_overrides() {
     write::create_once(&Api::all(ctx.client.clone()), &ns)
         .await
         .unwrap();
-    let error = reserve(ctx, &run, &build, &owned, &limits, &mut status)
+    let error = reserve(ctx, &mut run, &build, &owned, &limits, &mut status)
         .await
         .unwrap()
         .unwrap_err();
@@ -849,4 +867,261 @@ async fn a_full_cluster_still_counts_namespace_overrides() {
         error.message,
         "1 of the cluster's 1 builds are running, 1 wait ahead"
     );
+}
+
+#[tokio::test]
+async fn a_failed_ref_change_cannot_schedule_the_previous_commit() {
+    let world = World::in_memory().await;
+    let mut build = world.create_build().await;
+    build.spec.source.kind = serde_json::from_value(json!({
+        "type": "git", "git": {
+            "url": "https://example.org/app", "ref": "next",
+            "credentialsRef": {"name": "missing"}
+        }
+    }))
+    .unwrap();
+    build.status = Some(BuildStatus {
+        observed_generation: Some(0),
+        remote_revision: Some("a".repeat(40)),
+        resolved_ref: Some("refs/heads/main".to_owned()),
+        last_resolved_at: Some(now()),
+        ..BuildStatus::default()
+    });
+    let builds = world.api::<Build>();
+    reconcile_build(Arc::new(build.clone()), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let refreshed = builds.get(NAME).await.unwrap();
+    build.metadata = refreshed.metadata;
+    build.status = refreshed.status;
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let status = builds.get(NAME).await.unwrap().status.unwrap();
+    assert_eq!(status.last_build_run_ref, None);
+    assert!(
+        status
+            .conditions
+            .iter()
+            .any(|c| c.kind == ConditionType::SourceReady
+                && c.reason == ConditionReason::CredentialsMissing.to_string())
+    );
+}
+
+#[tokio::test]
+async fn a_recreated_build_starts_its_own_run_for_the_same_revision() {
+    let world = World::in_memory().await;
+    let (_, old) = world.build_with_run().await;
+    world.delete_build().await;
+    let new = world.create_build().await;
+    reconcile_build(Arc::new(new.clone()), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let status = world
+        .api::<Build>()
+        .get(NAME)
+        .await
+        .unwrap()
+        .status
+        .unwrap();
+    let run = world
+        .api::<BuildRun>()
+        .get(&status.last_build_run_ref.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(
+        run.metadata.owner_references,
+        new.controller_owner_ref(&()).map(|o| vec![o])
+    );
+    assert!(build_and_builder(&world.ctx, &old).await.unwrap().is_err());
+}
+
+#[tokio::test]
+async fn the_run_recovers_a_lost_build_status_before_it_is_deleted() {
+    let world = World::in_memory().await;
+    let build = Arc::new(world.create_build().await);
+    world.fault(
+        Method::PATCH,
+        &format!("builds/{NAME}/status"),
+        Fault::Refuse,
+    );
+    assert!(
+        reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
+            .await
+            .is_err()
+    );
+    reconcile_build(build, Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let build = world.api::<Build>().get(NAME).await.unwrap();
+    let run = build
+        .status
+        .as_ref()
+        .unwrap()
+        .last_build_run_ref
+        .as_ref()
+        .unwrap();
+    world
+        .api::<BuildRun>()
+        .delete(run, &DeleteParams::default())
+        .await
+        .unwrap();
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert!(world.runs().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_pending_run_remembers_its_job_after_a_restart() {
+    let world = World::in_memory().await;
+    let (_, run) = world.build_with_run().await;
+    let runs = world.api::<BuildRun>();
+    let pending = BuildRunStatus {
+        phase: Some(Phase::Pending),
+        buildkitd_instance: Some("buildkitd-team-a-0".to_owned()),
+        ..BuildRunStatus::default()
+    };
+    apply_run_status(&runs, &run, pending).await.unwrap();
+    world.create_job(&run, true).await;
+    let run = runs.get(&run.name_any()).await.unwrap();
+    let name = run.name_any();
+    reconcile_run(Arc::new(run), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let adopted = runs.get(&name).await.unwrap();
+    assert_eq!(
+        adopted.status.as_ref().unwrap().job_ref.as_deref(),
+        Some(name.as_str())
+    );
+    world
+        .api::<Job>()
+        .delete(&name, &DeleteParams::default())
+        .await
+        .unwrap();
+    reconcile_run(Arc::new(adopted), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_eq!(
+        runs.get(&name).await.unwrap().status.unwrap().phase,
+        Some(Phase::Cancelled)
+    );
+}
+
+#[tokio::test]
+async fn a_stale_status_write_cannot_reopen_a_cancelled_run() {
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+    let running = BuildRunStatus {
+        phase: Some(Phase::Building),
+        ..BuildRunStatus::default()
+    };
+    let result = apply_run_status(&world.api(), &run, running).await;
+    assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+}
+
+#[tokio::test]
+async fn a_run_that_finished_since_the_list_keeps_its_result() {
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    let succeeded = BuildRunStatus {
+        phase: Some(Phase::Succeeded),
+        ..BuildRunStatus::default()
+    };
+    apply_run_status(&world.api(), &run, succeeded)
+        .await
+        .unwrap();
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+    assert_eq!(world.phase(&run).await, Some(Phase::Succeeded));
+}
+
+#[tokio::test]
+async fn a_failed_cleanup_does_not_block_other_deleted_builds() {
+    let world = World::in_memory().await;
+    let mut names = ["first", "second"];
+    names.sort_by_key(|name| record::object_name(&world.namespace, name));
+    let mut build = world.create_build().await;
+    world.delete_build().await;
+    for name in names {
+        build.metadata.name = Some(name.to_owned());
+        let image = format!("{}/{name}", world.namespace);
+        record_push(&world.ctx, &build, &image, now())
+            .await
+            .unwrap();
+        lock(&world.images).insert(format!("{image}:latest"));
+    }
+    let [failed, other] = names;
+    world.fault(Method::GET, &format!("builds/{failed}"), Fault::Refuse);
+    assert!(sweep_registry(&world.ctx).await.is_err());
+    assert!(!lock(&world.images).contains(&format!("{}/{other}:latest", world.namespace)));
+    sweep_registry(&world.ctx).await.unwrap();
+    assert!(lock(&world.images).is_empty());
+}
+
+#[tokio::test]
+async fn a_stale_build_cannot_write_the_status_of_its_replacement() {
+    let world = World::in_memory().await;
+    let old = world.create_build().await;
+    world.delete_build().await;
+    world.create_build().await;
+    let result = reconcile_build(Arc::new(old), Arc::clone(&world.ctx)).await;
+    assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
+    assert_eq!(world.api::<Build>().get(NAME).await.unwrap().status, None);
+}
+
+#[tokio::test]
+async fn pruning_waits_until_the_build_records_its_newest_attempt() {
+    let world = World::in_memory().await;
+    let mut build = world.create_build().await;
+    build.spec.history_limit = Some(1);
+    let runs = world.api::<BuildRun>();
+    let old = create_run(&runs, &build, &digest('b'), None, Trigger::Poll, 1)
+        .await
+        .unwrap();
+    let new = create_run(&runs, &build, &digest('a'), None, Trigger::Poll, 2)
+        .await
+        .unwrap();
+    for (run, at) in [
+        (&old, "2026-10-22T07:00:00Z"),
+        (&new, "2026-10-22T07:01:00Z"),
+    ] {
+        let mut failed = run_failed(Reason::BuildFailed, "build failed".to_owned());
+        failed.completion_time = Some(at.parse().unwrap());
+        apply_run_status(&runs, run, failed).await.unwrap();
+    }
+    build.status = Some(BuildStatus {
+        last_run_revision: Some(old.spec.revision.clone()),
+        last_run_generation: build.metadata.generation,
+        last_build_run_ref: old.metadata.name.clone(),
+        ..BuildStatus::default()
+    });
+    let build = Arc::new(build);
+    world.fault(
+        Method::PATCH,
+        &format!("builds/{NAME}/status"),
+        Fault::Refuse,
+    );
+    assert!(
+        reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
+            .await
+            .is_err()
+    );
+    reconcile_build(build, Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let status = world
+        .api::<Build>()
+        .get(NAME)
+        .await
+        .unwrap()
+        .status
+        .unwrap();
+    assert_eq!(status.last_run_revision, Some(new.spec.revision));
+    assert!(runs.get_opt(&old.name_any()).await.unwrap().is_none());
 }

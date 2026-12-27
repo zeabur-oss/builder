@@ -284,6 +284,7 @@ fn job_deadline(settings: &Settings) -> Duration {
 struct StatusPatch<'a, S> {
     api_version: String,
     kind: String,
+    metadata: ObjectMeta,
     status: &'a S,
 }
 
@@ -292,6 +293,7 @@ impl<'a, S> StatusPatch<'a, S> {
         Self {
             api_version: K::api_version(&()).into_owned(),
             kind: K::kind(&()).into_owned(),
+            metadata: ObjectMeta::default(),
             status,
         }
     }
@@ -304,18 +306,25 @@ struct WebhookStatus {
     last_webhook_at: Timestamp,
 }
 
-async fn apply_status<K, S>(api: &Api<K>, name: &str, status: &S) -> Result<(), ControllerError>
+/// A different version may already hold a terminal result or belong to a new object.
+async fn apply_status<K, S>(api: &Api<K>, object: &K, status: &S) -> Result<K, ControllerError>
 where
     S: Serialize + std::fmt::Debug + Sync,
-    K: kube::Resource<DynamicType = ()> + Clone + serde::de::DeserializeOwned + std::fmt::Debug,
+    K: kube::Resource<DynamicType = ()>
+        + Clone
+        + serde::de::DeserializeOwned
+        + std::fmt::Debug
+        + Sync,
 {
-    api.patch_status(
-        name,
-        &PatchParams::apply(MANAGER).force(),
-        &Patch::Apply(StatusPatch::new::<K>(status)),
-    )
-    .await?;
-    Ok(())
+    let mut patch = StatusPatch::new::<K>(status);
+    patch.metadata.resource_version = object.resource_version();
+    Ok(api
+        .patch_status(
+            &object.name_any(),
+            &PatchParams::apply(MANAGER).force(),
+            &Patch::Apply(patch),
+        )
+        .await?)
 }
 
 /// Writes a run's status with the conditions and rebuild request [`decide::run_status`] derives.
@@ -323,9 +332,9 @@ async fn apply_run_status(
     api: &Api<BuildRun>,
     run: &BuildRun,
     status: BuildRunStatus,
-) -> Result<(), ControllerError> {
+) -> Result<BuildRun, ControllerError> {
     let status = decide::run_status(run, status, now());
-    apply_status(api, &run.name_any(), &status).await
+    apply_status(api, run, &status).await
 }
 
 /// Runs the controllers, the buildkitd sweep and the webhook receiver until a termination
@@ -523,7 +532,7 @@ fn retry<K>(_: Arc<K>, error: &ControllerError, _: Arc<Context>) -> Action {
     Action::requeue(Duration::from_secs(30))
 }
 
-/// Spreads polls by up to ±10%, from the name and the clock's nanoseconds.
+/// Delays polls by up to 10%, from the name and the clock's nanoseconds.
 fn jitter(interval: Duration, name: &str) -> Duration {
     let seed = name.bytes().fold(
         u64::from(now().subsec_nanosecond().unsigned_abs()),
@@ -531,8 +540,7 @@ fn jitter(interval: Duration, name: &str) -> Duration {
     );
     let spread = interval.as_millis() / 10;
     let spread = u64::try_from(spread).unwrap_or(0).max(1);
-    let offset = seed % (2 * spread);
-    (interval + Duration::from_millis(offset)).saturating_sub(Duration::from_millis(spread))
+    interval + Duration::from_millis(seed % spread)
 }
 
 /// The Build's `ClusterBuilder`, recorded in its `BuilderReady` condition.
@@ -579,7 +587,7 @@ async fn reconcile_builder(
     );
     if builder.status.as_ref() != Some(&status) {
         let api = Api::<ClusterBuilder>::all(ctx.client.clone());
-        apply_status(&api, &builder.name_any(), &status).await?;
+        apply_status(&api, &builder, &status).await?;
     }
     Ok(Action::await_change())
 }
@@ -612,6 +620,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         .list(&ListParams::default().fields(&format!("spec.buildRef={name}")))
         .await?
         .items;
+    runs.retain(|run| decide::belongs_to(run, &build));
     let rebuild = decide::pending_rebuild(&build, &runs).is_some();
     let resolved = resolve_source(&ctx, &build, &mut status, rebuild || woken, interval, at).await;
     let mut requeue = jitter(decide::next_poll(&status, interval, at), &name);
@@ -647,6 +656,19 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
             }
         }
     }
+    answer_upload_request(&ctx, &build, &mut status, at).await?;
+    decide::summarise(&mut status, &runs, at, generation);
+    status.observed_generation = generation;
+    let unchanged = build.status.as_ref().is_some_and(|old| {
+        BuildStatus {
+            last_webhook_at: None,
+            ..old.clone()
+        } == status
+    });
+    if !unchanged {
+        apply_status(&builds, &build, &status).await?;
+    }
+    // Keep the previous attempt until the Build records its successor.
     let limit = build
         .spec
         .history_limit
@@ -658,21 +680,8 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
             .await
             .map(drop)
             .or_else(not_found)?;
-        runs.retain(|r| r.metadata.name.as_deref() != Some(old.as_str()));
     }
 
-    answer_upload_request(&ctx, &build, &mut status, at).await?;
-    decide::summarise(&mut status, &runs, at, generation);
-    status.observed_generation = generation;
-    let unchanged = build.status.as_ref().is_some_and(|old| {
-        BuildStatus {
-            last_webhook_at: None,
-            ..old.clone()
-        } == status
-    });
-    if !unchanged {
-        apply_status(&builds, &name, &status).await?;
-    }
     if let Some(run) = decide::notify_due(&build, &runs) {
         notify_targets(&ctx, &build, run).await?;
     }
@@ -693,6 +702,7 @@ async fn resolve_source(
         SourceKind::Git { git } => git,
         SourceKind::Archive { archive } => {
             let (ready, reason, message, digest) = decide::archive_source(archive);
+            status.last_resolved_at = None;
             status.remote_revision.clone_from(&digest);
             status.resolved_ref = None;
             decide::set_condition(
@@ -744,6 +754,8 @@ async fn resolve_source(
             );
         }
         Err(Refusal { reason, message }) => {
+            status.remote_revision = None;
+            status.resolved_ref = None;
             tracing::info!(build = %build.name_any(), %reason, message, "ref not resolved");
             decide::set_condition(
                 &mut status.conditions,
@@ -982,6 +994,11 @@ async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), Cont
     let Some(run) = runs.get_opt(name).await? else {
         return Ok(());
     };
+    if !decide::belongs_to(&run, build)
+        || decide::is_finished(run.status.as_ref().and_then(|s| s.phase))
+    {
+        return Ok(());
+    }
     let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), namespace);
     if let Some(job) = jobs.get_opt(name).await?
         && decide::controls(&run, &job)
@@ -1013,7 +1030,10 @@ async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), Cont
     Ok(())
 }
 
-async fn reconcile_run(run: Arc<BuildRun>, ctx: Arc<Context>) -> Result<Action, ControllerError> {
+async fn reconcile_run(
+    mut run: Arc<BuildRun>,
+    ctx: Arc<Context>,
+) -> Result<Action, ControllerError> {
     if !ctx.leader.is_leader() {
         return Ok(Action::await_change());
     }
@@ -1048,7 +1068,7 @@ async fn reconcile_run(run: Arc<BuildRun>, ctx: Arc<Context>) -> Result<Action, 
             )
             .await;
         }
-        return match Box::pin(start(&ctx, &run, status)).await {
+        return match Box::pin(start(&ctx, Arc::make_mut(&mut run), status)).await {
             Err(ControllerError::Kube(kube::Error::Api(e))) if e.code == 403 => {
                 refused_by_rbac(&ctx, &run, &namespace, e).await
             }
@@ -1056,12 +1076,6 @@ async fn reconcile_run(run: Arc<BuildRun>, ctx: Arc<Context>) -> Result<Action, 
         };
     };
 
-    // The cached run may not hold what the start that created the Job has just written.
-    let status = if status.job_ref.is_none() {
-        runs.get(&name).await?.status.unwrap_or_default()
-    } else {
-        status
-    };
     let status = decide::recorded(status, &job);
     let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
     let pod = match job.metadata.uid.as_deref() {
@@ -1077,12 +1091,13 @@ async fn reconcile_run(run: Arc<BuildRun>, ctx: Arc<Context>) -> Result<Action, 
     };
     match decide::observe(&job, pod.as_ref()) {
         Observed::Running(phase) => {
-            if status.phase != Some(phase) || status.reason.is_some() {
-                let next = BuildRunStatus {
-                    phase: Some(phase),
-                    reason: None,
-                    ..status
-                };
+            let next = BuildRunStatus {
+                phase: Some(phase),
+                reason: None,
+                message: None,
+                ..status
+            };
+            if run.status.as_ref() != Some(&next) {
                 apply_run_status(&runs, &run, next).await?;
             }
             Ok(Action::await_change())
@@ -1161,7 +1176,7 @@ async fn finish(
     let status = decide::run_status(run, status, now());
     apply_status(
         &Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace),
-        &name,
+        run,
         &status,
     )
     .await?;
@@ -1190,6 +1205,7 @@ async fn finish(
     if let Some(build) = Api::<Build>::namespaced(ctx.client.clone(), &namespace)
         .get_opt(&run.spec.build_ref)
         .await?
+        .filter(|build| decide::belongs_to(run, build))
     {
         let state = match (status.phase, status.reason) {
             (Some(Phase::Succeeded), _) => State::Success,
@@ -1274,6 +1290,7 @@ async fn notify_targets(
         status,
     )
     .await
+    .map(drop)
 }
 
 /// Keel's native webhook; the image reference sent.
@@ -1350,7 +1367,7 @@ async fn pending(
     if run.status.as_ref() != Some(&status) {
         let api =
             Api::<BuildRun>::namespaced(ctx.client.clone(), &run.namespace().unwrap_or_default());
-        apply_status(&api, &run.name_any(), &status).await?;
+        apply_status(&api, run, &status).await?;
     }
     Ok(Action::requeue(PENDING_RETRY))
 }
@@ -1419,7 +1436,11 @@ async fn build_and_builder(
         |what: &str, name: &str| Refusal::new(Reason::InfraError, format!("no {what} `{name}`"));
     let builds: Api<Build> =
         Api::namespaced(ctx.client.clone(), &run.namespace().unwrap_or_default());
-    let Some(build) = builds.get_opt(&run.spec.build_ref).await? else {
+    let Some(build) = builds
+        .get_opt(&run.spec.build_ref)
+        .await?
+        .filter(|build| decide::belongs_to(run, build))
+    else {
         return Ok(Err(missing("Build", &run.spec.build_ref)));
     };
     let builder = Api::<ClusterBuilder>::all(ctx.client.clone())
@@ -1547,7 +1568,7 @@ async fn admit(
 /// slot through its daemon's start and its Job's creation.
 async fn reserve(
     ctx: &Context,
-    run: &BuildRun,
+    run: &mut BuildRun,
     build: &Build,
     owned: &decide::Owned,
     limits: &decide::Limits,
@@ -1567,7 +1588,7 @@ async fn reserve(
     {
         status.reason = None;
         status.message = None;
-        apply_run_status(
+        *run = apply_run_status(
             &Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace),
             run,
             status.clone(),
@@ -1604,6 +1625,7 @@ async fn job_created(
         next,
     )
     .await
+    .map(drop)
 }
 
 /// What a run needs that only the `Build` decides: a parseable Git URL, its tags, and its
@@ -1742,7 +1764,7 @@ async fn daemon_for(
 
 async fn start(
     ctx: &Context,
-    run: &BuildRun,
+    run: &mut BuildRun,
     mut status: BuildRunStatus,
 ) -> Result<Action, ControllerError> {
     let namespace = run.namespace().unwrap_or_default();
@@ -2223,12 +2245,16 @@ async fn all_builds(
 async fn sweep_registry(ctx: &Context) -> Result<(), ControllerError> {
     let records = record::list(&records(ctx), PAGE).await?;
     let builds = all_builds(&ctx.client).await?;
+    let mut result = Ok(());
     for record in records {
-        if !builds.contains(&(record.namespace.clone(), record.name.clone())) {
-            clear_if_gone(ctx, &record.namespace, &record.name).await?;
+        if !builds.contains(&(record.namespace.clone(), record.name.clone()))
+            && let Err(error) = clear_if_gone(ctx, &record.namespace, &record.name).await
+        {
+            tracing::warn!(%error, namespace = %record.namespace, build = %record.name, "deleting repositories");
+            result = Err(error);
         }
     }
-    Ok(())
+    result
 }
 
 /// Deletes the repositories of deleted `Build`s: on each delete event, and by a sweep at start and
@@ -2354,10 +2380,7 @@ mod tests {
         let minute = Duration::from_mins(1);
         for name in ["a", "api", "a-much-longer-build-name"] {
             let d = jitter(minute, name);
-            assert!(
-                d >= Duration::from_secs(54) && d <= Duration::from_secs(66),
-                "{d:?}"
-            );
+            assert!(d >= minute && d <= Duration::from_secs(66), "{d:?}");
         }
     }
 }

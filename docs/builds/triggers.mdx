@@ -9,6 +9,8 @@ You can trigger Zeabur Builder builds with polling, push webhooks, a [GitHub App
 
 The controller queries the Git server for the ref every minute by default. A Build with `spec.source.git.githubApp` polls every 10 minutes when the controller receives webhooks. Set the polling interval with `spec.triggers.pollInterval`. The shortest interval is 5 seconds, and a smaller value counts as `5s`.
 
+The interval starts at the last successful lookup. A status update does not restart the timer. The controller spreads polls over up to 10% more time. If a lookup fails, check `SourceReady` for the cause. The controller waits for a successful lookup before scheduling another Git build.
+
 ## Configure a push webhook
 
 A push webhook wakes up Builds that track the repository and branch.

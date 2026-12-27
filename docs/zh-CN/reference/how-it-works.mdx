@@ -17,6 +17,8 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 
 省略 `ref` 时，控制器会跟踪仓库的默认分支，并将完整的 ref 名称（例如 `refs/heads/main`）写入 `status.resolvedRef`。如果服务器提供了 `HEAD`，但没有给出它指向的分支，控制器就会写入 `HEAD`。
 
+如果 `status.resolvedRef` 显示为 `HEAD`，向该仓库推送分支或标签都可以触发查询。控制器会向 Git 确认默认分支当前指向哪个 commit。
+
 </Step>
 
 <Step>
@@ -24,6 +26,10 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 ### 创建 BuildRun 与 Job
 
 控制器决定构建检测到的 commit 时，会先创建 `BuildRun`，再为这次构建创建 Job。
+
+重启后，控制器可以从 BuildRun 恢复已安排构建的版本。即使 BuildRun 仍显示 `Pending`，控制器也会继续跟踪已有的 Job。如果写入时发现状态已更新，控制器会重新读取对象再试。控制器会先更新 Build 上的构建记录，再按 `spec.historyLimit` 清理旧记录。
+
+删除 Build 后用原名重新创建，新 Build 会忽略归旧 Build 所有的运行记录。手动创建的 BuildRun 如果没有指定 Build 作为所有者，仍按 `spec.buildRef` 关联 Build。
 
 </Step>
 

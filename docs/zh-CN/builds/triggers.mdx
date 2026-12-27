@@ -9,6 +9,8 @@ description: 配置轮询与 push webhook、手动重新构建，并选择新 co
 
 控制器默认每分钟向 Git 服务器查询 ref。控制器接收 webhook 时，使用 `spec.source.git.githubApp` 的 Build 改为每 10 分钟查询一次。轮询间隔由 `spec.triggers.pollInterval` 配置，最短 5 秒，更小的值按 `5s` 处理。
 
+控制器从上次成功查到 commit 时开始计时，更新状态不会重新计时。为了错开轮询时间，实际间隔最多会延长 10%。查询失败时，可以查看 `SourceReady` 了解原因。等查到当前的 commit 后，控制器才会安排下一次 Git 构建。
+
 ## 配置 push webhook
 
 push webhook 会唤醒跟踪该仓库与分支的 Build。

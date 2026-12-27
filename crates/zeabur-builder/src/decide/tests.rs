@@ -2979,6 +2979,19 @@ fn the_message_counts_turns_and_skips_full_namespaces() {
 }
 
 #[test]
+fn an_early_wake_keeps_the_poll_due_at_the_original_time() {
+    let status = BuildStatus {
+        last_resolved_at: Some(ts("2026-10-22T07:59:05Z")),
+        remote_revision: Some(A.to_owned()),
+        ..BuildStatus::default()
+    };
+    assert_eq!(
+        next_poll(&status, DEFAULT_POLL, now()),
+        Duration::from_secs(5)
+    );
+}
+
+#[test]
 fn a_returned_slot_goes_behind_its_own_namespace() {
     let back = given_back("a", "old", "2026-10-22T07:00:00Z");
     let next = waiting("a", "new", "2026-10-22T07:10:00Z");
@@ -3119,4 +3132,30 @@ fn the_last_start_decides_the_turn_even_if_jobs_finish_out_of_order() {
     }
     assert!(admission(&runs, &runs[1], 1, 1).is_ok());
     assert!(admission(&runs, &runs[0], 1, 1).is_err());
+}
+
+#[test]
+fn a_lost_update_advances_the_revision_but_a_deletion_does_not_rewind_it() {
+    let mut old = run("old", A, Some(Phase::Failed), "2026-10-22T07:00:00Z");
+    let mut new = run("new", B, Some(Phase::Failed), "2026-10-22T07:01:00Z");
+    old.annotations_mut()
+        .insert(annotations::RUN_SEQUENCE.to_owned(), "1".to_owned());
+    new.annotations_mut()
+        .insert(annotations::RUN_SEQUENCE.to_owned(), "2".to_owned());
+    let mut status = BuildStatus {
+        last_run_revision: Some(A.to_owned()),
+        last_run_generation: Some(1),
+        last_build_run_ref: old.metadata.name.clone(),
+        ..BuildStatus::default()
+    };
+    summarise(&mut status, &[old.clone(), new], now(), Some(1));
+    assert_eq!(status.last_run_revision.as_deref(), Some(B));
+    summarise(&mut status, &[old], now(), Some(1));
+    assert_eq!(status.last_run_revision.as_deref(), Some(B));
+}
+
+#[test]
+fn a_manual_run_with_no_owner_still_follows_its_build() {
+    let manual = run("manual", A, None, "2026-10-22T07:00:00Z");
+    assert!(belongs_to(&manual, &build()));
 }

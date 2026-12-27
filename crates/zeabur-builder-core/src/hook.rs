@@ -350,12 +350,11 @@ fn valid_ref(name: &str) -> bool {
 }
 
 /// Whether a push of `pushed` concerns a `Build` that follows `followed`. `HEAD` follows the
-/// default branch, which is `resolved` once the controller has asked; before that every push
-/// counts.
+/// default branch, so every push counts until the server names the target of `HEAD`.
 #[must_use]
 pub fn ref_matches(followed: &str, resolved: Option<&str>, pushed: &str) -> bool {
     if followed == DEFAULT_BRANCH {
-        return resolved.is_none_or(|r| r == pushed);
+        return resolved.is_none_or(|r| r == DEFAULT_BRANCH || r == pushed);
     }
     candidates(followed).iter().any(|c| c == pushed)
 }
@@ -562,6 +561,11 @@ mod tests {
             "refs/heads/dev"
         ));
         assert!(ref_matches("HEAD", None, "refs/heads/dev"));
+    }
+
+    #[test]
+    fn a_default_branch_without_a_symbolic_target_still_wakes() {
+        assert!(ref_matches("HEAD", Some("HEAD"), "refs/heads/main"));
     }
 
     #[test]

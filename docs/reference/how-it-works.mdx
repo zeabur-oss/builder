@@ -17,6 +17,8 @@ The controller uses Git's smart HTTP or SSH protocol to resolve the `Build` ref 
 
 If you omit `ref`, the controller tracks the repository's default branch and writes the full ref name, such as `refs/heads/main`, to `status.resolvedRef`. If the server advertises `HEAD` without its symbolic target, the controller writes `HEAD` instead.
 
+When `status.resolvedRef` is `HEAD`, any matching repository push can wake the Build. The controller asks Git which commit to build.
+
 </Step>
 
 <Step>
@@ -24,6 +26,10 @@ If you omit `ref`, the controller tracks the repository's default branch and wri
 ### Create a BuildRun and Job
 
 When the controller decides to build a detected commit, it creates a `BuildRun`, then creates a Job for that build.
+
+After a restart, the controller can recover the scheduled revision from the BuildRun and resume watching its existing Job, even while it is `Pending`. If a status write conflicts with a newer result, the controller reads the updated object before retrying. The controller records the new attempt on the Build before pruning older runs to meet `spec.historyLimit`.
+
+If you delete and recreate a Build with the same name, the new Build ignores runs owned by the previous Build. A run you create by hand without a Build owner still follows `spec.buildRef`.
 
 </Step>
 
