@@ -139,6 +139,24 @@ pub(crate) const fn is_finished(phase: Option<Phase>) -> bool {
     )
 }
 
+/// Time until the controller can delete the Job. Only a saved outcome releases it.
+pub(crate) fn job_cleanup_after(
+    status: &BuildRunStatus,
+    ttl: Duration,
+    now: Timestamp,
+) -> Option<Duration> {
+    if !is_finished(status.phase) {
+        return None;
+    }
+    match (status.phase, status.completion_time) {
+        (Some(Phase::Cancelled), _) | (_, None) => Some(Duration::ZERO),
+        (_, Some(end)) => {
+            let due = end.checked_add(ttl).unwrap_or(Timestamp::MAX);
+            Some(Duration::try_from(due.duration_since(now)).unwrap_or_default())
+        }
+    }
+}
+
 /// A run made by hand can have no Build owner. An owned run follows its Build's UID.
 pub(crate) fn belongs_to(run: &BuildRun, build: &Build) -> bool {
     run.spec.build_ref == build.metadata.name.as_deref().unwrap_or_default()
@@ -388,13 +406,14 @@ pub(crate) fn run_prefix(build: &Build) -> String {
 }
 
 /// The name of the run the `Build` reconciler creates for `revision`: [`run_prefix`] and five
-/// characters from a SHA-256 of the `Build`'s UID and generation, the commit and the `rebuild`
+/// characters from a SHA-256 of the `Build`'s UID and generation, sequence, commit and `rebuild`
 /// value, so two replicas that decide the same run give it the same name and the second create
 /// gets `409 Conflict`.
-pub(crate) fn run_name(build: &Build, revision: &str) -> String {
+pub(crate) fn run_name(build: &Build, revision: &str, attempt: u64) -> String {
     let input: Vec<u8> = [
         build.metadata.uid.as_deref().unwrap_or_default(),
         &build.metadata.generation.unwrap_or_default().to_string(),
+        &attempt.to_string(),
         revision,
         rebuild_value(&build.metadata).unwrap_or_default(),
     ]
@@ -427,10 +446,28 @@ pub(crate) struct NextRun {
     pub(crate) cancel: Vec<String>,
 }
 
+/// Whether a person started a run of `remote` after the last run of `attempt`.
+///
+/// A run of another commit says nothing about `remote`: it can be a step back on purpose. When no
+/// run of `attempt` is left, nothing shows which came later, so `remote` builds.
+fn built_by_hand(runs: &[BuildRun], remote: &str, attempt: Option<&str>) -> bool {
+    let last = runs
+        .iter()
+        .filter(|r| Some(r.spec.revision.as_str()) == attempt)
+        .map(creation_order)
+        .max();
+    last.is_some_and(|last| {
+        runs.iter()
+            .filter(|r| sequence(r).is_none() && r.spec.revision == remote)
+            .any(|r| creation_order(r) > last)
+    })
+}
+
 /// Decides whether `remote` needs a build.
 ///
-/// A commit that already has a `BuildRun`, in any phase, gets no other, so a broken commit is not
-/// retried by itself. A spec edit is the exception: when the last run was created for another
+/// Only the latest attempt suppresses a repeat, even on failure, and so does a newer run that a
+/// person started for the same commit. A spec edit is the exception:
+/// when the last run was created for another
 /// generation and no run in `runs` records this one, the commit builds again, as `Manual`. The
 /// check of `runs` matters because the cached `Build` can lag the status this reconciler wrote. A
 /// [pending rebuild](pending_rebuild) does the same. A new commit is built with `found_by`.
@@ -446,9 +483,16 @@ pub(crate) fn next_run(
     let status = build.status.as_ref();
     let latest = status.and_then(|s| s.latest_revision.as_deref());
     let last_run = status.and_then(|s| s.last_run_revision.as_deref());
-    let new_commit = latest != Some(remote)
-        && last_run != Some(remote)
-        && !runs.iter().any(|r| r.spec.revision == remote);
+    let attempt = unrecorded(status, runs)
+        .map(|r| r.spec.revision.as_str())
+        .or(last_run)
+        .or_else(|| {
+            runs.iter()
+                .max_by_key(|r| creation_order(r))
+                .map(|r| r.spec.revision.as_str())
+        })
+        .or(latest);
+    let new_commit = attempt != Some(remote) && !built_by_hand(runs, remote, attempt);
     let spec_changed = last_run.is_some()
         && status.and_then(|s| s.last_run_generation) != build.metadata.generation
         && !runs
@@ -486,10 +530,11 @@ fn finished_at(run: &BuildRun) -> Option<Timestamp> {
         .or_else(|| run.metadata.creation_timestamp.as_ref().map(|t| t.0))
 }
 
-/// The next run only needs to sort after the runs still present for this Build.
-pub(crate) fn next_sequence(runs: &[BuildRun]) -> u64 {
+/// The number of the next run: above every run there was, deleted ones included.
+pub(crate) fn next_sequence(status: Option<&BuildStatus>, runs: &[BuildRun]) -> u64 {
     runs.iter()
         .filter_map(sequence)
+        .chain(status.and_then(|s| s.last_run_sequence))
         .max()
         .unwrap_or_default()
         .saturating_add(1)
@@ -527,6 +572,11 @@ pub(crate) fn prune(runs: &[BuildRun], limit: usize, generation: Option<i64>) ->
     let mut names: Vec<String> = finished
         .into_iter()
         .skip(limit)
+        .filter(|r| {
+            r.status
+                .as_ref()
+                .is_none_or(|s| s.github_status_pending.is_none())
+        })
         .filter_map(|r| r.metadata.name.clone())
         .filter(|name| !keep.contains(&Some(name.as_str())))
         .collect();
@@ -1123,9 +1173,6 @@ pub(crate) fn idlest<'a>(
 /// run waits for: a replaced build never overlaps the one that replaced it.
 pub(crate) fn previous_running(jobs: &[Job], pods: &[Pod], run: &str) -> Option<String> {
     let other = |name: &Option<String>| name.as_deref() != Some(run);
-    let unfinished = |job: &Job| {
-        job_condition(job, "Complete").is_none() && job_condition(job, "Failed").is_none()
-    };
     let label = |meta: &ObjectMeta| {
         meta.labels
             .as_ref()
@@ -1134,7 +1181,7 @@ pub(crate) fn previous_running(jobs: &[Job], pods: &[Pod], run: &str) -> Option<
     };
     let job = jobs
         .iter()
-        .filter(|j| other(&j.metadata.name) && unfinished(j))
+        .filter(|j| other(&j.metadata.name) && !job_finished(j))
         .find_map(|j| j.metadata.name.clone());
     let pod = pods
         .iter()
@@ -1359,25 +1406,42 @@ pub(crate) fn from_job(status: BuildRunStatus, job: &Job) -> BuildRunStatus {
     }
 }
 
-/// A run can reach the API server before the Build status. Do not rewind after a deletion.
-fn recover_last_run(status: &mut BuildStatus, runs: &[BuildRun]) {
-    let Some(run) = runs
-        .iter()
-        .filter(|r| sequence(r).is_some())
-        .max_by_key(|r| creation_order(r))
-    else {
-        return;
-    };
-    let previous = runs
-        .iter()
-        .find(|r| r.metadata.name == status.last_build_run_ref);
-    if let Some(generation) = recorded_generation(run)
-        && (status.last_run_generation < Some(generation)
-            || previous.is_some_and(|r| creation_order(r) < creation_order(run)))
-    {
+/// The number of the last run in the `Build` status.
+fn recorded_sequence(status: &BuildStatus, runs: &[BuildRun]) -> Option<u64> {
+    status.last_run_sequence.or_else(|| {
+        // Builder v0.4.1 and earlier recorded the name only. If that run was deleted, no
+        // run that is left came after it.
+        status.last_run_revision.as_ref()?;
+        let name = status.last_build_run_ref.as_ref()?;
+        runs.iter()
+            .find(|r| r.metadata.name.as_ref() == Some(name))
+            .map_or_else(|| runs.iter().filter_map(sequence).max(), sequence)
+    })
+}
+
+/// The newest run that was created but is not in the `Build` status, because the controller
+/// stopped in between.
+pub(crate) fn unrecorded<'a>(
+    status: Option<&BuildStatus>,
+    runs: &'a [BuildRun],
+) -> Option<&'a BuildRun> {
+    let recorded = status.and_then(|s| recorded_sequence(s, runs));
+    runs.iter()
+        .max_by_key(|r| sequence(r))
+        .filter(|r| sequence(r) > recorded)
+}
+
+fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun]) {
+    status.last_run_sequence = recorded_sequence(status, runs);
+    if let Some(run) = unrecorded(Some(status), runs) {
         status.last_run_revision = Some(run.spec.revision.clone());
-        status.last_run_generation = Some(generation);
+        status.last_run_generation = recorded_generation(run);
+        status.last_run_sequence = sequence(run);
     }
+    status.last_build_run_ref = runs
+        .iter()
+        .max_by_key(|r| creation_order(r))
+        .and_then(|r| r.metadata.name.clone());
 }
 
 /// `Build.status` fields that follow from its runs. The image and the plan name the repository
@@ -1407,11 +1471,7 @@ pub(crate) fn summarise(
         }
         status.exposed_ports = run_status.exposed_ports;
     }
-    recover_last_run(status, runs);
-    status.last_build_run_ref = runs
-        .iter()
-        .max_by_key(|r| creation_order(r))
-        .and_then(|r| r.metadata.name.clone());
+    summarise_attempt(status, runs);
     let current = || runs.iter().filter(|r| built_from(r, generation));
     let newest = current().max_by_key(|r| creation_order(r));
     let (ready, reason, message) = newest.map_or_else(
@@ -1610,6 +1670,11 @@ pub(crate) enum Observed {
     Running(Phase),
     /// Finished.
     Finished(Box<BuildRunStatus>),
+}
+
+/// A terminal Job still holds the result until its run records it.
+pub(crate) fn job_finished(job: &Job) -> bool {
+    job_condition(job, "Complete").is_some() || job_condition(job, "Failed").is_some()
 }
 
 fn job_condition(job: &Job, kind: &str) -> Option<String> {

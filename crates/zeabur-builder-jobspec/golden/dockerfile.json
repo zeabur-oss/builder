@@ -228,8 +228,7 @@
             }
           ]
         }
-      },
-      "ttlSecondsAfterFinished": 600
+      }
     }
   },
   {

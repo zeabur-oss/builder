@@ -5,6 +5,8 @@ description: 配置轮询与 push webhook、手动重新构建，并选择新 co
 
 你可以用轮询、push webhook、[GitHub App](./private-repos.mdx) 或手动重新构建，触发 Zeabur Builder 构建。
 
+分支从提交 A 改到 B，又回到 A 时，控制器会重新构建 A。分支一直停在同一个提交时，失败的构建不会自动重试。
+
 ## 轮询
 
 控制器默认每分钟向 Git 服务器查询 ref。控制器接收 webhook 时，使用 `spec.source.git.githubApp` 的 Build 改为每 10 分钟查询一次。轮询间隔由 `spec.triggers.pollInterval` 配置，最短 5 秒，更小的值按 `5s` 处理。
@@ -99,6 +101,8 @@ spec:
 | --- | --- |
 | `Replace`（默认） | 取消运行中的构建。 |
 | `Queue` | 让运行中的构建完成。 |
+
+新提交到达时，如果上一个 Job 已经结束，控制器仍会记录它的结果。取消 Job 无法撤回已经发给镜像仓库的推送请求。部署指定版本时请使用镜像的 digest。
 
 ## 用 kubectl 完成相同操作
 

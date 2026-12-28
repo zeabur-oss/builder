@@ -689,7 +689,11 @@ fn build(state_dir: &Path) -> Result<Outputs, Failure> {
         None,
         false,
     )?;
-    let built = (|| {
+    let outcome = (|| {
+        if let Some(path) = std::env::var_os("GITHUB_STATE") {
+            let mut file = fs::OpenOptions::new().append(true).open(path)?;
+            writeln!(file, "registry={registry}")?;
+        }
         let address = docker(&strings(&["port", &registry, "5000/tcp"]), &[], None, false)?;
         let loopback = address
             .strip_prefix("127.0.0.1:")
@@ -714,31 +718,28 @@ fn build(state_dir: &Path) -> Result<Outputs, Failure> {
             .digest
             .filter(|d| result.result == Outcome::Succeeded && is_digest(d))
             .ok_or_else(|| Failure::new("the build failed"))?;
-        Ok(Built {
+        let built = Built {
             registry: registry.clone(),
             staging: format!("{address}/app"),
             digest,
-        })
-    })();
-    let built = match built {
-        Ok(built) => built,
-        Err(e) => {
-            drop(docker(&strings(&["rm", "-f", &registry]), &[], None, false));
-            return Err(e);
+        };
+        let outputs = vec![
+            ("state", work.display().to_string()),
+            ("image", format!("{}@{}", built.staging, built.digest)),
+            ("digest", built.digest.clone()),
+        ];
+        let mut outputs = outputs;
+        if let (true, Some(kept)) = (state.save_cache, &state.cache) {
+            outputs.push(("cache", pack_cache(kept)?.display().to_string()));
         }
-    };
-    let outputs = vec![
-        ("state", work.display().to_string()),
-        ("image", format!("{}@{}", built.staging, built.digest)),
-        ("digest", built.digest.clone()),
-    ];
-    let mut outputs = outputs;
-    if let (true, Some(kept)) = (state.save_cache, &state.cache) {
-        outputs.push(("cache", pack_cache(kept)?.display().to_string()));
+        state.built = Some(built);
+        save(&work, &state)?;
+        Ok(outputs)
+    })();
+    if outcome.is_err() {
+        drop(docker(&strings(&["rm", "-f", &registry]), &[], None, false));
     }
-    state.built = Some(built);
-    save(&work, &state)?;
-    Ok(outputs)
+    outcome
 }
 
 /// Creates `RUNNER_TEMP/zeabur-buildkit` and, if the Actions cache restored the archive and the
@@ -816,6 +817,23 @@ fn publish(args: &PublishArgs) -> Result<Outputs, Failure> {
     let Some(built) = &state.built else {
         return Err(Failure::new("run build first"));
     };
+    let outcome = publish_image(args, &work, &state, built);
+    drop(fs::remove_dir_all(work.join("publish-auth")));
+    drop(docker(
+        &strings(&["rm", "-f", &built.registry]),
+        &[],
+        None,
+        false,
+    ));
+    outcome
+}
+
+fn publish_image(
+    args: &PublishArgs,
+    work: &Path,
+    state: &State,
+    built: &Built,
+) -> Result<Outputs, Failure> {
     let target = args.image.clone().unwrap_or_else(|| state.image.clone());
     let host = registry_host(&target)
         .ok_or_else(|| Failure::new("expected a registry host and repository, without a tag"))?;
@@ -831,50 +849,39 @@ fn publish(args: &PublishArgs) -> Result<Outputs, Failure> {
                 return Err(Failure::new("github.token publishes only to ghcr.io"));
             }
             sign_in(&signed_in)?;
-            signed_in.clone()
+            signed_in
         }
         Auth::Docker => std::env::var("DOCKER_CONFIG").map_or_else(
             |_| PathBuf::from(var("HOME").unwrap_or_default()).join(".docker"),
             PathBuf::from,
         ),
     };
-    let copied = (|| {
-        let user = user(&work)?;
-        let crane = |words: &[&str]| -> Vec<String> {
-            let mut args = strings(&["run", "--rm", "--network", "host", "--user", &user]);
-            args.extend(strings(&[
-                "-e",
-                "HOME=/tmp",
-                "-e",
-                "DOCKER_CONFIG=/auth",
-                "-v",
-            ]));
-            args.push(format!("{}:/auth:ro", auth.display()));
-            args.push(images::CRANE.to_owned());
-            args.extend(strings(words));
-            args
-        };
-        let source = format!("{}@{}", built.staging, built.digest);
-        for tag in &state.tags {
-            let reference = format!("{target}:{tag}");
-            docker(&crane(&["copy", &source, &reference]), &[], None, true)?;
-            let digest = docker(&crane(&["digest", &reference]), &[], None, false)?;
-            if digest != built.digest {
-                return Err(Failure::new(format!(
-                    "the registry changed the digest of {reference}"
-                )));
-            }
+    let user = user(work)?;
+    let crane = |words: &[&str]| -> Vec<String> {
+        let mut args = strings(&["run", "--rm", "--network", "host", "--user", &user]);
+        args.extend(strings(&[
+            "-e",
+            "HOME=/tmp",
+            "-e",
+            "DOCKER_CONFIG=/auth",
+            "-v",
+        ]));
+        args.push(format!("{}:/auth:ro", auth.display()));
+        args.push(images::CRANE.to_owned());
+        args.extend(strings(words));
+        args
+    };
+    let source = format!("{}@{}", built.staging, built.digest);
+    for tag in &state.tags {
+        let reference = format!("{target}:{tag}");
+        docker(&crane(&["copy", &source, &reference]), &[], None, true)?;
+        let digest = docker(&crane(&["digest", &reference]), &[], None, false)?;
+        if digest != built.digest {
+            return Err(Failure::new(format!(
+                "the registry changed the digest of {reference}"
+            )));
         }
-        Ok(())
-    })();
-    drop(fs::remove_dir_all(&signed_in));
-    copied?;
-    drop(docker(
-        &strings(&["rm", "-f", &built.registry]),
-        &[],
-        None,
-        false,
-    ));
+    }
     let mut outputs = vec![
         ("image", format!("{target}@{}", built.digest)),
         ("digest", built.digest.clone()),

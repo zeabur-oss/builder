@@ -188,6 +188,9 @@ pub struct BuildRunStatus {
         rename = "checkRunID"
     )]
     pub check_run_id: Option<i64>,
+    /// Destination of a pending commit status until GitHub accepts the result.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub github_status_pending: Option<CommitStatusTarget>,
     /// When the Job was created.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
@@ -231,6 +234,19 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_CONDITIONS)))]
     pub conditions: Vec<Condition>,
+}
+
+/// The installation and repository used when a run started.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStatusTarget {
+    /// The GitHub App installation.
+    #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
+    pub installation_id: i64,
+    /// The canonical repository key without credentials or query parameters.
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::build::MAX_URL)))]
+    pub repository: String,
 }
 
 /// One build step: a `BuildKit` vertex, or `fetch` or `plan`.

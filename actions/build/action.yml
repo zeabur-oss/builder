@@ -7,29 +7,16 @@ inputs:
   secrets-json:
     description: Values of the Build's secretKeyRefs, as {"secret":{"key":"value"}}.
     default: '{}'
+  github-token:
+    description: Token to pull private GHCR base images.
+    default: ${{ github.token }}
 outputs:
   image:
     description: The image on this runner, pinned by digest, for docker run.
-    value: ${{ steps.build.outputs.image }}
   digest:
     description: The image manifest digest.
-    value: ${{ steps.build.outputs.digest }}
 runs:
-  using: composite
-  steps:
-    - name: Build a Zeabur image
-      id: build
-      shell: bash
-      env:
-        STATE: ${{ inputs.state }}
-        ZB_BUILD_SECRETS: ${{ inputs.secrets-json }}
-        # Private GHCR base images are pulled with the workflow token.
-        ZB_GITHUB_TOKEN: ${{ github.token }}
-      run: '"$RUNNER_TEMP/zeabur-builder-actions" build --state "$STATE"'
-    # Only a build of the default branch packs the state. Plan restored it under the same key.
-    - name: Save buildkitd's state
-      if: steps.build.outputs.cache != ''
-      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      with:
-        path: ${{ steps.build.outputs.cache }}
-        key: zeabur-buildkit-${{ runner.os }}-${{ runner.arch }}-${{ github.job }}-${{ github.run_id }}-${{ github.run_attempt }}
+  using: node24
+  main: build.js
+  post: cleanup.js
+  post-if: always()

@@ -287,7 +287,7 @@ fn settings(namespace: &str, default_registry: &str) -> Settings {
             limit: "512Mi".to_owned(),
         },
         job_deadline_seconds: 3600,
-        job_ttl_seconds: 600,
+        job_ttl: Duration::from_mins(10),
         github_app_secret: "github-app".to_owned(),
         github_app_grants: "github-app-installations".to_owned(),
         namespace_role: None,
@@ -455,9 +455,9 @@ impl World {
                 "ownerReferences": own.then(|| run.controller_owner_ref(&())).into_iter()
                     .flatten().collect::<Vec<_>>(),
             },
-            "spec": {"suspend": true, "template": {"spec": {
+            "spec": {"template": {"spec": {
                 "restartPolicy": "Never",
-                "containers": [{"name": "build", "image": "builder-job"}],
+                "containers": [{"name": "build", "image": "builder-job", "imagePullPolicy": "Never"}],
             }}},
         }))
         .unwrap();
@@ -606,9 +606,17 @@ async fn a_cancelled_run_takes_its_own_job_along(world: &World) {
     let (build, run) = world.build_with_run().await;
     world.create_job(&run, true).await;
 
-    cancel_run(&world.ctx, &build, &run.name_any())
-        .await
-        .unwrap();
+    // Kubernetes can write the Job between the read and the delete. The controller then reconciles
+    // the run again.
+    let mut attempts = 0;
+    while let Err(error) = cancel_run(&world.ctx, &build, &run.name_any()).await {
+        attempts += 1;
+        assert!(
+            attempts < 5
+                && matches!(&error, ControllerError::Kube(kube::Error::Api(e)) if e.is_conflict()),
+            "{error}"
+        );
+    }
 
     assert!(!world.has_job(&run).await);
     assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
@@ -981,6 +989,314 @@ async fn the_run_recovers_a_lost_build_status_before_it_is_deleted() {
 }
 
 #[tokio::test]
+async fn a_result_survives_an_outage_longer_than_the_ttl_and_a_failed_save() {
+    use k8s_openapi::api::batch::v1::{JobCondition, JobSpec, JobStatus};
+    use k8s_openapi::api::core::v1::{
+        ContainerState, ContainerStateTerminated, ContainerStatus, PodStatus,
+    };
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    let job = Job {
+        metadata: ObjectMeta {
+            name: run.metadata.name.clone(),
+            owner_references: Some(vec![run.controller_owner_ref(&()).unwrap()]),
+            ..ObjectMeta::default()
+        },
+        spec: Some(JobSpec::default()),
+        status: Some(JobStatus {
+            completion_time: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                "2020-01-01T00:00:00Z".parse().unwrap(),
+            )),
+            conditions: Some(vec![JobCondition {
+                type_: "Complete".into(),
+                status: "True".into(),
+                ..JobCondition::default()
+            }]),
+            ..JobStatus::default()
+        }),
+    };
+    let jobs = world.api::<Job>();
+    let Created::New(job) = write::create_once(&jobs, &job).await.unwrap() else {
+        unreachable!()
+    };
+    let result = json!({"result":"succeeded","digest":digest('b'),"tags":["main"]});
+    let pod = Pod {
+        metadata: ObjectMeta {
+            name: Some("finished".into()),
+            owner_references: Some(vec![job.controller_owner_ref(&()).unwrap()]),
+            labels: Some(BTreeMap::from([(
+                "batch.kubernetes.io/controller-uid".into(),
+                job.uid().unwrap(),
+            )])),
+            ..ObjectMeta::default()
+        },
+        status: Some(PodStatus {
+            container_statuses: Some(vec![ContainerStatus {
+                name: "build".into(),
+                state: Some(ContainerState {
+                    terminated: Some(ContainerStateTerminated {
+                        message: Some(result.to_string()),
+                        ..ContainerStateTerminated::default()
+                    }),
+                    ..ContainerState::default()
+                }),
+                ..ContainerStatus::default()
+            }]),
+            ..PodStatus::default()
+        }),
+        ..Pod::default()
+    };
+    write::create_once(&world.api(), &pod).await.unwrap();
+    let name = run.name_any();
+    let run = Arc::new(run);
+    world.fault(
+        Method::PATCH,
+        &format!("buildruns/{name}/status"),
+        Fault::Refuse,
+    );
+    assert!(
+        reconcile_run(Arc::clone(&run), Arc::clone(&world.ctx))
+            .await
+            .is_err()
+    );
+    cancel_run(&world.ctx, &build, &name).await.unwrap();
+    assert!(world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, None);
+    reconcile_run(run, Arc::clone(&world.ctx)).await.unwrap();
+    let runs = world.api::<BuildRun>();
+    let done = runs.get(&name).await.unwrap();
+    assert_eq!(
+        done.status.as_ref().unwrap().image_digest,
+        Some(digest('b'))
+    );
+    assert_eq!(done.status.as_ref().unwrap().phase, Some(Phase::Succeeded));
+    assert_eq!(done.status.as_ref().unwrap().job_ref.as_ref(), Some(&name));
+    let action = reconcile_run(Arc::new(done.clone()), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_ne!(action, Action::await_change());
+    assert!(world.has_job(&done).await);
+    let mut restarted = context(
+        &world.ctx.client,
+        &world.namespace,
+        &world.ctx.settings.default_registry,
+    );
+    Arc::get_mut(&mut restarted).unwrap().settings.job_ttl = Duration::ZERO;
+    reconcile_run(Arc::new(done.clone()), restarted)
+        .await
+        .unwrap();
+    assert!(!world.has_job(&done).await);
+    assert_eq!(runs.get(&name).await.unwrap().status, done.status);
+}
+
+#[tokio::test]
+async fn credentials_belong_to_one_attempt() {
+    let world = World::in_memory().await;
+    let (_, run) = world.build_with_run().await;
+    let name = format!("{}-registry", run.name_any());
+    let first = ByteString(b"first".to_vec());
+    ensure_registry_secret(&world.ctx, &run, &name, first.clone())
+        .await
+        .unwrap();
+    ensure_registry_secret(&world.ctx, &run, &name, ByteString(b"second".to_vec()))
+        .await
+        .unwrap();
+    let saved = world.api::<Secret>().get(&name).await.unwrap();
+    assert_eq!(saved.data.unwrap().get(".dockerconfigjson"), Some(&first));
+    let mut other = run;
+    other.metadata.uid = Some("new".into());
+    assert!(
+        ensure_registry_secret(&world.ctx, &other, &name, ByteString::default())
+            .await
+            .is_err()
+    );
+}
+
+#[test]
+fn a_build_pod_wakes_its_run_in_the_same_namespace() {
+    let mut pod = Pod::default();
+    pod.metadata.namespace = Some("team-a".to_owned());
+    assert_eq!(pod_run(&pod), None);
+    pod.labels_mut()
+        .insert(labels::BUILD_RUN.to_owned(), "api-a".into());
+    assert_eq!(
+        pod_run(&pod),
+        Some(ObjectRef::new("api-a").within("team-a"))
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_run_still_owes_its_github_status_after_restart() {
+    let world = World::in_memory().await;
+    let (mut build, run) = world.build_with_run().await;
+    build.spec.source.kind = serde_json::from_value(json!({
+        "type":"git", "git":{"url":"https://github.com/acme/api","ref":"main","githubApp":{"installationId":1}}
+    })).unwrap();
+    let runs = world.api::<BuildRun>();
+    let pending = BuildRunStatus {
+        phase: Some(Phase::Building),
+        job_ref: run.metadata.name.clone(),
+        ..BuildRunStatus::default()
+    };
+    let running = apply_run_status(&runs, &run, pending).await.unwrap();
+    report_commits(&world.ctx, &build, &runs, &mut [running.clone()])
+        .await
+        .unwrap();
+    cancel_run(&world.ctx, &build, &running.name_any())
+        .await
+        .unwrap();
+    let mut done = runs.get(&run.name_any()).await.unwrap();
+    let previous = done.status.clone();
+    assert!(
+        !report_commits(&world.ctx, &build, &runs, std::slice::from_mut(&mut done))
+            .await
+            .unwrap()
+    );
+    assert_eq!(done.status, previous);
+    assert_eq!(
+        done.status.as_ref().unwrap().github_status_pending,
+        Some(CommitStatusTarget {
+            installation_id: 1,
+            repository: "github.com/acme/api".to_owned(),
+        })
+    );
+    let next = create_run(&runs, &build, &run.spec.revision, None, Trigger::Manual, 2)
+        .await
+        .unwrap();
+    let new = apply_run_status(
+        &runs,
+        &next,
+        BuildRunStatus {
+            phase: Some(Phase::Succeeded),
+            ..BuildRunStatus::default()
+        },
+    )
+    .await
+    .unwrap();
+    let mut history = [done, new];
+    assert!(!decide::prune(&history, 0, Some(1)).contains(&run.name_any()));
+    assert!(
+        report_commits(&world.ctx, &build, &runs, &mut history)
+            .await
+            .unwrap()
+    );
+    assert!(decide::prune(&history, 0, Some(1)).contains(&run.name_any()));
+}
+
+#[tokio::test]
+async fn an_attempt_of_the_same_commit_has_its_own_stable_name() {
+    let world = World::in_memory().await;
+    let (build, first) = world.build_with_run().await;
+    let runs = world.api();
+    let again = || create_run(&runs, &build, &first.spec.revision, None, Trigger::Poll, 3);
+    let next = again().await.unwrap();
+    assert_ne!(first.uid(), next.uid());
+    assert_eq!(next.uid(), again().await.unwrap().uid());
+}
+
+#[tokio::test]
+async fn a_late_job_is_deleted_even_if_cancellation_already_reconciled() {
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    let name = run.name_any();
+    cancel_run(&world.ctx, &build, &name).await.unwrap();
+    let cancelled = Arc::new(world.api::<BuildRun>().get(&name).await.unwrap());
+    reconcile_run(Arc::clone(&cancelled), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+
+    world.create_job(&run, true).await;
+    let result = job_created(
+        &world.ctx,
+        &run,
+        BuildRunStatus::default(),
+        "daemon",
+        vec![],
+    )
+    .await;
+    assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+    reconcile_run(cancelled, Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert!(!world.has_job(&run).await);
+}
+
+#[tokio::test]
+async fn a_job_recorded_before_cancellation_is_deleted_immediately() {
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    job_created(
+        &world.ctx,
+        &run,
+        BuildRunStatus::default(),
+        "daemon",
+        vec![],
+    )
+    .await
+    .unwrap();
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+    assert!(!world.has_job(&run).await);
+}
+
+#[tokio::test]
+async fn a_restart_deletes_an_overdue_job_but_leaves_another_owners_job() {
+    let world = World::in_memory().await;
+    let (_, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    let runs = world.api::<BuildRun>();
+    apply_run_status(
+        &runs,
+        &run,
+        BuildRunStatus {
+            phase: Some(Phase::Failed),
+            completion_time: Some("2020-01-01T00:00:00Z".parse().unwrap()),
+            ..BuildRunStatus::default()
+        },
+    )
+    .await
+    .unwrap();
+    let restarted = context(
+        &world.ctx.client,
+        &world.namespace,
+        &world.ctx.settings.default_registry,
+    );
+    let done = Arc::new(runs.get(&run.name_any()).await.unwrap());
+    reconcile_run(Arc::clone(&done), Arc::clone(&restarted))
+        .await
+        .unwrap();
+    assert!(!world.has_job(&run).await);
+    world.create_job(&run, false).await;
+    reconcile_run(done, restarted).await.unwrap();
+    assert!(world.has_job(&run).await);
+}
+
+#[tokio::test]
+async fn a_saved_result_without_a_completion_time_releases_the_job() {
+    let world = World::in_memory().await;
+    let (_, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    let done = apply_run_status(
+        &world.api(),
+        &run,
+        BuildRunStatus {
+            phase: Some(Phase::Succeeded),
+            ..BuildRunStatus::default()
+        },
+    )
+    .await
+    .unwrap();
+    reconcile_run(Arc::new(done), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert!(!world.has_job(&run).await);
+}
+
+#[tokio::test]
 async fn a_pending_run_remembers_its_job_after_a_restart() {
     let world = World::in_memory().await;
     let (_, run) = world.build_with_run().await;
@@ -998,6 +1314,7 @@ async fn a_pending_run_remembers_its_job_after_a_restart() {
         .await
         .unwrap();
     let adopted = runs.get(&name).await.unwrap();
+    assert!(world.has_job(&adopted).await);
     assert_eq!(
         adopted.status.as_ref().unwrap().job_ref.as_deref(),
         Some(name.as_str())
@@ -1014,22 +1331,6 @@ async fn a_pending_run_remembers_its_job_after_a_restart() {
         runs.get(&name).await.unwrap().status.unwrap().phase,
         Some(Phase::Cancelled)
     );
-}
-
-#[tokio::test]
-async fn a_stale_status_write_cannot_reopen_a_cancelled_run() {
-    let world = World::in_memory().await;
-    let (build, run) = world.build_with_run().await;
-    cancel_run(&world.ctx, &build, &run.name_any())
-        .await
-        .unwrap();
-    let running = BuildRunStatus {
-        phase: Some(Phase::Building),
-        ..BuildRunStatus::default()
-    };
-    let result = apply_run_status(&world.api(), &run, running).await;
-    assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
-    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
 }
 
 #[tokio::test]

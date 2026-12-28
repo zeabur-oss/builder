@@ -54,6 +54,37 @@ where
     }
 }
 
+/// A retry may use only the credentials created for the same run.
+pub(crate) async fn run_secret(
+    api: &Api<k8s_openapi::api::core::v1::Secret>,
+    secret: &k8s_openapi::api::core::v1::Secret,
+) -> Result<(), kube::Error> {
+    if matches!(create_once(api, secret).await?, Created::Exists) {
+        let stored = api.get(&secret.name_any()).await?;
+        let owner = secret
+            .owner_references()
+            .iter()
+            .find(|o| o.controller == Some(true));
+        if stored.metadata.deletion_timestamp.is_some()
+            || owner.is_none()
+            || stored
+                .owner_references()
+                .iter()
+                .find(|o| o.controller == Some(true))
+                != owner
+        {
+            return Err(kube::Error::Service(
+                format!(
+                    "Secret `{}` is not available for this run",
+                    secret.name_any()
+                )
+                .into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// Replaces the object with `object`, which carries the `resourceVersion` the caller read. The API
 /// server refuses it with a conflict when the object changed since that read.
 pub(crate) async fn replace_at<K>(api: &Api<K>, object: &K) -> Result<K, kube::Error>

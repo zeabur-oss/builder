@@ -447,6 +447,10 @@ pub struct BuildStatus {
     /// generation builds the revision again; deleting that run does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_generation: Option<i64>,
+    /// The sequence of the last `BuildRun` recorded here. A run with a higher one was created but
+    /// not recorded yet. The next run takes the number after it, also when runs were deleted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_run_sequence: Option<u64>,
     /// The newest `BuildRun` across all generations, including unfinished attempts. Compare
     /// creation time, numeric run sequence, recorded Build generation and name in that order.
     /// Missing or invalid numbers sort before present values.

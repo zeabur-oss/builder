@@ -285,7 +285,7 @@ struct ControllerArgs {
     /// How long a build may run, such as `1h`.
     #[arg(long, default_value = "1h", value_parser = job_deadline)]
     job_deadline: Duration,
-    /// How long a finished Job is kept for log collectors, such as `10m`.
+    /// How long to keep a Job for log collectors after the `BuildRun` finishes, such as `10m`.
     #[arg(long, default_value = "10m", value_parser = whole_seconds)]
     job_ttl: Duration,
     /// The GitHub App's Secret in the controller's namespace: `app-id`, `client-id`,
@@ -371,7 +371,7 @@ impl ControllerArgs {
                 limit: self.job_memory_limit,
             },
             job_deadline_seconds: i64::try_from(self.job_deadline.as_secs()).unwrap_or(i64::MAX),
-            job_ttl_seconds: i32::try_from(self.job_ttl.as_secs()).unwrap_or(i32::MAX),
+            job_ttl: self.job_ttl,
             github_app_secret: self.github_app_secret,
             github_app_grants: self.github_app_grants,
             namespace_role: self.namespace_role,

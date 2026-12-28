@@ -27,9 +27,9 @@ When `status.resolvedRef` is `HEAD`, any matching repository push can wake the B
 
 ### Create a BuildRun and Job
 
-When the controller decides to build a detected commit, it creates a `BuildRun`, then creates a Job for that build.
+The Job starts as soon as the controller creates it. The controller watches the build Pod to track `Planning` and `Building`. Retries use the same run’s copies of the registry credentials, GitHub App token and client certificate. A plain Git source still mounts the Secret you named.
 
-After a restart, the controller can recover the scheduled revision from the BuildRun and resume watching its existing Job, even while it is `Pending`. If a status write conflicts with a newer result, the controller reads the updated object before retrying. The controller records the new attempt on the Build before pruning older runs to meet `spec.historyLimit`.
+After a restart, the controller reads the revision from the BuildRun and looks for a Job with the same name owned by that run. It can pick up the Job even if it stopped before saving the Job name. If a status write conflicts with a newer result, the controller reads the updated object before retrying. The controller records the new attempt on the Build before pruning older runs to meet `spec.historyLimit`.
 
 If you delete and recreate a Build with the same name, the new Build ignores runs owned by the previous Build. A run you create by hand without a Build owner still follows `spec.buildRef`.
 
@@ -52,6 +52,10 @@ The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in b
 The Job pushes the image to `spec.output.image`, which defaults to `<registry.host>/<namespace>/<name>`. The controller records the reported digest and tags in `BuildRun.status`. For the most recently created successful run, it uses the first tag and digest to set `Build.status.latestImage`.
 
 The `Build` field `status.latestImage` records the image in the format `<repository>:<tag>@<digest>`.
+
+Finished Jobs stay while the controller is down. When it returns, it reads the results from the Pods, saves them on the BuildRuns and deletes overdue Jobs. Deleting a Job or its Pod before the result is saved can erase the only copy.
+
+The controller keeps each Job for `--job-ttl` (10 minutes by default) from `BuildRun.status.completionTime`. It deletes the Job immediately if the run is cancelled or the saved result has no completion time. Deleting a BuildRun also removes its Job. Deleting a Build removes the runs it owns and their Jobs.
 
 </Step>
 

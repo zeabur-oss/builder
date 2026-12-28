@@ -17,6 +17,7 @@ static() {
   ./scripts/ci/patterns.sh
   ./scripts/ci/package-tags.sh
   ./scripts/ci/examples.sh
+  bash scripts/ci/actions-cleanup.sh
   arbitre
   bun install --frozen-lockfile
   node_modules/.bin/zeabur-oss-levels

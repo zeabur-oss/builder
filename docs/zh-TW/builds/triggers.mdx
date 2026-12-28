@@ -5,6 +5,8 @@ description: 設定輪詢與 push webhook、手動重建，並選擇新 commit �
 
 你可以用輪詢、push webhook、[GitHub App](./private-repos.mdx) 或手動重建來觸發 Zeabur Builder 建置。
 
+分支從 commit A 改到 B，再退回 A 時，控制器會重新建置 A。分支一直停在同一個 commit 時，失敗的建置不會自動重試。
+
 ## 輪詢
 
 控制器預設每分鐘向 Git 伺服器查詢一次 ref。控制器有接收 webhook 時，使用 `spec.source.git.githubApp` 的 Build 改為每 10 分鐘查詢一次。你可以用 `spec.triggers.pollInterval` 設定輪詢間隔，最短 5 秒，更小的值會當成 `5s`。
@@ -99,6 +101,8 @@ spec:
 | --- | --- |
 | `Replace`（預設） | 取消執行中的建置。 |
 | `Queue` | 讓執行中的建置完成。 |
+
+即使控制器還沒讀到結果，已完成的 Job 也會保留結果。取消進行中的 Job 無法撤回已送到 registry 的推送。要部署指定的版本，請用映像檔的 digest。
 
 ## 用 kubectl 做同樣的事
 

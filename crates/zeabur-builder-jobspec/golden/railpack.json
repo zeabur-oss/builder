@@ -326,8 +326,7 @@
             }
           ]
         }
-      },
-      "ttlSecondsAfterFinished": 600
+      }
     }
   },
   {

@@ -89,6 +89,8 @@ spec:
 
 The GitHub App provides a short-lived installation token that the Job uses for read-only access to the private repository. The controller tries to report a commit status for each build run. To make its **Details** link open a page that shows the Build, such as your dashboard, set the annotation `builder.zeabur.com/details-url` on the Build to that page's `http` or `https` URL.
 
+While GitHub still needs the result, `BuildRun.status.githubStatusPending` identifies the original repository and installation. The controller retries after a restart and keeps the run even past the history limit. If GitHub received the result just before a restart, the same status can appear twice. A newer attempt for the same commit takes precedence.
+
 The App's push events wake the corresponding Builds without a separate Secret for each Build. When the controller receives webhooks, these Builds poll every 10 minutes instead of every minute. For other ways to trigger builds, see [Trigger builds](./triggers.mdx).
 
 ## Submodules

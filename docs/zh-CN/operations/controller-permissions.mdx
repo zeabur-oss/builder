@@ -9,7 +9,7 @@ description: 了解控制器的集群权限与 ValidatingAdmissionPolicy 的限�
 
 默认情况下，RBAC 授予控制器的 ServiceAccount 以下权限，实际操作仍受下文的准入策略限制。
 
-- 在所有 Namespace 创建 Job。
+- 在所有 Namespace 中创建和删除 Job。
 - 读取所有 Namespace 的 Secret，并能创建和修补（server-side apply）Secret，但不能删除或替换 Secret。
 - 读取所有 Namespace 的 ServiceAccount。
 - 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet。

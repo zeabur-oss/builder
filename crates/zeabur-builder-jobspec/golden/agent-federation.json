@@ -329,8 +329,7 @@
             }
           ]
         }
-      },
-      "ttlSecondsAfterFinished": 600
+      }
     }
   },
   {

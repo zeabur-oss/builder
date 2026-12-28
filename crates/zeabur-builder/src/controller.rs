@@ -63,7 +63,8 @@ use zeabur_builder_api::build::{
     UploadToken,
 };
 use zeabur_builder_api::build_run::{
-    BuildRun, BuildRunSpec, BuildRunStatus, Phase, Reason, Trigger,
+    BuildRun, BuildRunSpec, BuildRunStatus, CommitStatusTarget, Phase, Reason, Trigger,
+    creation_order, recorded_generation,
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilder, Credential};
 use zeabur_builder_api::common::{ConditionStatus, ConditionType};
@@ -137,8 +138,8 @@ pub(crate) struct Settings {
     pub(crate) job_memory: JobMemory,
     /// `activeDeadlineSeconds`.
     pub(crate) job_deadline_seconds: i64,
-    /// `ttlSecondsAfterFinished`.
-    pub(crate) job_ttl_seconds: i32,
+    /// How long to keep a finished run's Job for logs.
+    pub(crate) job_ttl: Duration,
     /// The GitHub App's Secret, in the controller's namespace.
     pub(crate) github_app_secret: String,
     /// The `ConfigMap` of namespaces allowed to use each installation, in the controller's
@@ -347,6 +348,11 @@ pub(crate) async fn run(client: Client, settings: Settings) -> Result<(), Contro
     served
 }
 
+fn pod_run(pod: &Pod) -> Option<ObjectRef<BuildRun>> {
+    let name = pod.labels().get(labels::BUILD_RUN)?;
+    Some(ObjectRef::new(name).within(&pod.namespace()?))
+}
+
 /// The `BuildRun` controller and its store. A run is looked at again when its Job, a buildkitd
 /// Pod or `StatefulSet`, or another run's end changes what it waits for.
 fn run_controller(
@@ -371,6 +377,16 @@ fn run_controller(
                 labels::MANAGED_BY,
                 labels::MANAGER
             )),
+        )
+        .watches(
+            Api::<Pod>::all(client.clone()),
+            watcher::Config::default().labels(&format!(
+                "{}={},{}",
+                labels::MANAGED_BY,
+                labels::MANAGER,
+                labels::BUILD_RUN
+            )),
+            |pod| pod_run(&pod),
         )
         .watches(
             Api::<Pod>::all(client.clone()),
@@ -621,8 +637,10 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         .await?
         .items;
     runs.retain(|run| decide::belongs_to(run, &build));
-    let rebuild = decide::pending_rebuild(&build, &runs).is_some();
-    let resolved = resolve_source(&ctx, &build, &mut status, rebuild || woken, interval, at).await;
+    let force = woken
+        || decide::pending_rebuild(&build, &runs).is_some()
+        || decide::unrecorded(build.status.as_ref(), &runs).is_some();
+    let resolved = resolve_source(&ctx, &build, &mut status, force, interval, at).await;
     let mut requeue = jitter(decide::next_poll(&status, interval, at), &name);
     if let Some(wait) = wake_after {
         requeue = requeue.min(wait);
@@ -645,12 +663,11 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
                 sha,
                 status.resolved_ref.clone(),
                 trigger,
-                decide::next_sequence(&runs),
+                decide::next_sequence(build.status.as_ref(), &runs),
             )
             .await?;
-            status.last_run_revision = Some(sha.clone());
-            status.last_run_generation = build.metadata.generation;
             tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
+            // `summarise` records it from its annotations.
             if !runs.iter().any(|r| r.metadata.name == run.metadata.name) {
                 runs.push(run);
             }
@@ -667,6 +684,9 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     });
     if !unchanged {
         apply_status(&builds, &build, &status).await?;
+    }
+    if !report_commits(&ctx, &build, &runs_api, &mut runs).await? {
+        requeue = requeue.min(PENDING_RETRY);
     }
     // Keep the previous attempt until the Build records its successor.
     let limit = build
@@ -873,23 +893,106 @@ async fn app_token(
     ctx.github.token(app.installation_id, &key, access).await
 }
 
-/// Sets the commit status of a `githubApp` source's run, linked to the `Build`'s details URL.
-/// Nothing happens for other sources, archive sources among them.
-async fn report(ctx: &Context, build: &Build, sha: &str, state: State, description: &str) {
-    let (Some(git), Some(app)) = (build.spec.source.git(), build.spec.source.github_app()) else {
-        return;
-    };
+/// A commit has one status context per Build. Only its newest attempt can change it.
+async fn report_commits(
+    ctx: &Context,
+    build: &Build,
+    api: &Api<BuildRun>,
+    runs: &mut [BuildRun],
+) -> Result<bool, ControllerError> {
+    let current = commit_target(build);
+    if current.is_none()
+        && !runs.iter().any(|r| {
+            r.status
+                .as_ref()
+                .is_some_and(|s| s.github_status_pending.is_some())
+        })
+    {
+        return Ok(true);
+    }
+    let mut delivered = true;
+    let mut newest = std::collections::BTreeSet::new();
+    runs.sort_by(|a, b| creation_order(b).cmp(&creation_order(a)));
+    for run in runs {
+        let Some(status) = &run.status else { continue };
+        let terminal = decide::is_finished(status.phase);
+        let destination = status
+            .github_status_pending
+            .as_ref()
+            .or_else(|| current.as_ref().filter(|_| same_generation(run, build)));
+        let Some(target) = destination else { continue };
+        let superseded = !newest.insert((target.repository.clone(), run.spec.revision.clone()));
+        if terminal && status.github_status_pending.is_some() {
+            let state = match (status.phase, status.reason) {
+                (Some(Phase::Succeeded), _) => State::Success,
+                (_, Some(Reason::PlanFailed | Reason::BuildFailed)) => State::Failure,
+                _ => State::Error,
+            };
+            let description = github::finished_description(&build.name_any(), status);
+            if superseded
+                || report(ctx, build, target, &run.spec.revision, state, &description).await
+            {
+                let mut sent = status.clone();
+                sent.github_status_pending = None;
+                *run = apply_run_status(api, run, sent).await?;
+            } else {
+                delivered = false;
+            }
+        } else if !terminal
+            && !superseded
+            && status.job_ref.is_some()
+            && status.github_status_pending.is_none()
+            && status.phase != Some(Phase::Unknown)
+        {
+            let target = target.clone();
+            let mut pending = status.clone();
+            pending.github_status_pending = Some(target.clone());
+            *run = apply_run_status(api, run, pending).await?;
+            report(
+                ctx,
+                build,
+                &target,
+                &run.spec.revision,
+                State::Pending,
+                "Building",
+            )
+            .await;
+        }
+    }
+    Ok(delivered)
+}
+
+fn same_generation(run: &BuildRun, build: &Build) -> bool {
+    recorded_generation(run).is_none_or(|g| Some(g) == build.metadata.generation)
+}
+
+fn commit_target(build: &Build) -> Option<CommitStatusTarget> {
+    let git = build.spec.source.git()?;
+    Some(CommitStatusTarget {
+        installation_id: git.github_app.as_ref()?.installation_id,
+        repository: RepoKey::of_build(&git.url).ok()?.to_string(),
+    })
+}
+
+async fn report(
+    ctx: &Context,
+    build: &Build,
+    target: &CommitStatusTarget,
+    sha: &str,
+    state: State,
+    description: &str,
+) -> bool {
     let namespace = build.namespace().unwrap_or_default();
-    let Ok(key) = RepoKey::parse(&git.url) else {
-        return;
+    let Ok(key) = RepoKey::parse(&format!("https://{}", target.repository)) else {
+        return false;
     };
     if ctx
         .github
-        .allowed(app.installation_id, &namespace)
+        .allowed(target.installation_id, &namespace)
         .await
         .is_err()
     {
-        return;
+        return false;
     }
     let context = format!("zeabur-builder/{namespace}/{}", build.name_any());
     let body = github::status_body(
@@ -899,8 +1002,8 @@ async fn report(ctx: &Context, build: &Build, sha: &str, state: State, descripti
         github::details_url(build.annotations()),
     );
     ctx.github
-        .report(app.installation_id, &key, sha, &body)
-        .await;
+        .report(target.installation_id, &key, sha, &body)
+        .await
 }
 
 fn not_found(e: kube::Error) -> Result<(), ControllerError> {
@@ -939,7 +1042,7 @@ async fn create_run(
         .into_iter()
         .chain(recorded)
         .collect();
-    let run_name = decide::run_name(build, sha);
+    let run_name = decide::run_name(build, sha, sequence);
     let mut run = BuildRun {
         metadata: ObjectMeta {
             name: Some(run_name.clone()),
@@ -965,6 +1068,7 @@ async fn create_run(
     }
     if let Some(existing) = api.get_opt(&run_name).await?
         && existing.spec.revision == run.spec.revision
+        && zeabur_builder_api::build_run::sequence(&existing) == Some(sequence)
         && existing.annotations().get(annotations::REBUILD)
             == run.annotations().get(annotations::REBUILD)
         && existing.annotations().get(annotations::BUILD_GENERATION)
@@ -972,7 +1076,7 @@ async fn create_run(
         && existing
             .owner_references()
             .iter()
-            .any(|o| Some(&o.uid) == build.metadata.uid.as_ref())
+            .any(|o| o.controller == Some(true) && Some(&o.uid) == build.metadata.uid.as_ref())
     {
         return Ok(existing);
     }
@@ -986,16 +1090,31 @@ async fn create_run(
     }
 }
 
-/// Deletes the run's own Job, then records that the run is cancelled. While the deletion fails, the
-/// run stays active and the next reconcile cancels it again.
+async fn delete_job(jobs: &Api<Job>, job: &Job) -> Result<(), ControllerError> {
+    let own = DeleteParams {
+        propagation_policy: Some(PropagationPolicy::Background),
+        preconditions: Some(Preconditions {
+            uid: job.uid(),
+            resource_version: job.resource_version(),
+        }),
+        ..DeleteParams::default()
+    };
+    jobs.delete(&job.name_any(), &own)
+        .await
+        .map(drop)
+        .or_else(not_found)
+}
+
 async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), ControllerError> {
     let namespace = &build.namespace().unwrap_or_default();
     let runs: Api<BuildRun> = Api::namespaced(ctx.client.clone(), namespace);
     let Some(run) = runs.get_opt(name).await? else {
         return Ok(());
     };
+    let phase = run.status.as_ref().and_then(|s| s.phase);
     if !decide::belongs_to(&run, build)
-        || decide::is_finished(run.status.as_ref().and_then(|s| s.phase))
+        || decide::is_finished(phase)
+        || phase == Some(Phase::Unknown)
     {
         return Ok(());
     }
@@ -1003,31 +1122,47 @@ async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), Cont
     if let Some(job) = jobs.get_opt(name).await?
         && decide::controls(&run, &job)
     {
-        let own = DeleteParams {
-            propagation_policy: Some(PropagationPolicy::Background),
-            preconditions: Some(Preconditions {
-                uid: job.metadata.uid,
-                resource_version: None,
-            }),
-            ..DeleteParams::default()
-        };
-        jobs.delete(name, &own).await.map(drop).or_else(not_found)?;
+        if decide::job_finished(&job) {
+            return Ok(());
+        }
+        delete_job(&jobs, &job).await?;
     }
     let mut status = run.status.clone().unwrap_or_default();
     status.phase = Some(Phase::Cancelled);
     status.reason = Some(Reason::Cancelled);
     status.message = Some("a newer run replaced it".to_owned());
     status.completion_time = Some(now());
+    status.github_status_pending = status.github_status_pending.or_else(|| {
+        same_generation(&run, build)
+            .then(|| commit_target(build))
+            .flatten()
+    });
     apply_run_status(&runs, &run, status).await?;
-    report(
-        ctx,
-        build,
-        &run.spec.revision,
-        State::Error,
-        "replaced by a newer commit",
-    )
-    .await;
     Ok(())
+}
+
+async fn job_pod(
+    client: &Client,
+    namespace: &str,
+    job: &Job,
+) -> Result<Option<Pod>, ControllerError> {
+    let Some(uid) = job.metadata.uid.as_deref() else {
+        return Ok(None);
+    };
+    let pods: Api<Pod> = Api::namespaced(client.clone(), namespace);
+    let selected =
+        ListParams::default().labels(&format!("batch.kubernetes.io/controller-uid={uid}"));
+    Ok(pods
+        .list(&selected)
+        .await?
+        .items
+        .into_iter()
+        .filter(|p| {
+            p.owner_references()
+                .iter()
+                .any(|o| o.controller == Some(true) && o.uid == uid)
+        })
+        .max_by_key(|p| p.metadata.creation_timestamp.as_ref().map(|t| t.0)))
 }
 
 async fn reconcile_run(
@@ -1040,7 +1175,7 @@ async fn reconcile_run(
     let status = run.status.clone().unwrap_or_default();
     // A newer controller wrote a phase this one cannot read. Writing a status back would replace it
     // with `Unknown`.
-    if decide::is_finished(status.phase) || status.phase == Some(Phase::Unknown) {
+    if status.phase == Some(Phase::Unknown) || run.metadata.deletion_timestamp.is_some() {
         return Ok(Action::await_change());
     }
     let namespace = run.namespace().unwrap_or_default();
@@ -1048,12 +1183,23 @@ async fn reconcile_run(
     let runs: Api<BuildRun> = Api::namespaced(ctx.client.clone(), &namespace);
     let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), &namespace);
 
-    let job = match jobs.get_opt(&name).await? {
+    let job = jobs.get_opt(&name).await?;
+    let cleanup = decide::job_cleanup_after(&status, ctx.settings.job_ttl, now());
+    let job = match job {
         Some(job) if decide::controls(&run, &job) => Some(job),
-        // The Job of an earlier run of this name, still being deleted.
-        Some(_) => return Ok(Action::requeue(Duration::from_secs(5))),
-        None => None,
+        // Wait for Kubernetes to remove an earlier run's Job before starting.
+        Some(_) if cleanup.is_none() => return Ok(Action::requeue(Duration::from_secs(5))),
+        _ => None,
     };
+    if let Some(wait) = cleanup {
+        if let Some(job) = job {
+            if !wait.is_zero() {
+                return Ok(Action::requeue(wait));
+            }
+            delete_job(&jobs, &job).await?;
+        }
+        return Ok(Action::await_change());
+    }
     let Some(job) = job else {
         if status.job_ref.is_some() {
             return finish(
@@ -1077,19 +1223,8 @@ async fn reconcile_run(
     };
 
     let status = decide::recorded(status, &job);
-    let pods: Api<Pod> = Api::namespaced(ctx.client.clone(), &namespace);
-    let pod = match job.metadata.uid.as_deref() {
-        Some(uid) => pods
-            .list(
-                &ListParams::default().labels(&format!("batch.kubernetes.io/controller-uid={uid}")),
-            )
-            .await?
-            .items
-            .into_iter()
-            .max_by_key(|p| p.metadata.creation_timestamp.as_ref().map(|t| t.0)),
-        None => None,
-    };
-    match decide::observe(&job, pod.as_ref()) {
+    let pod = job_pod(&ctx.client, &namespace, &job).await?.map(Box::new);
+    match decide::observe(&job, pod.as_deref()) {
         Observed::Running(phase) => {
             let next = BuildRunStatus {
                 phase: Some(phase),
@@ -1104,6 +1239,7 @@ async fn reconcile_run(
         }
         Observed::Finished(result) => {
             let finished = BuildRunStatus {
+                github_status_pending: status.github_status_pending,
                 job_ref: status.job_ref,
                 buildkitd_instance: status.buildkitd_instance,
                 start_time: status.start_time,
@@ -1173,6 +1309,13 @@ async fn finish(
     let namespace = run.namespace().unwrap_or_default();
     let name = run.name_any();
     status.completion_time = Some(now());
+    if status.github_status_pending.is_none() {
+        status.github_status_pending = Api::<Build>::namespaced(ctx.client.clone(), &namespace)
+            .get_opt(&run.spec.build_ref)
+            .await?
+            .filter(|b| decide::belongs_to(run, b) && same_generation(run, b))
+            .and_then(|b| commit_target(&b));
+    }
     let status = decide::run_status(run, status, now());
     apply_status(
         &Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace),
@@ -1202,19 +1345,7 @@ async fn finish(
     };
     tracing::info!(buildrun = %name, namespace = %namespace, reason, note, "finished");
     record(ctx, &run.object_ref(&()), type_, reason, "Build", &note).await;
-    if let Some(build) = Api::<Build>::namespaced(ctx.client.clone(), &namespace)
-        .get_opt(&run.spec.build_ref)
-        .await?
-        .filter(|build| decide::belongs_to(run, build))
-    {
-        let state = match (status.phase, status.reason) {
-            (Some(Phase::Succeeded), _) => State::Success,
-            (_, Some(Reason::PlanFailed | Reason::BuildFailed)) => State::Failure,
-            _ => State::Error,
-        };
-        let description = github::finished_description(&build.name_any(), &status);
-        report(ctx, &build, &run.spec.revision, state, &description).await;
-    }
+
     Ok(Action::await_change())
 }
 
@@ -1450,14 +1581,6 @@ async fn build_and_builder(
         Some(builder) => Ok((build, builder)),
         None => Err(missing("ClusterBuilder", &build.spec.builder_ref)),
     })
-}
-
-async fn create_if_missing<K>(api: &Api<K>, object: &K) -> Result<(), ControllerError>
-where
-    K: kube::Resource + Clone + Serialize + serde::de::DeserializeOwned + std::fmt::Debug + Sync,
-{
-    write::create_once(api, object).await?;
-    Ok(())
 }
 
 /// Creates the run's Job, or says why there is none: it can't be made, or kube-apiserver takes no
@@ -1843,7 +1966,6 @@ async fn start(
         buildkit_tls_secret: &client_tls_name(run),
         registry_auth_secret: &registry_secret,
         deadline_seconds: settings.job_deadline_seconds,
-        ttl_seconds: settings.job_ttl_seconds,
         placement: &settings.daemon.placement,
         memory: &limits.job_memory,
         saved_plan: saved_plan.as_deref(),
@@ -1854,7 +1976,6 @@ async fn start(
     job_created(ctx, run, status, &woken.pod, tags).await?;
     record_clamps(ctx, run, &limits).await;
     tracing::info!(buildrun = %name, namespace = %namespace, buildkitd = %woken.pod, image = %image, "job created");
-    report(ctx, &build, &run.spec.revision, State::Pending, "Building").await;
     Ok(Action::await_change())
 }
 
@@ -2331,7 +2452,8 @@ async fn ensure_git_secret(
         ])),
         ..Secret::default()
     };
-    create_if_missing(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await
+    write::run_secret(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await?;
+    Ok(())
 }
 
 /// The run's copy of the push credentials, owned by the `BuildRun`, which Kubernetes deletes with
@@ -2358,7 +2480,8 @@ async fn ensure_registry_secret(
         data: Some(BTreeMap::from([(".dockerconfigjson".to_owned(), config)])),
         ..Secret::default()
     };
-    create_if_missing(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await
+    write::run_secret(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await?;
+    Ok(())
 }
 
 #[cfg(test)]

@@ -9,7 +9,7 @@ Treat the controller as a cluster admin.
 
 By default, RBAC grants the controller's ServiceAccount these permissions, subject to the admission policies below.
 
-- Create Jobs in all Namespaces.
+- Create and delete Jobs in all Namespaces.
 - Read Secrets in all Namespaces, and create them and patch them (server-side apply). It cannot delete or replace a Secret.
 - Read ServiceAccounts in all Namespaces.
 - Create StatefulSets in its own Namespace (`builder-system` in the install guide).
