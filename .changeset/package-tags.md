@@ -2,6 +2,6 @@
 default: patch
 ---
 
-# Re-running an old GitHub Actions run no longer moves `latest` back
+# A delayed GitHub Actions build can no longer move `latest` back
 
-The reusable GHCR workflow publishes one image at a time per repository. If the default branch has newer commits, re-running an older run fails before the build. Start a new run instead.
+The reusable GHCR workflow publishes one image at a time per repository. If a newer commit has already been published, an older run stops before building, even on its first attempt. To publish again after the default branch changes, start a new run.

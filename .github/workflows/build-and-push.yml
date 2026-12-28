@@ -68,6 +68,7 @@ jobs:
       builder: ${{ steps.plan.outputs.builder }}
     steps:
       - name: Check the release source
+        shell: bash
         env:
           ARCH: ${{ inputs.architecture }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
@@ -79,13 +80,37 @@ jobs:
             exit 1
           fi
 
-          # Runs publish in the order they start. Only a re-run can come back with an older commit.
+          head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)
+          if [[ $GITHUB_SHA == "$head" ]]; then exit 0; fi
           if ((GITHUB_RUN_ATTEMPT > 1)); then
-            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/$DEFAULT_BRANCH" --jq .object.sha)
-            if [[ $GITHUB_SHA != "$head" ]]; then
-              echo "::error::The default branch has newer commits than $GITHUB_SHA. Start a new run instead of re-running this one."
-              exit 1
-            fi
+            echo "::error::The default branch has newer commits than $GITHUB_SHA. Start a new run instead of re-running this one."
+            exit 1
+          fi
+
+          # A prerequisite can delay the first attempt. Path filters can skip newer commits.
+          repo=${GITHUB_REPOSITORY,,}
+          token=$(curl -fsS -u "$GITHUB_ACTOR:$GH_TOKEN" \
+            "https://ghcr.io/token?service=ghcr.io&scope=repository:$repo:pull" | jq -er .token)
+          response=$(curl -sS -H "Authorization: Bearer $token" -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json' \
+            -w '\n%{http_code}' "https://ghcr.io/v2/$repo/manifests/latest")
+          manifest=${response%$'\n'*}
+          case ${response##*$'\n'} in
+            404)
+              jq -e '.errors[0].code | . == "MANIFEST_UNKNOWN" or . == "NAME_UNKNOWN"' <<<"$manifest" >/dev/null
+              exit 0
+              ;;
+            200) ;;
+            *) echo "::error::Cannot read ghcr.io/$repo:latest"; exit 1 ;;
+          esac
+          latest=$(jq -r '.annotations["org.opencontainers.image.revision"]' <<<"$manifest")
+          if [[ ! $latest =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::Cannot identify the commit of ghcr.io/$repo:latest. Start a new run."
+            exit 1
+          fi
+          status=$(gh api "repos/$GITHUB_REPOSITORY/compare/$latest...$GITHUB_SHA" --jq .status)
+          if [[ $status != ahead && $status != identical ]]; then
+            echo "::error::$GITHUB_SHA does not include the commit of latest ($latest). Start a new run."
+            exit 1
           fi
 
       - name: Check out the app

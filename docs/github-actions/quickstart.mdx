@@ -48,7 +48,7 @@ Builder uses the root `Dockerfile` when present and Railpack otherwise. Neither 
 
 The default target is Linux x86-64. For ARM64, add `with: { architecture: arm64 }` below `uses` at the same indentation. Use one architecture per package.
 
-Images are published one at a time, and `latest` is the newest one. To publish again after newer commits have landed, start a new run. Re-running an old one fails, so that it can't replace a newer image.
+The workflow publishes one image at a time per repository. If an older run reaches the queue after a newer commit has been published, it stops before the build and leaves `latest` alone. A push skipped by path filters does not block a pending first attempt. To publish again after the default branch changes, choose **Run workflow** instead of re-running the old job.
 
 ## Watch specific paths
 

@@ -1,10 +1,10 @@
 name: Release
 
 # Tag vX.Y.Z or vX.Y.Z-<pre-release> on main: build and smoke the images on both architectures,
-# push them and the chart by digest, sign and attest them, create the draft release with the
-# assets, and verify the draft. The workflow then
-# publishes the verified release. Manual run: rehearse, which
-# builds and smokes and publishes nothing.
+# package the chart, push them by digest, sign and attest them, create the draft release with the
+# assets, and verify the draft. The workflow then publishes the verified release. After an
+# interruption, rerun the failed jobs: what is already published stays. Manual run: rehearse,
+# which builds, smokes and packages, and publishes nothing.
 on:
   push:
     tags: ["v[0-9]*"]
@@ -38,7 +38,7 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -67,7 +67,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Build the three images
@@ -105,10 +105,55 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  package:
+    name: Package the chart
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
+        with:
+          nix-cache: false
+      - name: Install the packages
+        run: bun install --frozen-lockfile
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: images-*
+          path: images
+      - name: Package the chart with the images pinned by digest
+        env:
+          OWNER: ${{ github.repository_owner }}
+        run: |
+          plain=${VERSION#v}
+          release() { bun x zeabur-oss-release "$@"; }
+          # pin <image> <chart value>: the digest that the publish job gives the image.
+          pin() {
+            index=$(release image-index "ghcr.io/${OWNER,,}/$1:$plain" \
+              "linux/amd64=images/images-amd64/$1.tar" "linux/arm64=images/images-arm64/$1.tar")
+            release pin-digest chart/values.yaml "$2" "${index#*@}"
+          }
+
+          cp -r deploy/chart chart
+          pin builder image
+          pin builder-job jobImage
+          pin builder-railpack railpackImage
+          helm lint --strict chart --set registry.host=registry.example:5000
+          helm package chart --destination dist
+      # A rerun of the publish job takes this file. Helm writes the time into a new package.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: chart
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Push images and chart
     if: github.event_name == 'push'
-    needs: build
+    needs: package
     runs-on: ubuntu-26.04
     timeout-minutes: 30
     permissions:
@@ -121,7 +166,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -130,36 +175,31 @@ jobs:
         with:
           pattern: images-*
           path: images
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: chart
+          path: chart
       - id: publish
         name: Push the images and the chart by digest and sign them
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_SOURCE_REPOSITORY: ${{ github.repository }}
+          RELEASE_SOURCE_REF: ${{ github.ref }}
         run: |
           owner=${GITHUB_REPOSITORY_OWNER,,}
           plain=${VERSION#v}
           release() { bun x zeabur-oss-release "$@"; }
-          # image <name> <chart value that pins it>: the index of both architectures, signed,
-          # pinned by digest in the chart.
-          image() {
-            release push-image --out published --label "$1" --pin "chart/values.yaml:$2" \
-              "ghcr.io/$owner/$1:$plain" \
-              "linux/amd64=images/images-amd64/$1.tar" "linux/arm64=images/images-arm64/$1.tar"
-          }
 
           release unpublished "$VERSION"
           crane auth login ghcr.io --username "$GITHUB_ACTOR" --password-stdin <<<"$GH_TOKEN"
-          # Every tag is refused before the first push, so a release never stops halfway on a tag
-          # that was there from the start.
-          release absent "ghcr.io/$owner/builder:$plain" "ghcr.io/$owner/builder-job:$plain" \
-            "ghcr.io/$owner/builder-railpack:$plain" "ghcr.io/$owner/charts/zeabur-builder:$plain"
-
-          cp -r deploy/chart chart
-          image builder image
-          image builder-job jobImage
-          image builder-railpack railpackImage
-          helm lint --strict chart --set registry.host=registry.example:5000
-          helm package chart --destination published
-          release push-chart --out published "oci://ghcr.io/$owner/charts" "published/zeabur-builder-$plain.tgz"
+          artifacts=()
+          for image in builder builder-job builder-railpack; do
+            artifacts+=(image "$image" "ghcr.io/$owner/$image:$plain"
+              "linux/amd64=images/images-amd64/$image.tar" "linux/arm64=images/images-arm64/$image.tar")
+          done
+          release publish --out published "${artifacts[@]}" \
+            chart "oci://ghcr.io/$owner/charts" "chart/zeabur-builder-$plain.tgz"
+          cp "chart/zeabur-builder-$plain.tgz" published/
           echo "subjects=$(jq -c . published/subjects.json)" >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -200,7 +240,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: zeabur-oss/.github/actions/ci-setup@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           nix-cache: false
       - name: Install the packages
@@ -213,7 +253,7 @@ jobs:
         run: |
           mkdir assets
           cp "published/zeabur-builder-${VERSION#v}.tgz" published/digests.txt assets/
-      - uses: zeabur-oss/.github/actions/release-draft@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/release-draft@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           version: ${{ env.VERSION }}
           name: Zeabur Builder
@@ -229,7 +269,7 @@ jobs:
       contents: write
       attestations: read
     steps:
-      - uses: zeabur-oss/.github/actions/release-verify@04f6352ae505034516bbe14e08f1727367a897ec # main
+      - uses: zeabur-oss/.github/actions/release-verify@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           version: ${{ env.VERSION }}
       - name: Verify the images and the chart
@@ -261,4 +301,4 @@ jobs:
     needs: verify
     permissions:
       contents: write
-    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@04f6352ae505034516bbe14e08f1727367a897ec # main
+    uses: zeabur-oss/.github/.github/workflows/publish-release.yml@0a44550c8505667011a18ed5b763e1dbfa08da44 # main

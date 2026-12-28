@@ -98,6 +98,8 @@ smoke() {
   # The controller's default tag, main-<unix time>-<short SHA>, and latest.
   curl -fsS "http://127.0.0.1:5050/v2/acme/$name/tags/list" | jq -e --arg sha "${GITHUB_SHA:0:7}" \
     '.tags | length == 2 and any(. == "latest") and any(test("^main-[0-9]+-" + $sha + "$"))' >/dev/null
+  curl -fsS -H 'Accept: application/vnd.oci.image.manifest.v1+json' "http://127.0.0.1:5050/v2/acme/$name/manifests/latest" |
+    jq -e --arg sha "$GITHUB_SHA" '.annotations["org.opencontainers.image.revision"] == $sha' >/dev/null
   echo "$name: $expected built, answered and published"
 }
 

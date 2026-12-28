@@ -21,7 +21,7 @@ pre-commit hook (`scripts/hooks/pre-commit`) that checks formatting before each 
 A pull request runs `lint` and `test`; the merge queue also runs `kubernetes` on the commit that is about to land. Or run what CI runs, inside `nix develop`:
 
 ```sh
-cargo fmt --all --check && nixfmt --check flake.nix && shellcheck scripts/*.sh && jactionlint
+cargo fmt --all --check && nixfmt --check flake.nix && shellcheck scripts/*.sh && arbitre
 cargo lint                                   # clippy, all targets and features, -D warnings
 RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps --document-private-items
 cargo nextest run --workspace
