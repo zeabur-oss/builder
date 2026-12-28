@@ -47,7 +47,7 @@ The chart's policies check create and update requests from the controller's Serv
 
 ### Job policy
 
-`<release>-zeabur-builder-jobs` checks the Job's Namespace and Pod template.
+`<release>-zeabur-builder-jobs` checks the Job's Namespace and Pod template when the Job is created. Kubernetes doesn't let anyone change the containers of an existing Job, so the controller can still start and clean up a Job from before an upgrade that changed `jobImage`.
 
 - Images are limited to `jobImage`, `railpackImage`, and `admissionPolicy.extraImages`.
 - Set `runAsNonRoot: true` in the Pod security context and `automountServiceAccountToken: false` in the Pod spec.

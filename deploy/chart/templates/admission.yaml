@@ -7,7 +7,9 @@
 # The controller can create Jobs in every namespace. A Job it creates must be a build Job: the
 # chart's images, no privilege, no host namespace, port or path, no API server token (only a
 # token for a model provider's audience), and not in a system namespace or one that holds the
-# registry's keys.
+# registry's keys. Only creation is checked: Kubernetes keeps the containers and volumes of a Job
+# as they were, and the controller must still start and release a Job from before an upgrade that
+# changed the images.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -19,7 +21,7 @@ spec:
     resourceRules:
       - apiGroups: [batch]
         apiVersions: ["*"]
-        operations: [CREATE, UPDATE]
+        operations: [CREATE]
         resources: [jobs]
   matchConditions:
     - name: controller

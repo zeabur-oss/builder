@@ -6,7 +6,7 @@
 #   scripts/deploy-example.sh <context>
 #   scripts/example-admission.sh <context>
 # A must have built once, so its buildkitd StatefulSet exists. Every request is a server-side dry
-# run as the ServiceAccount, so nothing is created.
+# run as the ServiceAccount, so nothing is created but one suspended Job, which goes at the end.
 # Environment: IMAGE_PREFIX, TAG (as for deploy-example.sh), A (team-a).
 set -euo pipefail
 # check runs at the end of a pipe and counts failures in this shell.
@@ -94,6 +94,29 @@ job "$a" | plan "metadata.labels" | check fail "a Job with other Pod fields"
 job "$a" | jq '.spec.template.spec.automountServiceAccountToken = true' |
   check fail "a Job with a ServiceAccount token"
 job "$a" | jq "$privileged" | check pass "an admin's privileged Job is not the policy's concern" admin
+
+echo "== A Job from before an upgrade"
+other=docker.io/library/busybox:1.38.0
+trap 'k -n "$a" delete job admission-probe --ignore-not-found >/dev/null' EXIT
+job "$a" | jq --arg image "$other" \
+  '.spec.suspend = true | .spec.template.spec.containers[0].image = $image' | k create -f - >/dev/null
+edit() { # $1 = pass or fail, $2 = what, $3 = the patch
+  local got=pass out
+  out=$(k --as "$controller" -n "$a" patch job admission-probe --dry-run=server --type=merge -p "$3" 2>&1) ||
+    got=fail
+  [[ $got == pass || $out == *"field is immutable"* ]] || got="another failure"
+  if [[ $got == "$1" ]]; then
+    echo "ok    $2"
+  else
+    echo "WRONG $2 (expected $1, got $got)"
+    failures=$((failures + 1))
+  fi
+  echo "      $out"
+}
+edit pass "the controller starts a Job with an earlier image" '{"spec": {"suspend": false}}'
+edit pass "the controller lets it be cleaned up" '{"spec": {"ttlSecondsAfterFinished": 60}}'
+edit fail "the controller changes the image of a Job" \
+  "$(job "$a" | jq -c '{spec: {template: {spec: {containers: .spec.template.spec.containers}}}}')"
 
 echo "== Secrets"
 secret() { # $1 = type

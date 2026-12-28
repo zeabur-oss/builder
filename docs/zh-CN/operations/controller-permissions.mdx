@@ -47,7 +47,7 @@ Helm chart 的策略会检查控制器的 ServiceAccount 发起的创建和更�
 
 ### Job 策略
 
-`<release>-zeabur-builder-jobs` 会检查 Job 所在的 Namespace 和 Pod 模板。
+`<release>-zeabur-builder-jobs` 会在创建 Job 时检查所在的 Namespace 和 Pod 模板。Kubernetes 不允许更改现有 Job 的容器，所以升级时即使换了 `jobImage`，控制器仍能启动和清理旧的 Job。
 
 - 镜像仅限 `jobImage`、`railpackImage` 和 `admissionPolicy.extraImages`。
 - 在 Pod 的安全上下文中指定 `runAsNonRoot: true`，并在 Pod 规约中设置 `automountServiceAccountToken: false`。
