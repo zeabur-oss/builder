@@ -51,6 +51,10 @@ Each `RUN` step has its own network namespace. Your CNI must enforce NetworkPoli
 - It also allows TCP and UDP port 53 to Pods labeled `k8s-app: kube-dns` in `kube-system`. Check that your DNS setup matches.
 - If you set `registry.inCluster.namespace`, the policy also allows TCP traffic to `registry.inCluster.port` in that Namespace. Set `registry.inCluster.podLabels` to limit this exception to matching Pods.
 
+### Addresses the controller connects to
+
+The controller contacts the Git server and the notify targets that a Build names. It connects to public addresses and to the hosts in `allowedPrivateHosts`, which every project can use. It never connects to loopback or link-local addresses, such as the cloud metadata endpoint.
+
 ### buildkitd host isolation
 
 buildkitd runs in a user namespace (`hostUsers: false`) without privileged mode. Root inside the build maps to an unprivileged user on the node. Its added capabilities apply only within the user namespace. Both seccomp and AppArmor are `Unconfined`.

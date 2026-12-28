@@ -13,9 +13,11 @@ use std::time::Duration;
 use russh::client::{self, AuthResult, Handle};
 use russh::keys::{Algorithm, PrivateKeyWithHashAlg, PublicKey, PublicKeyOrCertificate};
 use russh::{ChannelMsg, Disconnect, Preferred};
+use tokio::net::TcpStream;
 use zeabur_builder_core::git;
 use zeabur_builder_core::ssh::{SshRemote, known_keys};
 
+use crate::address::BoxError;
 use crate::error_chain::error_chain;
 use crate::remote::ResolveError;
 
@@ -102,8 +104,9 @@ fn client_config(algorithms: Vec<Algorithm>) -> client::Config {
     }
 }
 
-/// The version 0 ref advertisement of the repository at `remote`.
+/// The version 0 ref advertisement of the repository at `remote`, over `connection` to it.
 pub(crate) async fn advertisement(
+    connection: impl Future<Output = Result<TcpStream, BoxError>>,
     remote: &SshRemote,
     private_key: &str,
     known_hosts: &str,
@@ -120,13 +123,10 @@ pub(crate) async fn advertisement(
     })?;
     let config = Arc::new(client_config(algorithms));
 
-    let stream = tokio::time::timeout(
-        CONNECT_TIMEOUT,
-        tokio::net::TcpStream::connect((remote.host.as_str(), remote.port)),
-    )
-    .await
-    .map_err(|e| transport(&e))?
-    .map_err(|e| transport(&e))?;
+    let stream = tokio::time::timeout(CONNECT_TIMEOUT, connection)
+        .await
+        .map_err(|e| transport(&e))?
+        .map_err(|e| transport(&*e))?;
     let deadline = tokio::time::Instant::now() + READ_TIMEOUT;
     let handler = KnownHosts { keys };
     let mut session: Handle<KnownHosts> =
@@ -437,7 +437,9 @@ mod tests {
 
     async fn ask(url: &str, client_key: u8, known_hosts: &str) -> Result<Vec<u8>, ResolveError> {
         let remote = SshRemote::parse(url).unwrap_or_else(|| remote(""));
-        advertisement(&remote, &openssh(&key(client_key)), known_hosts).await
+        let connection =
+            async { Ok(TcpStream::connect((remote.host.as_str(), remote.port)).await?) };
+        advertisement(connection, &remote, &openssh(&key(client_key)), known_hosts).await
     }
 
     #[test]

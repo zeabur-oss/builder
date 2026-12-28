@@ -280,6 +280,7 @@ fn settings(namespace: &str, default_registry: &str) -> Settings {
         default_registry: default_registry.to_owned(),
         registry_ca: None,
         registry_http: true,
+        allowed_private_hosts: Vec::new(),
         registry_token_key: (namespace.to_owned(), "registry-key".to_owned()),
         job_image: "builder-job".to_owned(),
         job_memory: JobMemory {
@@ -296,11 +297,12 @@ fn settings(namespace: &str, default_registry: &str) -> Settings {
 }
 
 fn context(client: &Client, namespace: &str, default_registry: &str) -> Arc<Context> {
-    let http = remote::http_client().unwrap();
+    let connector = Connector::new(Vec::new());
+    let http = remote::build_client(connector.clone()).unwrap();
     let settings = settings(namespace, default_registry);
     let github = GitHub::new(
         client,
-        http.clone(),
+        remote::http_client().unwrap(),
         namespace,
         settings.github_app_secret.clone(),
         settings.github_app_grants.clone(),
@@ -308,7 +310,7 @@ fn context(client: &Client, namespace: &str, default_registry: &str) -> Arc<Cont
     Arc::new(Context {
         client: client.clone(),
         leader: Leader::held(),
-        resolver: Resolver::new(http.clone()),
+        resolver: Resolver::new(connector, http.clone()),
         http,
         registry_ca: None,
         recorder: Recorder::new(client.clone(), MANAGER.into()),

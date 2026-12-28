@@ -15,6 +15,7 @@ categories = ["development-tools::build-utils", "command-line-utilities"]
 workspace = true
 
 [dependencies]
+tower.workspace = true
 zeabur-builder-core.workspace = true
 zeabur-builder-api.workspace = true
 zeabur-builder-jobspec.workspace = true
@@ -46,4 +47,3 @@ tracing-subscriber.workspace = true
 
 [dev-dependencies]
 regex.workspace = true
-tower.workspace = true

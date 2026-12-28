@@ -14,7 +14,7 @@ use http::{Method, Request, header};
 use http_body_util::Full;
 use thiserror::Error;
 
-use crate::remote::HttpClient;
+use crate::remote::BuildClient;
 
 const TIMEOUT: Duration = Duration::from_secs(10);
 const USER_AGENT: &str = concat!("zeabur-builder/", env!("CARGO_PKG_VERSION"));
@@ -72,7 +72,7 @@ impl fmt::Debug for Credentials {
 /// POSTs `body` as JSON to `url`, at most three times, waiting 1 s and then 4 s, each plus a
 /// random part up to as long again; the last error when none got a 2xx.
 pub(crate) async fn post(
-    client: &HttpClient,
+    client: &BuildClient,
     url: &str,
     credentials: Option<&Credentials>,
     body: &[u8],
@@ -93,7 +93,7 @@ fn backoff() -> ExponentialBuilder {
 }
 
 async fn attempt(
-    client: &HttpClient,
+    client: &BuildClient,
     url: &str,
     credentials: Option<&Credentials>,
     body: &[u8],
