@@ -448,16 +448,19 @@ pub(crate) struct NextRun {
 
 /// Whether a person started a run of `remote` after the last run of `attempt`.
 ///
-/// A run of another commit says nothing about `remote`: it can be a step back on purpose.
+/// A run of another commit says nothing about `remote`: it can be a step back on purpose. When no
+/// run of `attempt` is left, nothing shows which came later, so `remote` builds.
 fn built_by_hand(runs: &[BuildRun], remote: &str, attempt: Option<&str>) -> bool {
     let last = runs
         .iter()
         .filter(|r| Some(r.spec.revision.as_str()) == attempt)
         .map(creation_order)
         .max();
-    runs.iter()
-        .filter(|r| sequence(r).is_none() && r.spec.revision == remote)
-        .any(|r| Some(creation_order(r)) > last)
+    last.is_some_and(|last| {
+        runs.iter()
+            .filter(|r| sequence(r).is_none() && r.spec.revision == remote)
+            .any(|r| creation_order(r) > last)
+    })
 }
 
 /// Decides whether `remote` needs a build.

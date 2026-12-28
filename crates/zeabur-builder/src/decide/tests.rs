@@ -3282,8 +3282,13 @@ fn a_run_started_by_hand_stands_for_its_own_commit_only() {
 
     let older = run("older", B, Some(Phase::Succeeded), "2026-10-22T06:00:00Z");
     assert_eq!(
-        next_run(&build, B, &[older, automatic], Trigger::Poll).create,
+        next_run(&build, B, &[older.clone(), automatic], Trigger::Poll).create,
         Some(Trigger::Poll)
+    );
+    assert_eq!(
+        next_run(&build, B, &[older], Trigger::Poll).create,
+        Some(Trigger::Poll),
+        "the run recorded last is deleted"
     );
 }
 
