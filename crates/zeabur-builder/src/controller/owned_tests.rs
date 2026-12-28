@@ -606,9 +606,17 @@ async fn a_cancelled_run_takes_its_own_job_along(world: &World) {
     let (build, run) = world.build_with_run().await;
     world.create_job(&run, true).await;
 
-    cancel_run(&world.ctx, &build, &run.name_any())
-        .await
-        .unwrap();
+    // Kubernetes can write the Job between the read and the delete. The controller then reconciles
+    // the run again.
+    let mut attempts = 0;
+    while let Err(error) = cancel_run(&world.ctx, &build, &run.name_any()).await {
+        attempts += 1;
+        assert!(
+            attempts < 5
+                && matches!(&error, ControllerError::Kube(kube::Error::Api(e)) if e.is_conflict()),
+            "{error}"
+        );
+    }
 
     assert!(!world.has_job(&run).await);
     assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
