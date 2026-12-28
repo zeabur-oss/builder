@@ -39,6 +39,26 @@ fn now() -> Timestamp {
     "2026-10-22T08:00:00Z".parse().unwrap()
 }
 
+#[test]
+fn cleanup_waits_only_until_the_saved_runs_deadline() {
+    let ttl = Duration::from_mins(10);
+    let mut status = BuildRunStatus {
+        phase: Some(Phase::Building),
+        ..BuildRunStatus::default()
+    };
+    assert_eq!(job_cleanup_after(&status, ttl, now()), None);
+    status.phase = Some(Phase::Succeeded);
+    status.completion_time = Some(ts("2026-10-22T07:53:00Z"));
+    assert_eq!(
+        job_cleanup_after(&status, ttl, now()),
+        Some(Duration::from_mins(3))
+    );
+    let due = ts("2026-10-22T08:03:00Z");
+    assert_eq!(job_cleanup_after(&status, ttl, due), Some(Duration::ZERO));
+    status.phase = Some(Phase::Cancelled);
+    assert_eq!(job_cleanup_after(&status, ttl, now()), Some(Duration::ZERO));
+}
+
 fn build() -> Build {
     let mut build = Build::new(
         "api",

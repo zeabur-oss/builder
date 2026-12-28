@@ -9,7 +9,7 @@ Treat the controller as a cluster admin.
 
 By default, RBAC grants the controller's ServiceAccount these permissions, subject to the admission policies below.
 
-- Create, patch and delete Jobs in all Namespaces. The controller patches a Job to start it and to enable cleanup after saving its result.
+- Create and delete Jobs in all Namespaces.
 - Read Secrets in all Namespaces, and create them and patch them (server-side apply). It cannot delete or replace a Secret.
 - Read ServiceAccounts in all Namespaces.
 - Create StatefulSets in its own Namespace (`builder-system` in the install guide).
@@ -47,7 +47,7 @@ The chart's policies check create and update requests from the controller's Serv
 
 ### Job policy
 
-`<release>-zeabur-builder-jobs` checks the Job's Namespace and Pod template when the Job is created. Kubernetes doesn't let anyone change the containers of an existing Job, so the controller can still start and clean up a Job from before an upgrade that changed `jobImage`.
+`<release>-zeabur-builder-jobs` checks the Job's Namespace and Pod template.
 
 - Images are limited to `jobImage`, `railpackImage`, and `admissionPolicy.extraImages`.
 - Set `runAsNonRoot: true` in the Pod security context and `automountServiceAccountToken: false` in the Pod spec.

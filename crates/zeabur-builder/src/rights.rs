@@ -17,7 +17,7 @@ pub(crate) struct Right {
 }
 
 /// The rules of the namespace role, in `deploy/chart/templates/rbac.yaml`.
-const NAMESPACE_ROLE: [Right; 6] = [
+const NAMESPACE_ROLE: [Right; 5] = [
     Right {
         group: "",
         resource: "secrets",
@@ -42,11 +42,6 @@ const NAMESPACE_ROLE: [Right; 6] = [
         group: "batch",
         resource: "jobs",
         verb: "delete",
-    },
-    Right {
-        group: "batch",
-        resource: "jobs",
-        verb: "patch",
     },
 ];
 

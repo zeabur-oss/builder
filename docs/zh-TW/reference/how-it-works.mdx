@@ -27,9 +27,9 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 ### 建立 BuildRun 與 Job
 
-控制器先建立暫停的 Job，等 `BuildRun` 記下 Job 名稱後才讓它啟動。畫面上的 `Planning` 和 `Building` 會跟著建置 Pod 的進度更新。重試時，控制器沿用這次建置的 registry 登入資料、GitHub App 權杖和用戶端憑證。一般 Git 來源仍直接掛載你指定的 Secret。
+Job 一建立就開始執行。控制器會追蹤建置 Pod 的進度，更新畫面上的 `Planning` 和 `Building`。重試時，控制器沿用這次建置的 registry 登入資料、GitHub App 權杖和用戶端憑證。一般 Git 來源仍直接掛載你指定的 Secret。
 
-控制器重新啟動後，會從 BuildRun 找回已安排建置的版本。即使狀態還是 `Pending`，控制器也會繼續追蹤原本的 Job。寫入狀態時，如果已有較新的結果，控制器會先讀取最新狀態再重試。控制器會先把這次建置記在 Build 上，再依照 `spec.historyLimit` 清理舊紀錄。
+控制器重新啟動後，會從 BuildRun 找回要建置的版本，再找出同名的 Job。只要確認 Job 屬於這次建置，即使先前還來不及記下 Job 名稱，控制器也能接著追蹤進度。寫入狀態時，如果已有較新的結果，控制器會先讀取最新狀態再重試。控制器會先把這次建置記在 Build 上，再依照 `spec.historyLimit` 清理舊紀錄。
 
 刪除 Build 後再用同一個名稱建立 Build，新 Build 會略過舊 Build 擁有的執行紀錄。手動建立的 BuildRun 如果沒有指定 Build 為擁有者，仍會依照 `spec.buildRef` 找到 Build。
 
@@ -53,7 +53,9 @@ Job 會把映像檔推送到 `spec.output.image` 指定的倉庫，預設為 `<r
 
 `Build` 的 `status.latestImage` 會用 `<repository>:<tag>@<digest>` 格式記錄映像檔。
 
-控制器把結果寫進 BuildRun 後，才會設定 Job 的 `ttlSecondsAfterFinished`。Kubernetes 從 Job 結束時開始計時，所以控制器停機太久，恢復後可能馬上清掉 Job。請等 BuildRun 結束再刪 Job 或 Pod，否則可能會丟失唯一的結果。
+控制器停機期間，跑完的 Job 會留著。控制器恢復後，會從 Pod 讀取結果，寫進 BuildRun，再刪除保留時間已到的 Job。在結果寫進 BuildRun 之前，請保留 Job 和 Pod，以免刪掉唯一一份建置結果。
+
+Job 預設保留 10 分鐘，從 `BuildRun.status.completionTime` 開始算。你可以用 `--job-ttl` 調整保留時間。建置一取消，或是已有結果卻沒有完成時間，控制器就會立刻刪除 Job。刪除 BuildRun 也會一併刪除它的 Job。刪除 Build 時，底下的 BuildRun 和 Job 都會跟著刪除。
 
 </Step>
 

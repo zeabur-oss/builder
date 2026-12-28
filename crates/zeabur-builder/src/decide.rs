@@ -139,6 +139,24 @@ pub(crate) const fn is_finished(phase: Option<Phase>) -> bool {
     )
 }
 
+/// Time until the controller can delete the Job. Only a saved outcome releases it.
+pub(crate) fn job_cleanup_after(
+    status: &BuildRunStatus,
+    ttl: Duration,
+    now: Timestamp,
+) -> Option<Duration> {
+    if !is_finished(status.phase) {
+        return None;
+    }
+    match (status.phase, status.completion_time) {
+        (Some(Phase::Cancelled), _) | (_, None) => Some(Duration::ZERO),
+        (_, Some(end)) => {
+            let due = end.checked_add(ttl).unwrap_or(Timestamp::MAX);
+            Some(Duration::try_from(due.duration_since(now)).unwrap_or_default())
+        }
+    }
+}
+
 /// A run made by hand can have no Build owner. An owned run follows its Build's UID.
 pub(crate) fn belongs_to(run: &BuildRun, build: &Build) -> bool {
     run.spec.build_ref == build.metadata.name.as_deref().unwrap_or_default()

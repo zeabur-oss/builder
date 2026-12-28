@@ -27,9 +27,9 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 
 ### 创建 BuildRun 与 Job
 
-控制器先把 Job 记在 `BuildRun` 上，再让处于暂停状态的 Job 开始运行。建到哪一步，控制器会根据构建 Pod 的状态更新 `Planning` 和 `Building`。重试时仍使用本次构建保存的镜像仓库凭据、GitHub App 令牌和客户端证书。普通 Git 仓库仍直接使用你指定的 Secret。
+控制器创建 Job 后，构建就开始了。控制器根据构建 Pod 的运行情况，把进度更新为 `Planning` 或 `Building`。重试时仍使用本次构建保存的镜像仓库凭据、GitHub App 令牌和客户端证书。普通 Git 仓库仍直接使用你指定的 Secret。
 
-重启后，控制器可以从 BuildRun 恢复已安排构建的版本。即使 BuildRun 仍显示 `Pending`，控制器也会继续跟踪已有的 Job。如果写入时发现状态已更新，控制器会重新读取对象再试。控制器会先更新 Build 上的构建记录，再按 `spec.historyLimit` 清理旧记录。
+即使控制器停机前没来得及记录 Job 名称，重启后也能继续跟踪原来的构建。控制器从 BuildRun 读取要构建的版本，查找同名 Job，并核对它是否属于这个 BuildRun。如果写入时发现状态已更新，控制器会重新读取对象再试。控制器会先更新 Build 上的构建记录，再按 `spec.historyLimit` 清理旧记录。
 
 删除 Build 后用原名重新创建，新 Build 会忽略归旧 Build 所有的运行记录。手动创建的 BuildRun 如果没有指定 Build 作为所有者，仍按 `spec.buildRef` 关联 Build。
 
@@ -53,7 +53,9 @@ Job 会将镜像推送到 `spec.output.image` 指定的仓库，默认为 `<regi
 
 `Build` 的 `status.latestImage` 会以 `<repository>:<tag>@<digest>` 格式记录镜像。
 
-只有 BuildRun 保存了结果，控制器才会给 Job 设置 `ttlSecondsAfterFinished`。保留时间从 Job 结束时算起。控制器如果停了很久，恢复后 Job 可能马上就被清理。请等 BuildRun 结束再删除 Job 或 Pod，以免把仅有的构建结果一起删掉。
+控制器停机时，已经结束的 Job 仍会保留。控制器恢复运行后，会把 Pod 里的构建结果写入 BuildRun，并清理到期的 Job。请等 BuildRun 保存结果后再删除 Job 或 Pod，否则可能会丢失唯一一份构建结果。
+
+控制器从 `BuildRun.status.completionTime` 开始计时，等 `--job-ttl` 指定的时间过后再删除 Job，默认为 10 分钟。如果构建已取消，或者 BuildRun 已保存结果但缺少完成时间，控制器会立即删除 Job。删除 BuildRun 会同时删除对应的 Job。删除 Build 也会清理它名下的 BuildRun 和 Job。
 
 </Step>
 

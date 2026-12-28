@@ -294,7 +294,6 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         spec: Some(JobSpec {
             backoff_limit: Some(0),
             active_deadline_seconds: Some(inputs.deadline_seconds),
-            suspend: Some(true),
             template: PodTemplateSpec {
                 metadata: Some(ObjectMeta {
                     labels: Some(labels),

@@ -138,8 +138,8 @@ pub(crate) struct Settings {
     pub(crate) job_memory: JobMemory,
     /// `activeDeadlineSeconds`.
     pub(crate) job_deadline_seconds: i64,
-    /// `ttlSecondsAfterFinished`.
-    pub(crate) job_ttl_seconds: i32,
+    /// How long to keep a finished run's Job for logs.
+    pub(crate) job_ttl: Duration,
     /// The GitHub App's Secret, in the controller's namespace.
     pub(crate) github_app_secret: String,
     /// The `ConfigMap` of namespaces allowed to use each installation, in the controller's
@@ -1090,42 +1090,6 @@ async fn create_run(
     }
 }
 
-#[derive(Debug, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-struct JobPatch {
-    metadata: ObjectMeta,
-    spec: JobUpdate,
-}
-
-#[derive(Debug, Default, Serialize)]
-#[cfg_attr(test, derive(serde::Deserialize))]
-#[serde(rename_all = "camelCase")]
-struct JobUpdate {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    suspend: Option<bool>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    ttl_seconds_after_finished: Option<i32>,
-}
-
-async fn update_job(jobs: &Api<Job>, job: &Job, spec: JobUpdate) -> Result<(), ControllerError> {
-    let patch = JobPatch {
-        metadata: ObjectMeta {
-            uid: job.uid(),
-            resource_version: job.resource_version(),
-            ..ObjectMeta::default()
-        },
-        spec,
-    };
-    jobs.patch(
-        &job.name_any(),
-        &PatchParams::default(),
-        &Patch::Merge(patch),
-    )
-    .await
-    .map(drop)
-    .or_else(not_found)
-}
-
 async fn delete_job(jobs: &Api<Job>, job: &Job) -> Result<(), ControllerError> {
     let own = DeleteParams {
         propagation_policy: Some(PropagationPolicy::Background),
@@ -1177,76 +1141,6 @@ async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), Cont
     Ok(())
 }
 
-async fn cleanup_job(
-    jobs: &Api<Job>,
-    run: &BuildRun,
-    phase: Option<Phase>,
-    ttl: i32,
-) -> Result<Action, ControllerError> {
-    if let Some(job) = jobs.get_opt(&run.name_any()).await?
-        && decide::controls(run, &job)
-    {
-        if phase == Some(Phase::Cancelled) {
-            delete_job(jobs, &job).await?;
-        } else if job
-            .spec
-            .as_ref()
-            .is_some_and(|s| s.ttl_seconds_after_finished.is_none())
-        {
-            update_job(
-                jobs,
-                &job,
-                JobUpdate {
-                    ttl_seconds_after_finished: Some(ttl),
-                    ..JobUpdate::default()
-                },
-            )
-            .await?;
-        }
-    }
-    Ok(Action::await_change())
-}
-
-async fn resume_job(
-    runs: &Api<BuildRun>,
-    run: &BuildRun,
-    jobs: &Api<Job>,
-    job: &Job,
-    status: BuildRunStatus,
-) -> Result<Action, ControllerError> {
-    // A cancellation before creation changes the run. A later deletion invalidates the Job version.
-    let current = runs.get(&run.name_any()).await?;
-    if current.uid() != run.uid()
-        || current.resource_version() != run.resource_version()
-        || current.metadata.deletion_timestamp.is_some()
-    {
-        return Ok(Action::await_change());
-    }
-    if run.status.as_ref().is_none_or(|s| s.job_ref.is_none()) {
-        apply_run_status(
-            runs,
-            run,
-            BuildRunStatus {
-                phase: Some(Phase::Pending),
-                reason: None,
-                message: None,
-                ..status
-            },
-        )
-        .await?;
-    }
-    update_job(
-        jobs,
-        job,
-        JobUpdate {
-            suspend: Some(false),
-            ..JobUpdate::default()
-        },
-    )
-    .await?;
-    Ok(Action::await_change())
-}
-
 async fn job_pod(
     client: &Client,
     namespace: &str,
@@ -1289,15 +1183,23 @@ async fn reconcile_run(
     let runs: Api<BuildRun> = Api::namespaced(ctx.client.clone(), &namespace);
     let jobs: Api<Job> = Api::namespaced(ctx.client.clone(), &namespace);
 
-    if decide::is_finished(status.phase) {
-        return cleanup_job(&jobs, &run, status.phase, ctx.settings.job_ttl_seconds).await;
-    }
-    let job = match jobs.get_opt(&name).await? {
+    let job = jobs.get_opt(&name).await?;
+    let cleanup = decide::job_cleanup_after(&status, ctx.settings.job_ttl, now());
+    let job = match job {
         Some(job) if decide::controls(&run, &job) => Some(job),
-        // The Job of an earlier run of this name, still being deleted.
-        Some(_) => return Ok(Action::requeue(Duration::from_secs(5))),
-        None => None,
+        // Wait for Kubernetes to remove an earlier run's Job before starting.
+        Some(_) if cleanup.is_none() => return Ok(Action::requeue(Duration::from_secs(5))),
+        _ => None,
     };
+    if let Some(wait) = cleanup {
+        if let Some(job) = job {
+            if !wait.is_zero() {
+                return Ok(Action::requeue(wait));
+            }
+            delete_job(&jobs, &job).await?;
+        }
+        return Ok(Action::await_change());
+    }
     let Some(job) = job else {
         if status.job_ref.is_some() {
             return finish(
@@ -1321,9 +1223,6 @@ async fn reconcile_run(
     };
 
     let status = decide::recorded(status, &job);
-    if job.spec.as_ref().is_some_and(|s| s.suspend == Some(true)) && !decide::job_finished(&job) {
-        return Box::pin(resume_job(&runs, &run, &jobs, &job, status)).await;
-    }
     let pod = job_pod(&ctx.client, &namespace, &job).await?.map(Box::new);
     match decide::observe(&job, pod.as_deref()) {
         Observed::Running(phase) => {

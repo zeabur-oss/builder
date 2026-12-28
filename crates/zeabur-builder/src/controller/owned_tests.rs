@@ -158,26 +158,6 @@ impl Cluster {
                 stored["status"] = sent["status"].clone();
                 (200, self.put(path.to_owned(), stored))
             }
-            "PATCH" if path.contains("/jobs/") => {
-                let mut job: Job = serde_json::from_value(stored).unwrap();
-                let update: JobPatch = serde_json::from_slice(body).unwrap();
-                if update.metadata.resource_version != job.resource_version()
-                    || update.metadata.uid != job.uid()
-                {
-                    return failure(409, "Conflict");
-                }
-                let spec = job.spec.as_mut().unwrap();
-                if let Some(suspend) = update.spec.suspend {
-                    spec.suspend = Some(suspend);
-                }
-                if let Some(ttl) = update.spec.ttl_seconds_after_finished {
-                    spec.ttl_seconds_after_finished = Some(ttl);
-                }
-                (
-                    200,
-                    self.put(path.to_owned(), serde_json::to_value(job).unwrap()),
-                )
-            }
             "PUT" => {
                 if sent["metadata"]["resourceVersion"] != meta["resourceVersion"] {
                     return failure(409, "Conflict");
@@ -307,7 +287,7 @@ fn settings(namespace: &str, default_registry: &str) -> Settings {
             limit: "512Mi".to_owned(),
         },
         job_deadline_seconds: 3600,
-        job_ttl_seconds: 600,
+        job_ttl: Duration::from_mins(10),
         github_app_secret: "github-app".to_owned(),
         github_app_grants: "github-app-installations".to_owned(),
         namespace_role: None,
@@ -475,9 +455,9 @@ impl World {
                 "ownerReferences": own.then(|| run.controller_owner_ref(&())).into_iter()
                     .flatten().collect::<Vec<_>>(),
             },
-            "spec": {"suspend": true, "template": {"spec": {
+            "spec": {"template": {"spec": {
                 "restartPolicy": "Never",
-                "containers": [{"name": "build", "image": "builder-job"}],
+                "containers": [{"name": "build", "image": "builder-job", "imagePullPolicy": "Never"}],
             }}},
         }))
         .unwrap();
@@ -1001,7 +981,7 @@ async fn the_run_recovers_a_lost_build_status_before_it_is_deleted() {
 }
 
 #[tokio::test]
-async fn an_interrupted_finish_keeps_the_result_through_replace_and_cleanup() {
+async fn a_result_survives_an_outage_longer_than_the_ttl_and_a_failed_save() {
     use k8s_openapi::api::batch::v1::{JobCondition, JobSpec, JobStatus};
     use k8s_openapi::api::core::v1::{
         ContainerState, ContainerStateTerminated, ContainerStatus, PodStatus,
@@ -1016,6 +996,9 @@ async fn an_interrupted_finish_keeps_the_result_through_replace_and_cleanup() {
         },
         spec: Some(JobSpec::default()),
         status: Some(JobStatus {
+            completion_time: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
+                "2020-01-01T00:00:00Z".parse().unwrap(),
+            )),
             conditions: Some(vec![JobCondition {
                 type_: "Complete".into(),
                 status: "True".into(),
@@ -1069,15 +1052,8 @@ async fn an_interrupted_finish_keeps_the_result_through_replace_and_cleanup() {
             .is_err()
     );
     cancel_run(&world.ctx, &build, &name).await.unwrap();
-    assert_eq!(
-        jobs.get(&name)
-            .await
-            .unwrap()
-            .spec
-            .unwrap()
-            .ttl_seconds_after_finished,
-        None
-    );
+    assert!(world.has_job(&run).await);
+    assert_eq!(world.phase(&run).await, None);
     reconcile_run(run, Arc::clone(&world.ctx)).await.unwrap();
     let runs = world.api::<BuildRun>();
     let done = runs.get(&name).await.unwrap();
@@ -1085,48 +1061,24 @@ async fn an_interrupted_finish_keeps_the_result_through_replace_and_cleanup() {
         done.status.as_ref().unwrap().image_digest,
         Some(digest('b'))
     );
-    reconcile_run(Arc::new(done.clone()), Arc::clone(&world.ctx))
+    assert_eq!(done.status.as_ref().unwrap().phase, Some(Phase::Succeeded));
+    assert_eq!(done.status.as_ref().unwrap().job_ref.as_ref(), Some(&name));
+    let action = reconcile_run(Arc::new(done.clone()), Arc::clone(&world.ctx))
         .await
         .unwrap();
-    assert_eq!(
-        jobs.get(&name)
-            .await
-            .unwrap()
-            .spec
-            .unwrap()
-            .ttl_seconds_after_finished,
-        Some(600)
+    assert_ne!(action, Action::await_change());
+    assert!(world.has_job(&done).await);
+    let mut restarted = context(
+        &world.ctx.client,
+        &world.namespace,
+        &world.ctx.settings.default_registry,
     );
-    jobs.delete(&name, &DeleteParams::default()).await.unwrap();
-    reconcile_run(Arc::new(done.clone()), Arc::clone(&world.ctx))
+    Arc::get_mut(&mut restarted).unwrap().settings.job_ttl = Duration::ZERO;
+    reconcile_run(Arc::new(done.clone()), restarted)
         .await
         .unwrap();
+    assert!(!world.has_job(&done).await);
     assert_eq!(runs.get(&name).await.unwrap().status, done.status);
-}
-
-#[tokio::test]
-async fn a_stale_run_cannot_start_a_late_job() {
-    let world = World::in_memory().await;
-    let (build, run) = world.build_with_run().await;
-    cancel_run(&world.ctx, &build, &run.name_any())
-        .await
-        .unwrap();
-    world.create_job(&run, true).await;
-    let name = run.name_any();
-    reconcile_run(Arc::new(run), Arc::clone(&world.ctx))
-        .await
-        .unwrap();
-    assert_eq!(
-        world
-            .api::<Job>()
-            .get(&name)
-            .await
-            .unwrap()
-            .spec
-            .unwrap()
-            .suspend,
-        Some(true)
-    );
 }
 
 #[tokio::test]
@@ -1235,22 +1187,88 @@ async fn an_attempt_of_the_same_commit_has_its_own_stable_name() {
 }
 
 #[tokio::test]
-async fn a_job_created_after_cancellation_cannot_run() {
+async fn a_late_job_is_deleted_even_if_cancellation_already_reconciled() {
     let world = World::in_memory().await;
     let (build, run) = world.build_with_run().await;
-    cancel_run(&world.ctx, &build, &run.name_any())
+    let name = run.name_any();
+    cancel_run(&world.ctx, &build, &name).await.unwrap();
+    let cancelled = Arc::new(world.api::<BuildRun>().get(&name).await.unwrap());
+    reconcile_run(Arc::clone(&cancelled), Arc::clone(&world.ctx))
         .await
         .unwrap();
+
     world.create_job(&run, true).await;
-    let current = world.api::<BuildRun>().get(&run.name_any()).await.unwrap();
-    reconcile_run(Arc::new(current), Arc::clone(&world.ctx))
+    let result = job_created(
+        &world.ctx,
+        &run,
+        BuildRunStatus::default(),
+        "daemon",
+        vec![],
+    )
+    .await;
+    assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+    reconcile_run(cancelled, Arc::clone(&world.ctx))
         .await
         .unwrap();
     assert!(!world.has_job(&run).await);
 }
 
 #[tokio::test]
-async fn the_recorded_result_releases_its_job_for_cleanup_after_a_restart() {
+async fn a_job_recorded_before_cancellation_is_deleted_immediately() {
+    let world = World::in_memory().await;
+    let (build, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    job_created(
+        &world.ctx,
+        &run,
+        BuildRunStatus::default(),
+        "daemon",
+        vec![],
+    )
+    .await
+    .unwrap();
+    cancel_run(&world.ctx, &build, &run.name_any())
+        .await
+        .unwrap();
+    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
+    assert!(!world.has_job(&run).await);
+}
+
+#[tokio::test]
+async fn a_restart_deletes_an_overdue_job_but_leaves_another_owners_job() {
+    let world = World::in_memory().await;
+    let (_, run) = world.build_with_run().await;
+    world.create_job(&run, true).await;
+    let runs = world.api::<BuildRun>();
+    apply_run_status(
+        &runs,
+        &run,
+        BuildRunStatus {
+            phase: Some(Phase::Failed),
+            completion_time: Some("2020-01-01T00:00:00Z".parse().unwrap()),
+            ..BuildRunStatus::default()
+        },
+    )
+    .await
+    .unwrap();
+    let restarted = context(
+        &world.ctx.client,
+        &world.namespace,
+        &world.ctx.settings.default_registry,
+    );
+    let done = Arc::new(runs.get(&run.name_any()).await.unwrap());
+    reconcile_run(Arc::clone(&done), Arc::clone(&restarted))
+        .await
+        .unwrap();
+    assert!(!world.has_job(&run).await);
+    world.create_job(&run, false).await;
+    reconcile_run(done, restarted).await.unwrap();
+    assert!(world.has_job(&run).await);
+}
+
+#[tokio::test]
+async fn a_saved_result_without_a_completion_time_releases_the_job() {
     let world = World::in_memory().await;
     let (_, run) = world.build_with_run().await;
     world.create_job(&run, true).await;
@@ -1259,7 +1277,6 @@ async fn the_recorded_result_releases_its_job_for_cleanup_after_a_restart() {
         &run,
         BuildRunStatus {
             phase: Some(Phase::Succeeded),
-            job_ref: run.metadata.name.clone(),
             ..BuildRunStatus::default()
         },
     )
@@ -1268,8 +1285,7 @@ async fn the_recorded_result_releases_its_job_for_cleanup_after_a_restart() {
     reconcile_run(Arc::new(done), Arc::clone(&world.ctx))
         .await
         .unwrap();
-    let job = world.api::<Job>().get(&run.name_any()).await.unwrap();
-    assert_eq!(job.spec.unwrap().ttl_seconds_after_finished, Some(600));
+    assert!(!world.has_job(&run).await);
 }
 
 #[tokio::test]
@@ -1290,17 +1306,7 @@ async fn a_pending_run_remembers_its_job_after_a_restart() {
         .await
         .unwrap();
     let adopted = runs.get(&name).await.unwrap();
-    assert_eq!(
-        world
-            .api::<Job>()
-            .get(&name)
-            .await
-            .unwrap()
-            .spec
-            .unwrap()
-            .suspend,
-        Some(false)
-    );
+    assert!(world.has_job(&adopted).await);
     assert_eq!(
         adopted.status.as_ref().unwrap().job_ref.as_deref(),
         Some(name.as_str())
@@ -1317,22 +1323,6 @@ async fn a_pending_run_remembers_its_job_after_a_restart() {
         runs.get(&name).await.unwrap().status.unwrap().phase,
         Some(Phase::Cancelled)
     );
-}
-
-#[tokio::test]
-async fn a_stale_status_write_cannot_reopen_a_cancelled_run() {
-    let world = World::in_memory().await;
-    let (build, run) = world.build_with_run().await;
-    cancel_run(&world.ctx, &build, &run.name_any())
-        .await
-        .unwrap();
-    let running = BuildRunStatus {
-        phase: Some(Phase::Building),
-        ..BuildRunStatus::default()
-    };
-    let result = apply_run_status(&world.api(), &run, running).await;
-    assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
-    assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
 }
 
 #[tokio::test]

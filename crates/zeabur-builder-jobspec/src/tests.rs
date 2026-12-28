@@ -184,7 +184,7 @@ static NOWHERE: Placement = Placement {
 };
 
 #[test]
-fn a_new_job_can_neither_start_nor_expire_before_the_run_records_it() {
+fn a_new_job_starts_immediately_and_never_expires_on_its_own() {
     let job = job(&inputs(
         &archive_run("team-a"),
         &archive_build("team-a"),
@@ -197,7 +197,7 @@ fn a_new_job_can_neither_start_nor_expire_before_the_run_records_it() {
     let spec = job.spec.unwrap();
     assert_eq!(
         (spec.suspend, spec.ttl_seconds_after_finished),
-        (Some(true), None)
+        (None, None)
     );
 }
 

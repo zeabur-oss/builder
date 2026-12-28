@@ -9,7 +9,7 @@ description: 了解控制器的集群权限与 ValidatingAdmissionPolicy 的限�
 
 默认情况下，RBAC 授予控制器的 ServiceAccount 以下权限，实际操作仍受下文的准入策略限制。
 
-- 在所有 Namespace 创建、修改和删除 Job。控制器通过修改 Job 启动构建，保存结果后再设置清理时间。
+- 在所有 Namespace 中创建和删除 Job。
 - 读取所有 Namespace 的 Secret，并能创建和修补（server-side apply）Secret，但不能删除或替换 Secret。
 - 读取所有 Namespace 的 ServiceAccount。
 - 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet。
@@ -47,7 +47,7 @@ Helm chart 的策略会检查控制器的 ServiceAccount 发起的创建和更�
 
 ### Job 策略
 
-`<release>-zeabur-builder-jobs` 会在创建 Job 时检查所在的 Namespace 和 Pod 模板。Kubernetes 不允许更改现有 Job 的容器，所以升级时即使换了 `jobImage`，控制器仍能启动和清理旧的 Job。
+`<release>-zeabur-builder-jobs` 会检查 Job 所在的 Namespace 和 Pod 模板。
 
 - 镜像仅限 `jobImage`、`railpackImage` 和 `admissionPolicy.extraImages`。
 - 在 Pod 的安全上下文中指定 `runAsNonRoot: true`，并在 Pod 规约中设置 `automountServiceAccountToken: false`。
