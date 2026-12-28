@@ -13,7 +13,7 @@ use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full, Limited};
 use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
 use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
+use hyper_util::client::legacy::connect::{Connect, HttpConnector};
 use hyper_util::rt::TokioExecutor;
 use rustls::ClientConfig;
 use rustls::pki_types::CertificateDer;
@@ -24,6 +24,7 @@ use zeabur_builder_core::git::{self, Advertisement, GitError, MAX_RESPONSE_BYTES
 use zeabur_builder_core::repo::{RepoKey, RepoUrlError};
 use zeabur_builder_core::ssh::SshRemote;
 
+use crate::address::Connector;
 use crate::credentials::GitCredentials;
 use crate::error_chain::error_chain;
 use crate::ssh;
@@ -88,6 +89,9 @@ impl ResolveError {
 /// An HTTP/1.1 client for `http://` and `https://` URLs.
 pub(crate) type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
 
+/// An HTTP/1.1 client for the URLs people write in a `Build`.
+pub(crate) type BuildClient = Client<HttpsConnector<Connector>, Full<Bytes>>;
+
 /// Why an HTTP client could not be built.
 #[derive(Debug, Error)]
 pub(crate) enum ClientError {
@@ -115,6 +119,23 @@ pub(crate) fn http_client() -> Result<HttpClient, ClientError> {
 
 /// A client that trusts the system's CA bundle and `ca`, a PEM bundle.
 pub(crate) fn http_client_with(ca: Option<&str>) -> Result<HttpClient, ClientError> {
+    let mut http = HttpConnector::new();
+    http.enforce_http(false);
+    client(http, ca)
+}
+
+/// A client that reaches what `connector` does and trusts the system's CA bundle.
+pub(crate) fn build_client(connector: Connector) -> Result<BuildClient, ClientError> {
+    client(connector, None)
+}
+
+fn client<C>(
+    connector: C,
+    ca: Option<&str>,
+) -> Result<Client<HttpsConnector<C>, Full<Bytes>>, ClientError>
+where
+    HttpsConnector<C>: Connect + Clone,
+{
     let mut roots = rustls::RootCertStore::empty();
     let found = rustls_native_certs::load_native_certs();
     for cert in found.certs {
@@ -140,20 +161,21 @@ pub(crate) fn http_client_with(ca: Option<&str>) -> Result<HttpClient, ClientErr
         .with_tls_config(config)
         .https_or_http()
         .enable_http1()
-        .build();
+        .wrap_connector(connector);
     Ok(Client::builder(TokioExecutor::new()).build(https))
 }
 
-/// An HTTP client for Git servers.
+/// Asks Git servers, over HTTP and SSH.
 #[derive(Debug, Clone)]
 pub(crate) struct Resolver {
-    client: HttpClient,
+    connector: Connector,
+    client: BuildClient,
 }
 
 impl Resolver {
-    /// Asks with `client`.
-    pub(crate) const fn new(client: HttpClient) -> Self {
-        Self { client }
+    /// Asks over SSH with `connector` and over HTTP with `client`.
+    pub(crate) const fn new(connector: Connector, client: BuildClient) -> Self {
+        Self { connector, client }
     }
 
     async fn request(
@@ -215,7 +237,9 @@ impl Resolver {
                     ));
                 }
             };
-            let advertisement = ssh::advertisement(&remote, private_key, known_hosts).await?;
+            let connection = self.connector.stream(&remote.host, remote.port);
+            let advertisement =
+                ssh::advertisement(connection, &remote, private_key, known_hosts).await?;
             let Advertisement::Refs(refs) = git::parse_advertisement(&advertisement)? else {
                 return Err(GitError::PktLine.into());
             };
@@ -374,10 +398,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_failed_lookup_is_named_in_the_transport_error() {
-        let Ok(client) = http_client() else {
+        let connector = Connector::new(Vec::new());
+        let Ok(client) = build_client(connector.clone()) else {
             return;
         };
-        let error = Resolver::new(client)
+        let error = Resolver::new(connector, client)
             .resolve("https://git.example.invalid/acme/api.git", "main", None)
             .await
             .expect_err("the host does not exist");
@@ -389,10 +414,11 @@ mod tests {
 
     #[tokio::test]
     async fn credentials_must_fit_the_url() {
-        let Ok(client) = http_client() else {
+        let connector = Connector::new(Vec::new());
+        let Ok(client) = build_client(connector.clone()) else {
             return;
         };
-        let resolver = Resolver::new(client);
+        let resolver = Resolver::new(connector, client);
         let ssh = GitCredentials::Ssh {
             private_key: String::new(),
             known_hosts: String::new(),
@@ -437,5 +463,19 @@ mod tests {
             .unwrap_err();
         assert_eq!(refused.reason(), ConditionReason::UnsupportedURL);
         assert_eq!(refused.to_string(), RepoUrlError::UserInfo.to_string());
+    }
+
+    #[tokio::test]
+    async fn a_private_git_server_is_named_with_what_to_do() {
+        let connector = Connector::new(Vec::new());
+        let Ok(client) = build_client(connector.clone()) else {
+            return;
+        };
+        let error = Resolver::new(connector, client)
+            .resolve("http://10.43.0.1/acme/api.git", "main", None)
+            .await
+            .unwrap_err();
+        assert_eq!(error.reason(), ConditionReason::ResolveFailed);
+        assert!(error.to_string().contains("privateHosts"), "{error}");
     }
 }

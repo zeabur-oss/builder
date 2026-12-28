@@ -94,6 +94,13 @@ registry:
     podLabels: {}
     port: 5000
 
+# Hosts that Builds may name although their addresses are private: an internal Git server
+# (spec.source.git.url) or another Keel (spec.notify). Each is a host and a port as in the URL, such as
+# git.internal:22; without a port it is 443. The controller connects to them for every project, so
+# list only hosts that every project may reach. Public addresses and Zeabur Catalog's Keel need no
+# entry.
+privateHosts: []
+
 buildkitd:
   # Gateway frontends a Dockerfile may name in `# syntax=`. railpackFrontend is always allowed.
   allowedFrontends:

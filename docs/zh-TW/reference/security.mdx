@@ -51,6 +51,10 @@ Helm chart 的[准入政策](../operations/controller-permissions.mdx)會限制�
 - 政策也允許透過 TCP 和 UDP 連到 `kube-system` 中標有 `k8s-app: kube-dns` 的 Pod 的 53 連接埠。請確認叢集的 DNS 設定符合這項規則。
 - 設定 `registry.inCluster.namespace` 後，政策也允許透過 TCP 連到該 Namespace 內 `registry.inCluster.port` 指定的連接埠。你可以設定 `registry.inCluster.podLabels`，將這項例外限於標籤相符的 Pod。
 
+### 控制器會連線的位址
+
+控制器會連線到 Build 填寫的 Git 伺服器和通知對象，範圍是公開位址和 `privateHosts` 列出的主機。每個專案都能使用這份清單。控制器不會連線到 loopback 和 link-local 位址，例如雲端的 metadata 端點。
+
 ### buildkitd 的主機隔離
 
 buildkitd 在使用者命名空間（`hostUsers: false`）中執行，不使用特權模式。建置環境中的 root 會對應到節點上沒有特權的使用者。額外授予的權限只在這個使用者命名空間內生效。seccomp 和 AppArmor 都設為 `Unconfined`。

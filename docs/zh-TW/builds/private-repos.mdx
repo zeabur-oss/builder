@@ -22,6 +22,18 @@ description: 使用 credentialsRef 或 GitHub App，讓 Build 取得私有儲存
 builder.zeabur.com/git-credentials: "true"
 ```
 
+## 使用內部網路的 Git 伺服器
+
+控制器預設只連線到公開位址。Git 伺服器在內部網路時，請叢集管理員在 chart 設定的 `privateHosts` 加上主機和連接埠：
+
+```yaml
+privateHosts:
+  - git.internal:443
+  - git.internal:22
+```
+
+主機和連接埠要和 `spec.source.git.url` 一致。SSH 網址沒有寫連接埠時用 22。每個專案都能使用清單裡的主機。
+
 ## 使用 GitHub App
 
 叢集管理員只需建立一次 GitHub App，並將設定存到控制器的 Namespace。接著，在 Build 指定要使用的 installation。
@@ -185,5 +197,6 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `AuthFailed` | 請檢查儲存庫網址，確認權杖或金鑰有讀取權限且尚未過期。GitHub 也可能拒絕核發 App 權杖。請確認 App 仍已安裝，且能存取這個儲存庫。 |
 | `CredentialsMissing` | 在 Build 所在的 Namespace 建立 Secret，名稱要和 `credentialsRef` 一樣，並加上 `builder.zeabur.com/git-credentials: "true"` 標籤。 |
 | `CredentialsInvalid` | `https://` 網址用 `kubernetes.io/basic-auth` 類型的 Secret，SSH 網址用 `kubernetes.io/ssh-auth` 類型的 Secret。 |
+| `ResolveFailed` | 查看 Build 的 `SourceReady` 訊息。如果提到內部位址，請叢集管理員把主機和連接埠加到 `privateHosts`。 |
 | `HostKeyMismatch` | 把 Git 伺服器的主機金鑰加進 `known_hosts`。 |
 | `InstallationNotAllowed` | 查看 Build 的 `SourceReady` 訊息。請叢集管理員到 Zeabur 開源版的**叢集 → 設定 → 從 GitHub 部署**，勾選該專案或重新儲存授權。管理員也可以在 `github-app-installations` 中更新該 installation ID 底下的 `<namespace>/<UID>`。 |

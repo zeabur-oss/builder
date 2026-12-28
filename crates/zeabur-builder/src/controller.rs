@@ -73,6 +73,7 @@ use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::repo::RepoKey;
 use zeabur_builder_jobspec::{GitAuth, JobInputs, JobMemory};
 
+use crate::address::{Connector, PrivateHost};
 use crate::credentials::GitCredentials;
 use crate::decide::{self, Observed, Wake};
 use crate::github::{self, Access, GitHub, State};
@@ -80,7 +81,7 @@ use crate::leader::{self, Leader};
 use crate::notify::{self, Credentials};
 use crate::registry::{self, Registry, Signer};
 use crate::registry_ca::{self, Current};
-use crate::remote::{self, HttpClient, Resolver};
+use crate::remote::{self, BuildClient, Resolver};
 use crate::webhook::{self, Lookup, Receiver};
 use crate::write::{self, Created, MANAGER};
 use crate::{daemon, record, rights, tls};
@@ -130,6 +131,8 @@ pub(crate) struct Settings {
     pub(crate) registry_ca: Option<registry_ca::Source>,
     /// Whether the default registry speaks plain HTTP.
     pub(crate) registry_http: bool,
+    /// The hosts a `Build` may name although their addresses are private.
+    pub(crate) private_hosts: Vec<PrivateHost>,
     /// The Secret, as namespace and name, whose `tls.key` signs tokens for the default registry.
     pub(crate) registry_token_key: (String, String),
     /// The image of `fetch` and `build`.
@@ -154,7 +157,7 @@ pub(crate) struct Settings {
 struct Context {
     client: Client,
     leader: Leader,
-    http: HttpClient,
+    http: BuildClient,
     /// The default registry's CA as the controller read it last; `None` when the registry needs
     /// none.
     registry_ca: Option<Current>,
@@ -428,7 +431,8 @@ async fn run_replica(
     settings: Settings,
     leader: Leader,
 ) -> Result<(), ControllerError> {
-    let http = remote::http_client()?;
+    let connector = Connector::new(settings.private_hosts.clone());
+    let http = remote::build_client(connector.clone())?;
     let (registry_ca, follow_ca): (_, BoxFuture<'static, ()>) = match settings.registry_ca.clone() {
         Some(source) => {
             let (sender, current) = tokio::sync::watch::channel(None);
@@ -440,7 +444,7 @@ async fn run_replica(
     };
     let github = Arc::new(GitHub::new(
         &client,
-        http.clone(),
+        remote::http_client()?,
         &settings.namespace,
         settings.github_app_secret.clone(),
         settings.github_app_grants.clone(),
@@ -461,7 +465,7 @@ async fn run_replica(
                 instance: std::env::var("POD_NAME").ok(),
             },
         ),
-        resolver: Resolver::new(http.clone()),
+        resolver: Resolver::new(connector.clone(), http.clone()),
         http,
         registry_ca,
         client: client.clone(),

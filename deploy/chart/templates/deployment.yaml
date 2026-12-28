@@ -67,6 +67,10 @@ spec:
             {{- range .Values.builds.tolerations }}
             - {{ printf "--build-toleration=%s" (toJson .) | quote }}
             {{- end }}
+            {{- /* Keel as Zeabur Catalog installs it, by the names that Zeabur and the docs use. */}}
+            {{- range concat (list "keel.keel.svc:9300" "keel.keel.svc.cluster.local:9300") .Values.privateHosts }}
+            - {{ printf "--private-host=%s" . | quote }}
+            {{- end }}
             {{- if .Values.webhooks.enabled }}
             - --webhook-addr=0.0.0.0:{{ .Values.webhooks.port }}
             - --webhook-path={{ include "builder.webhookPath" . }}

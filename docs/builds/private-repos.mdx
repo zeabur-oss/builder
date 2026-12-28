@@ -22,6 +22,18 @@ Add the following label to the Secret:
 builder.zeabur.com/git-credentials: "true"
 ```
 
+## Use a Git server on a private network
+
+The controller connects to public addresses only. For a Git server on a private address, a cluster administrator adds its host and port to `privateHosts` in the chart values:
+
+```yaml
+privateHosts:
+  - git.internal:443
+  - git.internal:22
+```
+
+Use the host and port of `spec.source.git.url`. SSH uses port 22 unless the URL names another. Every project can use the hosts on this list.
+
 ## Use a GitHub App
 
 A cluster administrator creates a GitHub App once and stores its configuration in the controller's Namespace. Each Build then specifies which installation to use.
@@ -185,5 +197,6 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `AuthFailed` | Check the repository URL and make sure the token or key can read the repository and hasn't expired. GitHub may also have refused to issue an App token. Check that the installation still exists and has access to the repository. |
 | `CredentialsMissing` | Create the Secret in the Build's Namespace, with the name in `credentialsRef` and the label `builder.zeabur.com/git-credentials: "true"`. |
 | `CredentialsInvalid` | Use a `kubernetes.io/basic-auth` Secret for an `https://` URL and a `kubernetes.io/ssh-auth` Secret for an SSH URL. |
+| `ResolveFailed` | Read the Build's `SourceReady` message. If it names a private address, ask the cluster administrator to add the host and port to `privateHosts`. |
 | `HostKeyMismatch` | Add the Git server's host key to `known_hosts`. |
 | `InstallationNotAllowed` | Read the Build's `SourceReady` message. Ask the cluster administrator to grant the project access or save its grant again under **Cluster → Settings → Deploy from GitHub** in Zeabur OSS. The administrator can also update `<namespace>/<UID>` under the installation ID in `github-app-installations`. |

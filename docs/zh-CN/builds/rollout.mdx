@@ -27,6 +27,8 @@ spec:
 
 Keel 要求 basic auth 时，在该条目中设置 `secretRef`，指向 Build 所在 Namespace 中带有 `username` 和 `password` 键的 Secret。
 
+你的 Keel 用的是其他内部地址时，请集群管理员在 chart 设置的 `privateHosts` 里加上它的主机和端口。
+
 控制器会针对最新一次成功的构建发送以下内容：
 
 ```text

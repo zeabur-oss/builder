@@ -1,5 +1,6 @@
 //! `zeabur-builder`: the controller binary.
 
+mod address;
 mod controller;
 mod credentials;
 mod daemon;
@@ -200,6 +201,10 @@ struct ControllerArgs {
     /// The default registry speaks plain HTTP. Only for a test cluster.
     #[arg(long, env = "ZEABUR_BUILDER_REGISTRY_HTTP", default_value_t = false, action = clap::ArgAction::Set)]
     registry_http: bool,
+    /// A host and port that Builds may name although its address is private: a Git server or
+    /// Keel, such as `git.internal:22`. Without a port it is 443. Repeat for more.
+    #[arg(long = "private-host")]
+    private_hosts: Vec<address::PrivateHost>,
     /// The Secret, `<namespace>/<name>`, whose `tls.key` (PKCS#8 Ed25519) signs tokens the
     /// default registry trusts, such as `zot/zot-token-signer`. Required. Each run pushes with a
     /// token for its own repositories, and the repositories of deleted `Build`s are deleted.
@@ -364,6 +369,7 @@ impl ControllerArgs {
                     key: self.registry_ca_key,
                 }),
             registry_http: self.registry_http,
+            private_hosts: self.private_hosts,
             registry_token_key: self.registry_token_key,
             job_image: self.job_image,
             job_memory: JobMemory {
