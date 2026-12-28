@@ -280,7 +280,7 @@ fn settings(namespace: &str, default_registry: &str) -> Settings {
         default_registry: default_registry.to_owned(),
         registry_ca: None,
         registry_http: true,
-        private_hosts: Vec::new(),
+        allowed_private_hosts: Vec::new(),
         registry_token_key: (namespace.to_owned(), "registry-key".to_owned()),
         job_image: "builder-job".to_owned(),
         job_memory: JobMemory {

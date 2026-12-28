@@ -1,9 +1,9 @@
 //! Connects to the addresses that people write in a `Build`: its repository and its notify targets.
 //!
-//! A public address needs nothing. A private one needs its host and port in `privateHosts`, because
-//! the controller reaches Services that a project's own Pods may not. Loopback and link-local
-//! addresses, such as a cloud's metadata endpoint, are never used. The addresses a name resolves
-//! to are checked, and the connection goes to those same addresses.
+//! A public address needs nothing. A private one needs its host and port in `allowedPrivateHosts`,
+//! because the controller reaches Services that a project's own Pods may not. Loopback and
+//! link-local addresses, such as a cloud's metadata endpoint, are never used. The addresses a name
+//! resolves to are checked, and the connection goes to those same addresses.
 
 use std::fmt;
 use std::future::ready;
@@ -76,7 +76,7 @@ impl fmt::Display for Refused {
         } else {
             write!(
                 f,
-                "Zeabur Builder did not connect to the private address of {host}. Ask an administrator to add the host and port to privateHosts."
+                "Zeabur Builder did not connect to the private address of {host}. Ask an administrator to add the host and port to allowedPrivateHosts."
             )
         }
     }
@@ -84,7 +84,7 @@ impl fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-/// Whether a connection may go to `ip`; `declared` when `privateHosts` lists its host.
+/// Whether a connection may go to `ip`; `declared` when `allowedPrivateHosts` lists its host.
 const fn allowed(ip: IpAddr, declared: bool) -> bool {
     match counted(ip) {
         IpAddr::V4(v4) => {
@@ -313,7 +313,7 @@ mod tests {
         }
         .to_string();
         assert!(
-            text.contains("git.internal") && text.contains("privateHosts"),
+            text.contains("git.internal") && text.contains("allowedPrivateHosts"),
             "{text}"
         );
     }

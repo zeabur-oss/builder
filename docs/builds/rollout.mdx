@@ -27,7 +27,7 @@ spec:
 
 If Keel requires basic auth, set `secretRef` on the entry to a Secret in the Build's Namespace with `username` and `password` keys.
 
-If your Keel has another private address, a cluster administrator adds its host and port to `privateHosts` in the chart values.
+If your Keel has another private address, a cluster administrator adds its host and port to `allowedPrivateHosts` in the chart values.
 
 The controller sends the following payload for the newest successful run:
 

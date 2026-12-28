@@ -53,7 +53,7 @@ Each `RUN` step has its own network namespace. Your CNI must enforce NetworkPoli
 
 ### Addresses the controller connects to
 
-The controller contacts the Git server and the notify targets that a Build names. It connects to public addresses and to the hosts in `privateHosts`, which every project can use. It never connects to loopback or link-local addresses, such as the cloud metadata endpoint.
+The controller contacts the Git server and the notify targets that a Build names. It connects to public addresses and to the hosts in `allowedPrivateHosts`, which every project can use. It never connects to loopback or link-local addresses, such as the cloud metadata endpoint.
 
 ### buildkitd host isolation
 

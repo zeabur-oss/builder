@@ -132,7 +132,7 @@ pub(crate) struct Settings {
     /// Whether the default registry speaks plain HTTP.
     pub(crate) registry_http: bool,
     /// The hosts a `Build` may name although their addresses are private.
-    pub(crate) private_hosts: Vec<PrivateHost>,
+    pub(crate) allowed_private_hosts: Vec<PrivateHost>,
     /// The Secret, as namespace and name, whose `tls.key` signs tokens for the default registry.
     pub(crate) registry_token_key: (String, String),
     /// The image of `fetch` and `build`.
@@ -431,7 +431,7 @@ async fn run_replica(
     settings: Settings,
     leader: Leader,
 ) -> Result<(), ControllerError> {
-    let connector = Connector::new(settings.private_hosts.clone());
+    let connector = Connector::new(settings.allowed_private_hosts.clone());
     let http = remote::build_client(connector.clone())?;
     let (registry_ca, follow_ca): (_, BoxFuture<'static, ()>) = match settings.registry_ca.clone() {
         Some(source) => {

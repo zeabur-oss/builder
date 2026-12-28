@@ -53,7 +53,7 @@ Helm chart 的[准入政策](../operations/controller-permissions.mdx)會限制�
 
 ### 控制器會連線的位址
 
-控制器會連線到 Build 填寫的 Git 伺服器和通知對象，範圍是公開位址和 `privateHosts` 列出的主機。每個專案都能使用這份清單。控制器不會連線到 loopback 和 link-local 位址，例如雲端的 metadata 端點。
+控制器會連線到 Build 填寫的 Git 伺服器和通知對象，範圍是公開位址和 `allowedPrivateHosts` 列出的主機。每個專案都能使用這份清單。控制器不會連線到 loopback 和 link-local 位址，例如雲端的 metadata 端點。
 
 ### buildkitd 的主機隔離
 

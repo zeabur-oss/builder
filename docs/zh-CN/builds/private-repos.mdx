@@ -24,10 +24,10 @@ builder.zeabur.com/git-credentials: "true"
 
 ## 使用内部网络的 Git 服务器
 
-控制器默认只连接公开地址。Git 服务器在内部网络时，请集群管理员在 chart 设置的 `privateHosts` 里加上主机和端口：
+控制器默认只连接公开地址。Git 服务器在内部网络时，请集群管理员在 chart 设置的 `allowedPrivateHosts` 里加上主机和端口：
 
 ```yaml
-privateHosts:
+allowedPrivateHosts:
   - git.internal:443
   - git.internal:22
 ```
@@ -197,6 +197,6 @@ kubectl -n team-a get build private-api -o jsonpath='{.status.conditions[?(@.typ
 | `AuthFailed` | 请检查仓库地址，确认令牌或密钥有读取权限且未过期。GitHub 也可能拒绝签发 App 令牌。请确认 App 仍处于安装状态，并且有权访问该仓库。 |
 | `CredentialsMissing` | 在 Build 所在的 Namespace 中创建 Secret，名称与 `credentialsRef` 一致，并带有 `builder.zeabur.com/git-credentials: "true"` 标签。 |
 | `CredentialsInvalid` | `https://` 网址使用 `kubernetes.io/basic-auth` 类型的 Secret，SSH 网址使用 `kubernetes.io/ssh-auth` 类型的 Secret。 |
-| `ResolveFailed` | 查看 Build 的 `SourceReady` 消息。如果提到内部地址，请集群管理员把主机和端口加到 `privateHosts`。 |
+| `ResolveFailed` | 查看 Build 的 `SourceReady` 消息。如果提到内部地址，请集群管理员把主机和端口加到 `allowedPrivateHosts`。 |
 | `HostKeyMismatch` | 把 Git 服务器的主机密钥添加到 `known_hosts`。 |
 | `InstallationNotAllowed` | 查看 Build 的 `SourceReady` 消息。请集群管理员在 Zeabur 开源版的**集群 → 设置 → 从 GitHub 部署**中勾选该项目或重新保存授权。管理员也可以在 `github-app-installations` 中更新对应 installation ID 下的 `<namespace>/<UID>`。 |

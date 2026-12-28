@@ -52,7 +52,7 @@ require "$plain" "default install" 'name: dockerfile$' 'name: railpack$' 'name: 
   "c.image in \\['ghcr.io/zeabur-oss/builder-job:$version', 'ghcr.io/zeabur-oss/builder-railpack:$version'\\]" \
   '--buildkitd-image=docker.io/moby/buildkit:' '--buildkitd-cpu-limit=1$' '--buildkitd-memory-limit=1Gi$' \
   '--job-memory-request=128Mi$' '--job-memory-limit=512Mi$' \
-  '--private-host=keel.keel.svc:9300"$' '--private-host=keel.keel.svc.cluster.local:9300"$' '--max-concurrent-builds=1$' '--max-cluster-builds=1$' "c.image == 'docker.io/moby/buildkit:" \
+  '--allowed-private-host=keel.keel.svc:9300"$' '--allowed-private-host=keel.keel.svc.cluster.local:9300"$' '--max-concurrent-builds=1$' '--max-cluster-builds=1$' "c.image == 'docker.io/moby/buildkit:" \
   "request.namespace in \['default', 'zot'\]"
 if rg -q '^\s+\[registry\.|ZEABUR_BUILDER_REGISTRY_(CA|HTTP)|registry-ca' <<<"$plain"; then
   echo "default install: the chart sets registry http or a CA that nobody asked for" >&2
@@ -68,9 +68,9 @@ set=$(helm template builder "$chart" "${base[@]}" --set githubApp.secretRef.name
   --set githubApp.grantsConfigMapRef.name=grants --set webhooks.enabled=true \
   --set webhooks.ingress.enabled=true --set webhooks.ingress.host=hooks.example.com \
   --set webhooks.ingress.tls.secretName=hooks-tls --set buildkitdImage.tag=v9.9.9 \
-  --set 'privateHosts={git.internal:22}' \
+  --set 'allowedPrivateHosts={git.internal:22}' \
   --set buildkitdImage.digest= --set railpackFrontend.digest="sha256:$(printf '1%.0s' {1..64})")
-require "$set" "set values" '--private-host=git.internal:22"$' '--private-host=keel.keel.svc:9300"$' \
+require "$set" "set values" '--allowed-private-host=git.internal:22"$' '--allowed-private-host=keel.keel.svc:9300"$' \
   '--github-app-secret=app$' '--github-app-grants=grants$' \
   'secretName: hooks-tls$' '--buildkitd-image=docker.io/moby/buildkit:v9.9.9$' \
   "c.image == 'docker.io/moby/buildkit:v9.9.9'" \

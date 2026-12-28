@@ -476,6 +476,6 @@ mod tests {
             .await
             .unwrap_err();
         assert_eq!(error.reason(), ConditionReason::ResolveFailed);
-        assert!(error.to_string().contains("privateHosts"), "{error}");
+        assert!(error.to_string().contains("allowedPrivateHosts"), "{error}");
     }
 }

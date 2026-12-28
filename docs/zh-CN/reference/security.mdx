@@ -53,7 +53,7 @@ Helm chart 的[准入策略](../operations/controller-permissions.mdx)限制了�
 
 ### 控制器会连接的地址
 
-控制器会连接 Build 填写的 Git 服务器和通知对象，范围是公开地址和 `privateHosts` 列出的主机。每个项目都能使用这份清单。控制器不会连接 loopback 和 link-local 地址，例如云端的 metadata 端点。
+控制器会连接 Build 填写的 Git 服务器和通知对象，范围是公开地址和 `allowedPrivateHosts` 列出的主机。每个项目都能使用这份清单。控制器不会连接 loopback 和 link-local 地址，例如云端的 metadata 端点。
 
 ### buildkitd 的主机隔离
 
