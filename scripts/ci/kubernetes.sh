@@ -2,8 +2,8 @@
 # The chart from this checkout on k3s, with the images built here: a Dockerfile build in two
 # namespaces and a Railpack build, the ClusterBuilders' status, the two failures the samples make
 # on purpose, the isolation between the namespaces and the admission policy, an uploaded archive,
-# a rotation of the registry's CA, a build that moves to a second node, after the controller's tests that need a kube-apiserver. It creates the k3d
-# cluster `zeabur-builder` with a k3d registry, pushes the images there and deletes the cluster when it ends;
+# a rotation of the registry's CA and a build that moves to a second node, after the controller's
+# tests that need a kube-apiserver. It creates the k3d cluster `zeabur-builder` with a k3d registry, pushes the images there and deletes the cluster when it ends;
 # set ZEABUR_CI_KEEP=1 to keep it.
 # K3S_IMAGE picks the k3s release. K3D_REGISTRY_CONFIG passes a registries.yaml to k3d, such as
 # one with pull-through mirrors. ZEABUR_CI_IMAGE_TAG uses the images zeabur-builder/<name>:<tag>

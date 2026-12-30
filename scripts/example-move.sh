@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A build whose cache is on a node that cannot take it, on a k3d cluster with a server and an agent
-# (scripts/ci/kubernetes.sh):
+# (scripts/ci/kubernetes.sh), where the node without the cache is cordoned:
 #   scripts/deploy-example.sh <context> team-b/whoami
 #   scripts/example-move.sh <context> full|label
 # full: no node has room, so the build waits and the cache stays, also after the controller looked
@@ -100,10 +100,18 @@ moved() {
   echo "ok    $ns/$1 moved from $3 to $2"
 }
 
-# Both set $before to the cache of the last build and start $run.
-no_room() {
+# Makes a cache with the current settings on $first, and stops buildkitd.
+build_on_first() {
+  request_run "$ns" whoami "first-$suffix"
+  until_true "$ns/first-$suffix did not finish within ${timeout}s" finished "first-$suffix"
+  [[ $(run_field "first-$suffix" node) == "$first" ]] || fail "$ns/first-$suffix did not run on $first"
   before=$(cache)
   stop_daemon
+  k uncordon "$other" >/dev/null
+}
+
+no_room() {
+  build_on_first
   fill "$first"
   fill "$other"
   request_run "$ns" whoami "$run"
@@ -122,11 +130,7 @@ label_moves() {
   helm --kube-context "$context" -n builder-system upgrade builder "$root/deploy/chart" \
     --reuse-values --set-json "builds={\"nodeSelector\":{\"$label\":\"true\"}}" >/dev/null
   k -n builder-system rollout status deployment/zeabur-builder --timeout 120s
-  stop_daemon
-  request_run "$ns" whoami "labelled-$suffix"
-  until_true "$ns/labelled-$suffix did not finish within ${timeout}s" finished "labelled-$suffix"
-  before=$(cache)
-  stop_daemon
+  build_on_first
   k label node "$first" "$label-" >/dev/null
   k label node "$other" "$label=true" >/dev/null
   request_run "$ns" whoami "$run"
@@ -137,7 +141,6 @@ run="move-$suffix"
 first=$(k -n "$ns" get buildrun -o json | jq -r 'first(.items[].status.node | values)')
 other=$(k get node -o name | sed 's|^node/||' | grep -vxF "$first")
 [[ -n $first && -n $other && $other != *$'\n'* ]] || fail "expected two nodes, one with a build of $ns"
-k uncordon "$other" >/dev/null
 case $scenario in
   full) no_room ;;
   label) label_moves ;;
