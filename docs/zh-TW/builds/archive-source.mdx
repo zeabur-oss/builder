@@ -1,25 +1,25 @@
 ---
 title: 從上傳的資料夾建置
-description: 將資料夾上傳為 OCI artifact，再將 manifest digest 填入 Build，就能用上傳的內容建置映像檔。
+description: 建立 BuildRun，將資料夾推送到它指定的位置，就能用上傳的內容建置映像檔。
 ---
 
-將資料夾打包並推送到 registry，再把 OCI artifact 的 manifest digest 寫入 `Build`，就能用上傳的資料夾建置映像檔，不必使用 Git ref。
+將資料夾打包並推送到 registry，就能用裡面的內容建置映像檔，不必使用 Git ref。每次上傳都屬於一個 BuildRun：它會告訴你要推送到哪裡，等 registry 收到檔案就開始建置。
 
 ## 開始前
 
 - 準備要建置的資料夾。上傳工作由持有資料夾的用戶端負責，例如 Zeabur 開源版或 `zeaburctl`。
-- 安裝 [ORAS](https://oras.land) 和 `kubectl`。確認 ORAS 能直接連到 `zot.zot.svc:5000`，並信任它的 CA。
+- 安裝 [ORAS](https://oras.land) 和 `kubectl`。如果 ORAS 能直接連到 `zot.zot.svc:5000`，請讓它信任 registry 的 CA。CA 在 `builder-system` Namespace 的 Secret `registry-ca`，欄位是 `ca.crt`。連不到時，請使用 [port-forward](#從叢集外上傳)。
 - 如果還沒有 `team-a` Namespace，請執行 `kubectl create namespace team-a`。
 
-## 上傳並設定 Build
+## 建立 Build 並上傳
 
 <Steps>
 
 <Step>
 
-### 確認 artifact 的倉庫位置
+### 建立 Build
 
-將這份 `Build` 存成 `api.yaml`，放在原始碼資料夾外。等上傳完成後再填入 digest。
+將這份 `Build` 存成 `api.yaml`，放在原始碼資料夾外，再執行 `kubectl apply -f api.yaml`。
 
 ```yaml
 apiVersion: builder.zeabur.com/v1alpha1
@@ -30,29 +30,39 @@ spec:
   builderRef: railpack
 ```
 
-在 `api.yaml` 所在的目錄建立 `Build`，再申請[上傳權杖](../operations/registry-tokens.mdx)。
+`source.type` 是 `git` 或 `archive`。封存檔來源和 Git 來源一樣支援 `contextDir` 與 `dockerfile`，但不支援 webhook 觸發。
+
+</Step>
+
+<Step>
+
+### 建立 BuildRun
+
+沒有填 `spec.revision` 的 BuildRun 會等你上傳：
 
 ```sh
-(
-  set -eu
-  kubectl apply -f api.yaml
-  request=$(date +%s)
-  kubectl -n team-a annotate build/api --overwrite \
-    builder.zeabur.com/upload-token-request="$request"
-  kubectl -n team-a wait build/api \
-    --for=jsonpath='{.status.uploadToken.request}'="$request" --timeout=1m
+run=$(kubectl -n team-a create -o name -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: api-
+  labels: {builder.zeabur.com/build: api}
+spec:
+  buildRef: api
+EOF
 )
+kubectl -n team-a wait "$run" --for=jsonpath='{.status.upload.image}' --timeout=1m
 ```
 
-`Build` 決定 artifact 的倉庫位置，格式固定為：
+它的 `status.upload` 有三個欄位：
 
-```text
-<registry.host>/<namespace>/<build name>/source
-```
+| 欄位 | 值 |
+|---|---|
+| `image` | 封存檔要推送到的位置，格式是 `<registry.host>/<namespace>/<build name>/source:<tag>`。每個 BuildRun 都有自己的 tag。 |
+| `secretName` | 存放[上傳權杖](../operations/registry-tokens.mdx)的 Secret，和 BuildRun 在同一個 Namespace。 |
+| `expirationTime` | 權杖到期的時間，也就是控制器簽發後 15 分鐘。到時候還沒收到封存檔，這次建置就會失敗，原因為 `SourceFailed`。 |
 
-`Build` 只需指定 digest。Job 會在自己的 Namespace 中，從對應這個 `Build` 的倉庫下載封存檔。
-
-如果 registry 在該倉庫找不到 manifest，這次建置就會失敗，原因為 `SourceFailed`。
+等待上傳時不佔用建置名額，同一個 Build 進行中的建置也會繼續。
 
 </Step>
 
@@ -69,7 +79,7 @@ artifact 使用 [OCI image manifest](https://github.com/opencontainers/image-spe
 | `config` | 空 descriptor：`application/vnd.oci.empty.v1+json`，內容為 `{}` |
 | `layers` | 恰好一個，類型為 `application/vnd.oci.image.layer.v1.tar+gzip`，內容是以 gzip 壓縮的資料夾 tar 封存檔 |
 
-請在原始碼資料夾中執行下列指令。認證檔請放在資料夾外。
+在原始碼資料夾中執行下列指令，並沿用剛才的終端機，因為指令會用到 `$run`：
 
 ```sh
 (
@@ -77,54 +87,62 @@ artifact 使用 [OCI image manifest](https://github.com/opencontainers/image-spe
   umask 077
   work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
   trap 'rm -f "$work/auth.json" "$work/source.tar.gz"; rmdir "$work"' EXIT
-  config=$(kubectl -n team-a get secret api-upload \
-    -o jsonpath='{.data.\.dockerconfigjson}')
+  image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+  secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
+  config=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.\.dockerconfigjson}')
   printf '%s' "$config" | base64 -d > "$work/auth.json"
   tar -czf "$work/source.tar.gz" .
   cd "$work"
-  oras push --registry-config auth.json \
-    "zot.zot.svc:5000/team-a/api/source:upload-$(date +%s)" \
+  oras push --registry-config auth.json "$image" \
     --artifact-type application/vnd.zeabur.source.v1+tar \
     source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
 )
 ```
 
-`oras push` 會輸出 digest。[`scripts/example-archive.sh`](../../../scripts/example-archive.sh) 則用 `curl` 完成相同操作。
-
-<Callout type="warn">
-
-推送 manifest 時要加上 tag，不要只用 digest 推送。[Zeabur Catalog](https://github.com/zeabur-oss/catalog) 使用的 Zot 等 registry 會刪除沒有 tag 的 manifest，在建置開始前就清掉這類上傳內容。
-
-</Callout>
+推送完成後，幾秒內就會開始建置。[`scripts/example-archive.sh`](../../../scripts/example-archive.sh) 則用 `curl` 完成相同操作。
 
 </Step>
 
 <Step>
 
-### 將 manifest digest 寫入 Build
+### 等待建置完成
 
-回到 `api.yaml`，將 `oras push` 印出的 manifest digest 填入 `spec.source.archive.digest`。
-
-```yaml
-apiVersion: builder.zeabur.com/v1alpha1
-kind: Build
-metadata: {name: api, namespace: team-a}
-spec:
-  source:
-    type: archive
-    archive: {digest: "sha256:<manifest digest>"}
-  builderRef: railpack
+```sh
+kubectl -n team-a wait "$run" --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-回到 `api.yaml` 所在的目錄，再執行一次 `kubectl apply -f api.yaml`。
-
-`source.type` 是 `git` 或 `archive`。封存檔來源和 Git 來源一樣支援 `contextDir` 與 `dockerfile`，但不支援 webhook 觸發。
-
-要建置新上傳的內容，請更新 `digest`。
+內容有改動時，再建立一個 BuildRun 並重新上傳。
 
 </Step>
 
 </Steps>
+
+### 從叢集外上傳
+
+先開啟 port-forward：
+
+```sh
+kubectl -n zot port-forward svc/zot 5000:5000
+```
+
+用上面的方式讀出 `image` 和 `secret`，再用 Secret 的 `token` 欄位向 `localhost:5000` 認證，並保留 TLS：
+
+```sh
+token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
+printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > auth.json
+kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
+oras push --registry-config auth.json --plain-http=false --ca-file ca.crt \
+  "localhost:5000/${image#*/}" ...
+```
+
+`...` 代表直接連線範例中的 artifact type 與來源檔案參數。
+
+## 重新建置先前上傳的內容
+
+將 BuildRun 的 `spec.revision` 設為封存檔的 manifest digest。最近一次上傳的 digest 在 `Build.status.remoteRevision`。如果 registry 已經沒有這份封存檔，這次建置就會失敗，原因為 `SourceFailed`。
+
+修改 Build 的設定時，控制器會自動用最近一次上傳的內容重新建置。
 
 ## 大小限制與解壓縮規則
 
@@ -137,7 +155,7 @@ spec:
 
 ## 確認結果
 
-`BuildRun.status.source.revision` 記錄該次建置的 manifest digest。`Build.status.remoteRevision` 記錄目前設定的 digest。`Build.status.latestRevision` 則記錄最新一筆成功建置的版本。`status.resolvedRef` 維持空白。
+`BuildRun.status.source.revision` 記錄該次建置的 manifest digest。`Build.status.remoteRevision` 記錄最近一次上傳的 digest。`Build.status.latestRevision` 則記錄最新一筆成功建置的版本。`status.resolvedRef` 維持空白。
 
 映像檔 tag 會用 `archive` 作為分支名稱，並使用 digest 開頭的七個十六進位數字，例如：
 

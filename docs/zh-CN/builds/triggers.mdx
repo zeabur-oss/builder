@@ -66,7 +66,7 @@ spec:
 
 ## 手动重新构建与暂停自动构建
 
-要重新构建，创建一个指向该 Build 的 BuildRun。它会构建 ref 当前指向的 commit；来源是上传的归档时，则构建那份归档。以下命令等待构建结束，然后输出结果：
+要重新构建，创建一个指向该 Build 的 BuildRun。它会构建 ref 当前指向的 commit。来源是上传的文件夹时，除非填写了 `spec.revision`，否则会先[等待上传](archive-source.mdx)。以下命令等待构建结束，然后输出结果：
 
 ```sh
 run=$(kubectl -n team-a create -o name -f - <<'EOF'

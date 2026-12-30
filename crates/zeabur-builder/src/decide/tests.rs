@@ -8,8 +8,8 @@ use k8s_openapi::api::core::v1::{
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{OwnerReference, Time};
 use kube::ResourceExt;
 use zeabur_builder_api::build::{
-    ArchiveSource, BuildSpec, GitHubAppSource, GitSource, NotifyTarget, NotifyType, OutputSpec,
-    SourceKind, SourceSpec, TriggerSpec,
+    BuildSpec, GitHubAppSource, GitSource, NotifyTarget, NotifyType, OutputSpec, SourceKind,
+    SourceSpec, TriggerSpec,
 };
 use zeabur_builder_api::build_run::{BuildRunSpec, RunSource};
 
@@ -23,7 +23,7 @@ const PLAN: &str = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcb
 fn git(build: &mut Build) -> &mut GitSource {
     match &mut build.spec.source.kind {
         SourceKind::Git { git } => git,
-        SourceKind::Archive { .. } => panic!("an archive source"),
+        SourceKind::Archive => panic!("an archive source"),
     }
 }
 
@@ -518,9 +518,17 @@ fn a_newer_run_replaces_the_unfinished_ones() {
     let runs = [
         run("api-1", A, Some(Phase::Succeeded), "2026-10-22T07:00:00Z"),
         run("api-2", B, Some(Phase::Building), "2026-10-22T07:01:00Z"),
-        asked("again", None, None, "2026-10-22T07:02:00Z"),
+        asked("again", Some(A), None, "2026-10-22T07:02:00Z"),
     ];
     assert_eq!(replaced(&build, &runs), ["api-2"]);
+
+    let mut waits = runs.clone();
+    waits[2] = asked("again", None, None, "2026-10-22T07:02:00Z");
+    assert_eq!(
+        replaced(&build, &waits),
+        Vec::<String>::new(),
+        "it does not know yet what it builds"
+    );
 
     let mut tied = ["api-3", "api-4"].map(|name| run(name, A, None, LATER));
     for (run, number) in tied.iter_mut().zip(["3", "4"]) {
@@ -983,11 +991,7 @@ fn image_and_tags() {
 #[test]
 fn archive_tags_use_the_digest() {
     let mut build = build();
-    build.spec.source.kind = SourceKind::Archive {
-        archive: ArchiveSource {
-            digest: Some(DIGEST.to_owned()),
-        },
-    };
+    build.spec.source.kind = SourceKind::Archive;
     let run = run("api-x7k2p", DIGEST, None, "2025-10-21T15:00:00Z");
     assert_eq!(tags(&build, &run).unwrap(), ["archive-1761058800-0123456"]);
 }
@@ -1911,26 +1915,26 @@ fn a_missing_builder_and_a_found_one_set_builder_ready() {
 }
 
 #[test]
-fn an_archive_source_sets_source_ready_by_its_digest() {
-    let archive = |digest: Option<&str>| ArchiveSource {
-        digest: digest.map(str::to_owned),
+fn the_archive_uploaded_last_stays_when_its_run_is_gone() {
+    let other = DIGEST.replace('0', "f");
+    let older = asked("api-1", Some(&other), None, "2026-10-22T07:00:00Z");
+    let newer = asked("api-2", Some(DIGEST), None, LATER);
+    let runs = [older.clone(), newer];
+    assert_eq!(uploaded_archive(None, &runs).as_deref(), Some(DIGEST));
+
+    let mut status = BuildStatus {
+        remote_revision: Some(DIGEST.to_owned()),
+        ..BuildStatus::default()
     };
-    let reason = |archive: &ArchiveSource| {
-        let (status, reason, _, digest) = archive_source(archive);
-        (status, reason.to_string(), digest)
-    };
+    summarise(&mut status, &runs, now(), None, &hash());
     assert_eq!(
-        reason(&archive(None)),
-        (ConditionStatus::False, "WaitingForUpload".to_owned(), None)
+        uploaded_archive(Some(&status), &[older]).as_deref(),
+        Some(DIGEST)
     );
-    assert_eq!(
-        reason(&archive(Some(DIGEST))),
-        (
-            ConditionStatus::True,
-            "Archive".to_owned(),
-            Some(DIGEST.to_owned())
-        )
-    );
+
+    // The source was a Git repository before.
+    status.remote_revision = Some(A.to_owned());
+    assert_eq!(uploaded_archive(Some(&status), &[]), None);
 }
 
 const QUIET: Duration = Duration::from_mins(1);

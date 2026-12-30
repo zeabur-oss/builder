@@ -80,7 +80,8 @@ pub struct BuildRunSpec {
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAX_NAME)))]
     pub build_ref: String,
     /// The full commit SHA of a Git source, or the manifest digest of an archive source. Without
-    /// it, the run builds the commit the `Build`'s ref points at, or the `Build`'s archive.
+    /// it, the run builds the commit the `Build`'s ref points at, or waits for an archive to be
+    /// uploaded (`status.upload`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
     pub revision: Option<String>,
@@ -145,6 +146,24 @@ pub struct RunSource {
     pub git_ref: Option<String>,
 }
 
+/// Where a `BuildRun` takes its archive, and the Secret to push it with.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Upload {
+    /// The tag to push the archive to. The run starts once the registry has it.
+    #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
+    pub image: String,
+    /// The `kubernetes.io/dockerconfigjson` Secret, in the run's namespace. Its key `token` holds
+    /// the bare token. A registry with a CA of its own publishes the CA in the Secret
+    /// `registry-ca` of the builder's namespace.
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
+    pub secret_name: String,
+    /// When the token expires. The run fails if there is no archive by then.
+    #[cfg_attr(feature = "schema", schemars(with = "String", extend("format" = "date-time")))]
+    pub expiration_time: Timestamp,
+}
+
 /// What started a `BuildRun`.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
@@ -176,6 +195,9 @@ pub struct BuildRunStatus {
     /// What it builds: `spec.revision`, else what the controller found when it looked at the run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<RunSource>,
+    /// Where to upload the archive, for a run of an archive source without `spec.revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<Upload>,
     /// The Job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
@@ -377,6 +399,8 @@ pub enum Phase {
 pub enum Reason {
     /// The namespace or the cluster runs as many builds as it may.
     QuotaExceeded,
+    /// The archive has not been uploaded to `status.upload.image` yet.
+    WaitingForUpload,
     /// The `Build`'s previous run has not stopped yet.
     PreviousRunRunning,
     /// The cluster has no free memory or CPU for the namespace's buildkitd. The controller

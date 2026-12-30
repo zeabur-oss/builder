@@ -1,25 +1,25 @@
 ---
 title: Build from an uploaded folder
-description: Upload a folder as an OCI artifact and specify its manifest digest in a Build to build an image from the uploaded content.
+description: Create a BuildRun, push a folder to the place it names, and build an image from the uploaded content.
 ---
 
-Package a folder and push it to a container registry, then set the OCI artifact's manifest digest in `Build` to build an image from the uploaded folder without a Git ref.
+Package a folder and push it to a container registry to build an image from it, without a Git ref. Each upload belongs to one BuildRun, which tells you where to push and starts once the registry has the archive.
 
 ## Before you begin
 
 - Prepare the folder to build. The client that holds the folder, such as Zeabur OSS or `zeaburctl`, handles the upload.
-- Install [ORAS](https://oras.land) and `kubectl`. Make sure ORAS can reach `zot.zot.svc:5000` directly and trusts its CA.
+- Install [ORAS](https://oras.land) and `kubectl`. If ORAS can reach `zot.zot.svc:5000` directly, make sure it trusts the registry's CA, which is in the key `ca.crt` of the Secret `registry-ca` in the `builder-system` Namespace. Otherwise, use a [port-forward](#upload-from-outside-the-cluster).
 - If the `team-a` Namespace doesn't exist, run `kubectl create namespace team-a`.
 
-## Upload and configure the Build
+## Create the Build and upload
 
 <Steps>
 
 <Step>
 
-### Check the artifact's repository location
+### Create the Build
 
-Save this `Build` as `api.yaml` outside the source folder. Leave the digest unset until the upload finishes.
+Save this `Build` as `api.yaml` outside the source folder, then run `kubectl apply -f api.yaml`.
 
 ```yaml
 apiVersion: builder.zeabur.com/v1alpha1
@@ -30,29 +30,39 @@ spec:
   builderRef: railpack
 ```
 
-From the directory containing `api.yaml`, create the `Build` and request an [upload token](../operations/registry-tokens.mdx).
+`source.type` is `git` or `archive`. Archive sources support `contextDir` and `dockerfile`, as Git sources do, but don't support webhook triggers.
+
+</Step>
+
+<Step>
+
+### Create a BuildRun
+
+A BuildRun without `spec.revision` waits for an upload:
 
 ```sh
-(
-  set -eu
-  kubectl apply -f api.yaml
-  request=$(date +%s)
-  kubectl -n team-a annotate build/api --overwrite \
-    builder.zeabur.com/upload-token-request="$request"
-  kubectl -n team-a wait build/api \
-    --for=jsonpath='{.status.uploadToken.request}'="$request" --timeout=1m
+run=$(kubectl -n team-a create -o name -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: api-
+  labels: {builder.zeabur.com/build: api}
+spec:
+  buildRef: api
+EOF
 )
+kubectl -n team-a wait "$run" --for=jsonpath='{.status.upload.image}' --timeout=1m
 ```
 
-The `Build` determines the artifact's repository location, which always uses this format:
+The run's `status.upload` holds three fields:
 
-```text
-<registry.host>/<namespace>/<build name>/source
-```
+| Field | Value |
+|---|---|
+| `image` | Where to push the archive, as `<registry.host>/<namespace>/<build name>/source:<tag>`. Each run has its own tag. |
+| `secretName` | The Secret with the [upload token](../operations/registry-tokens.mdx), in the run's Namespace. |
+| `expirationTime` | When the token expires, 15 minutes after the controller issued it. A run without an archive by then fails with `SourceFailed`. |
 
-The `Build` only needs a digest. The Job downloads the archive from the repository for this `Build` in the Job's own Namespace.
-
-If the registry can't find the manifest in that repository, the build fails with `SourceFailed`.
+A waiting run takes no build slot, and other builds of the same Build keep running.
 
 </Step>
 
@@ -69,7 +79,7 @@ The artifact uses an [OCI image manifest](https://github.com/opencontainers/imag
 | `config` | Empty descriptor: `application/vnd.oci.empty.v1+json`, with `{}` as its content |
 | `layers` | Exactly one layer of type `application/vnd.oci.image.layer.v1.tar+gzip`, containing a gzip-compressed tar archive of the folder |
 
-Run these commands from the source folder. Keep credentials outside it.
+Run these commands from the source folder, in the terminal that holds `$run`:
 
 ```sh
 (
@@ -77,54 +87,62 @@ Run these commands from the source folder. Keep credentials outside it.
   umask 077
   work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
   trap 'rm -f "$work/auth.json" "$work/source.tar.gz"; rmdir "$work"' EXIT
-  config=$(kubectl -n team-a get secret api-upload \
-    -o jsonpath='{.data.\.dockerconfigjson}')
+  image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+  secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
+  config=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.\.dockerconfigjson}')
   printf '%s' "$config" | base64 -d > "$work/auth.json"
   tar -czf "$work/source.tar.gz" .
   cd "$work"
-  oras push --registry-config auth.json \
-    "zot.zot.svc:5000/team-a/api/source:upload-$(date +%s)" \
+  oras push --registry-config auth.json "$image" \
     --artifact-type application/vnd.zeabur.source.v1+tar \
     source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
 )
 ```
 
-`oras push` prints the digest. [`scripts/example-archive.sh`](../../scripts/example-archive.sh) performs the same operation with `curl`.
-
-<Callout type="warn">
-
-Include a tag when pushing the manifest. Don't push by digest alone. Registries such as Zot, which [Zeabur Catalog](https://github.com/zeabur-oss/catalog) uses, delete untagged manifests and can remove these uploads before the build starts.
-
-</Callout>
+The run starts a few seconds after the push. [`scripts/example-archive.sh`](../../scripts/example-archive.sh) performs the same operation with `curl`.
 
 </Step>
 
 <Step>
 
-### Write the manifest digest to the Build
+### Wait for the build
 
-In `api.yaml`, set `spec.source.archive.digest` to the manifest digest printed by `oras push`.
-
-```yaml
-apiVersion: builder.zeabur.com/v1alpha1
-kind: Build
-metadata: {name: api, namespace: team-a}
-spec:
-  source:
-    type: archive
-    archive: {digest: "sha256:<manifest digest>"}
-  builderRef: railpack
+```sh
+kubectl -n team-a wait "$run" --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-From the directory containing `api.yaml`, run `kubectl apply -f api.yaml` again.
-
-`source.type` is `git` or `archive`. Archive sources support `contextDir` and `dockerfile`, as Git sources do, but don't support webhook triggers.
-
-To build newly uploaded content, update `digest`.
+To build newly changed content, create another BuildRun and upload again.
 
 </Step>
 
 </Steps>
+
+### Upload from outside the cluster
+
+Start port-forwarding:
+
+```sh
+kubectl -n zot port-forward svc/zot 5000:5000
+```
+
+Read `image` and `secret` as above, supply the Secret's key `token` for `localhost:5000`, and keep TLS enabled:
+
+```sh
+token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
+printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > auth.json
+kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
+oras push --registry-config auth.json --plain-http=false --ca-file ca.crt \
+  "localhost:5000/${image#*/}" ...
+```
+
+The `...` stands for the artifact type and source file arguments from the direct connection example.
+
+## Build an earlier upload again
+
+Set `spec.revision` of a BuildRun to the archive's manifest digest. `Build.status.remoteRevision` holds the digest of the last upload. If the registry no longer has the archive, the run fails with `SourceFailed`.
+
+When you change the Build's settings, the controller builds the last upload again by itself.
 
 ## Size limits and extraction rules
 
@@ -137,7 +155,7 @@ To build newly uploaded content, update `digest`.
 
 ## Check the result
 
-`BuildRun.status.source.revision` records that run's manifest digest. `Build.status.remoteRevision` records the configured digest. `Build.status.latestRevision` records the revision of the newest successful run. `status.resolvedRef` remains empty.
+`BuildRun.status.source.revision` records that run's manifest digest. `Build.status.remoteRevision` records the digest of the last upload. `Build.status.latestRevision` records the revision of the newest successful run. `status.resolvedRef` remains empty.
 
 Image tags use `archive` as the branch name and the first seven hexadecimal digits of the digest, for example:
 

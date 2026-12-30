@@ -729,19 +729,6 @@
                   "source": {
                     "description": "Where the source comes from.",
                     "properties": {
-                      "archive": {
-                        "description": "The archive's digest.",
-                        "properties": {
-                          "digest": {
-                            "description": "The artifact's manifest digest. Unset: the `Build` waits for an upload.",
-                            "maxLength": 71,
-                            "nullable": true,
-                            "pattern": "^sha256:[0-9a-f]{64}$",
-                            "type": "string"
-                          }
-                        },
-                        "type": "object"
-                      },
                       "contextDir": {
                         "description": "The build context inside the source, for monorepos.",
                         "maxLength": 1024,
@@ -825,7 +812,7 @@
                         ]
                       },
                       "type": {
-                        "description": "`git`: A Git repository.\n\n`archive`: An archive pushed as an OCI artifact to `<registry>/<namespace>/<name>/source`\n(`docs/builds/archive-source.mdx`).",
+                        "description": "`git`: A Git repository.\n\n`archive`: An archive pushed as an OCI artifact to `<registry>/<namespace>/<name>/source`\n(`docs/builds/archive-source.mdx`). A `BuildRun` without a revision takes the upload.",
                         "enum": [
                           "git",
                           "archive"
@@ -841,10 +828,6 @@
                       {
                         "message": "git is required for type git, and only for it",
                         "rule": "has(self.git) == (self.type == 'git')"
-                      },
-                      {
-                        "message": "archive is only for type archive",
-                        "rule": "!has(self.archive) || self.type == 'archive'"
                       }
                     ]
                   },
@@ -1100,33 +1083,6 @@
                     ],
                     "nullable": true,
                     "type": "string"
-                  },
-                  "uploadToken": {
-                    "description": "The last upload token the controller issued, for the annotation\n`builder.zeabur.com/upload-token-request`.",
-                    "nullable": true,
-                    "properties": {
-                      "expiresAt": {
-                        "description": "When the token expires.",
-                        "format": "date-time",
-                        "type": "string"
-                      },
-                      "request": {
-                        "description": "The annotation value it answers.",
-                        "maxLength": 63,
-                        "type": "string"
-                      },
-                      "secretName": {
-                        "description": "The `kubernetes.io/dockerconfigjson` Secret, in the `Build`'s namespace. Its key `token`\nholds the bare token. A registry with a CA of its own publishes the CA in the Secret\n`registry-ca` of the builder's namespace.",
-                        "maxLength": 253,
-                        "type": "string"
-                      }
-                    },
-                    "required": [
-                      "expiresAt",
-                      "request",
-                      "secretName"
-                    ],
-                    "type": "object"
                   }
                 },
                 "type": "object"
@@ -1251,7 +1207,7 @@
                     "type": "string"
                   },
                   "revision": {
-                    "description": "The full commit SHA of a Git source, or the manifest digest of an archive source. Without\nit, the run builds the commit the `Build`'s ref points at, or the `Build`'s archive.",
+                    "description": "The full commit SHA of a Git source, or the manifest digest of an archive source. Without\nit, the run builds the commit the `Build`'s ref points at, or waits for an archive to be\nuploaded (`status.upload`).",
                     "maxLength": 71,
                     "nullable": true,
                     "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
@@ -1656,6 +1612,7 @@
                     "description": "Why a `BuildRun` waits or failed, written as its name. The `Build`'s `Ready` condition\nrepeats it.",
                     "enum": [
                       "QuotaExceeded",
+                      "WaitingForUpload",
                       "PreviousRunRunning",
                       "InsufficientResources",
                       "BuildkitdStarting",
@@ -1774,6 +1731,33 @@
                     },
                     "maxItems": 16,
                     "type": "array"
+                  },
+                  "upload": {
+                    "description": "Where to upload the archive, for a run of an archive source without `spec.revision`.",
+                    "nullable": true,
+                    "properties": {
+                      "expirationTime": {
+                        "description": "When the token expires. The run fails if there is no archive by then.",
+                        "format": "date-time",
+                        "type": "string"
+                      },
+                      "image": {
+                        "description": "The tag to push the archive to. The run starts once the registry has it.",
+                        "maxLength": 1024,
+                        "type": "string"
+                      },
+                      "secretName": {
+                        "description": "The `kubernetes.io/dockerconfigjson` Secret, in the run's namespace. Its key `token` holds\nthe bare token. A registry with a CA of its own publishes the CA in the Secret\n`registry-ca` of the builder's namespace.",
+                        "maxLength": 253,
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "expirationTime",
+                      "image",
+                      "secretName"
+                    ],
+                    "type": "object"
                   }
                 },
                 "type": "object"

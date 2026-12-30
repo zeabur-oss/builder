@@ -225,7 +225,11 @@ fn registry_answer(images: &Images, method: &Method, path: &str) -> Response<Ful
             response = response.status(202);
         } else {
             let image = format!("{repository}:{reference}");
-            response = response.header("docker-content-digest", digest(&image));
+            response = if lock(images).contains(&image) {
+                response.header("docker-content-digest", digest(&image))
+            } else {
+                response.status(404)
+            };
         }
     }
     response
@@ -389,15 +393,20 @@ impl World {
             "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "Build",
             "metadata": {"name": NAME, "namespace": self.namespace},
             "spec": {
-                "source": {"type": "archive", "archive": {"digest": digest('a')}},
+                "source": {"type": "archive"},
                 "builderRef": self.builder,
             },
         }))
         .unwrap();
-        match write::create_once(&self.api(), &build).await.unwrap() {
-            Created::New(build) => build,
-            Created::Exists => panic!("the Build exists"),
-        }
+        let Created::New(build) = write::create_once(&self.api(), &build).await.unwrap() else {
+            panic!("the Build exists");
+        };
+        // An earlier run got this archive.
+        let status = BuildStatus {
+            remote_revision: Some(digest('a')),
+            ..BuildStatus::default()
+        };
+        apply_status(&self.api(), &build, &status).await.unwrap()
     }
 
     async fn delete_build(&self) {
@@ -689,10 +698,7 @@ async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
     let world = World::in_memory().await;
     let (mut build, run) = world.build_with_run().await;
     world.create_job(&run, true).await;
-    build.spec.source.kind = serde_json::from_value(json!({
-        "type": "archive", "archive": {"digest": digest('b')},
-    }))
-    .unwrap();
+    build.status.as_mut().unwrap().remote_revision = Some(digest('b'));
     let build = Arc::new(build);
     let path = format!("jobs/{}", run.name_any());
     world.fault(Method::DELETE, &path, Fault::Refuse);
@@ -1095,19 +1101,21 @@ async fn credentials_belong_to_one_attempt() {
     let world = World::in_memory().await;
     let (_, run) = world.build_with_run().await;
     let name = format!("{}-registry", run.name_any());
-    let first = ByteString(b"first".to_vec());
+    let config =
+        |text: &[u8]| BTreeMap::from([(".dockerconfigjson".to_owned(), ByteString(text.to_vec()))]);
+    let first = config(b"first");
     ensure_registry_secret(&world.ctx, &run, &name, first.clone())
         .await
         .unwrap();
-    ensure_registry_secret(&world.ctx, &run, &name, ByteString(b"second".to_vec()))
+    ensure_registry_secret(&world.ctx, &run, &name, config(b"second"))
         .await
         .unwrap();
     let saved = world.api::<Secret>().get(&name).await.unwrap();
-    assert_eq!(saved.data.unwrap().get(".dockerconfigjson"), Some(&first));
+    assert_eq!(saved.data, Some(first));
     let mut other = run;
     other.metadata.uid = Some("new".into());
     assert!(
-        ensure_registry_secret(&world.ctx, &other, &name, ByteString::default())
+        ensure_registry_secret(&world.ctx, &other, &name, config(b""))
             .await
             .is_err()
     );
@@ -1397,10 +1405,13 @@ async fn a_stale_build_cannot_write_the_status_of_its_replacement() {
     let world = World::in_memory().await;
     let old = world.create_build().await;
     world.delete_build().await;
-    world.create_build().await;
+    let new = world.create_build().await;
     let result = reconcile_build(Arc::new(old), Arc::clone(&world.ctx)).await;
     assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
-    assert_eq!(world.api::<Build>().get(NAME).await.unwrap().status, None);
+    assert_eq!(
+        world.api::<Build>().get(NAME).await.unwrap().status,
+        new.status
+    );
 }
 
 #[tokio::test]
@@ -1454,28 +1465,37 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
     assert!(runs.get_opt(&old.name_any()).await.unwrap().is_none());
 }
 
-#[tokio::test]
-async fn a_run_without_a_revision_builds_what_the_source_holds_and_nothing_else_starts() {
-    let world = World::in_memory().await;
-    let build = Arc::new(world.create_build().await);
-    let asked: BuildRun = serde_json::from_value(json!({
+/// A `BuildRun` a person made without a revision.
+async fn ask(world: &World) -> BuildRun {
+    let run: BuildRun = serde_json::from_value(json!({
         "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "BuildRun",
-        "metadata": {"name": "again", "namespace": build.namespace()},
+        "metadata": {"name": "again", "namespace": world.namespace},
         "spec": {"buildRef": NAME, "cachePolicy": "Ignore"}
     }))
     .unwrap();
-    let runs = world.api::<BuildRun>();
-    let Created::New(asked) = write::create_once(&runs, &asked).await.unwrap() else {
-        panic!("the run exists");
-    };
+    match write::create_once(&world.api(), &run).await.unwrap() {
+        Created::New(run) => run,
+        Created::Exists => panic!("the run exists"),
+    }
+}
 
-    reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
+async fn reconciled(world: &World) -> BuildRunStatus {
+    let runs = world.api::<BuildRun>();
+    let run = runs.get("again").await.unwrap();
+    reconcile_run(Arc::new(run), Arc::clone(&world.ctx))
         .await
         .unwrap();
-    assert_eq!(world.runs().await.len(), 1, "it has yet to look");
+    runs.get("again").await.unwrap().status.unwrap()
+}
+
+#[tokio::test]
+async fn a_run_builds_the_archive_uploaded_for_it_and_nothing_else_starts() {
+    let world = World::in_memory().await;
+    let build = Arc::new(world.create_build().await);
+    let run = ask(&world).await;
 
     // The cluster has no slot left, so the run waits with what it found.
-    let mut busy = asked.clone();
+    let mut busy = run.clone();
     busy.metadata = ObjectMeta {
         name: Some("busy".to_owned()),
         namespace: Some("team-b".to_owned()),
@@ -1489,25 +1509,62 @@ async fn a_run_without_a_revision_builds_what_the_source_holds_and_nothing_else_
         .await
         .unwrap();
 
-    reconcile_run(Arc::new(asked), Arc::clone(&world.ctx))
+    let waits = reconciled(&world).await;
+    assert_eq!(waits.reason, Some(Reason::WaitingForUpload));
+    let upload = waits.upload.clone().unwrap();
+    let repository = format!("{}/source", world.repository());
+    let archive = format!("{repository}:{}", run.metadata.uid.as_ref().unwrap());
+    assert!(upload.image.ends_with(&format!("/{archive}")));
+    let secrets = world.api::<Secret>();
+    let secret = secrets.get(&upload.secret_name).await.unwrap();
+    assert_eq!(secret.owner_references()[0].name, "again");
+
+    // It keeps its token while it waits, and no other run starts.
+    assert_eq!(reconciled(&world).await, waits);
+    assert_eq!(secrets.get(&upload.secret_name).await.unwrap(), secret);
+    reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
         .await
         .unwrap();
-    let asked = runs.get("again").await.unwrap();
-    let status = asked.status.clone().unwrap();
+    assert_eq!(world.runs().await.len(), 1);
+
+    lock(&world.images).insert(archive.clone());
+    let found = zeabur_builder_core::archive::sha256(archive.as_bytes());
+    let status = reconciled(&world).await;
+    assert_eq!(status.reason, Some(Reason::QuotaExceeded));
+    assert_eq!(status.source.unwrap().revision, found);
+
+    // Other settings build the same archive, whatever the registry has by then.
+    let mut build = world.api::<Build>().get(NAME).await.unwrap();
+    build.spec.output.get_or_insert_default().extra_tags = vec!["latest".to_owned()];
+    write::replace_at(&world.api(), &build).await.unwrap();
+    lock(&world.images).clear();
+    let status = reconciled(&world).await;
+    assert_eq!(status.source.unwrap().revision, found);
     assert_eq!(status.spec_hash, Some(decide::spec_hash(&build)));
-    let digest = match &build.spec.source.kind {
-        SourceKind::Archive { archive } => archive.digest.clone(),
-        SourceKind::Git { .. } => None,
-    };
-    assert_eq!(asked.revision(), digest.as_deref());
 
     let build = world.api::<Build>().get(NAME).await.unwrap();
     reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
         .await
         .unwrap();
     assert_eq!(world.runs().await.len(), 1);
-    let status = world.api::<Build>().get(NAME).await.unwrap().status;
-    let status = status.unwrap();
-    assert_eq!(status.last_run_revision, digest);
+    let build = world.api::<Build>().get(NAME).await.unwrap();
+    let status = build.status.unwrap();
+    assert_eq!(status.remote_revision.as_ref(), Some(&found));
+    assert_eq!(status.last_run_revision, Some(found));
     assert_eq!(status.last_build_run_ref.as_deref(), Some("again"));
+}
+
+#[tokio::test]
+async fn a_run_fails_when_its_upload_token_expires() {
+    let world = World::in_memory().await;
+    world.create_build().await;
+    ask(&world).await;
+    let mut status = reconciled(&world).await;
+    let run = world.api::<BuildRun>().get("again").await.unwrap();
+    status.upload.as_mut().unwrap().expiration_time = Timestamp::UNIX_EPOCH;
+    apply_status(&world.api(), &run, &status).await.unwrap();
+
+    let status = reconciled(&world).await;
+    assert_eq!(status.phase, Some(Phase::Failed));
+    assert_eq!(status.reason, Some(Reason::SourceFailed));
 }

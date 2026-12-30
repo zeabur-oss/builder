@@ -58,18 +58,18 @@ use kube::{Client, Resource as _, ResourceExt as _};
 use serde::Serialize;
 use thiserror::Error;
 use zeabur_builder_api::build::{
-    Build, BuildStatus, ConditionReason, GitSource, MAX_UPLOAD_REQUEST, NotifyTarget, NotifyType,
-    SourceKind, UploadToken,
+    Build, BuildStatus, ConditionReason, GitSource, NotifyTarget, NotifyType, SourceKind,
 };
 use zeabur_builder_api::build_run::{
     BuildRun, BuildRunSpec, BuildRunStatus, CachePolicy, CommitStatusTarget, Phase, Reason,
-    RunSource, Trigger, creation_order,
+    RunSource, Trigger, Upload, creation_order,
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilder, Credential};
 use zeabur_builder_api::common::{ConditionStatus, ConditionType};
 use zeabur_builder_api::{annotations, labels};
 use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::repo::RepoKey;
+use zeabur_builder_core::result::is_digest;
 use zeabur_builder_jobspec::{GitAuth, JobInputs, JobMemory};
 
 use crate::address::{Connector, PrivateHost};
@@ -102,6 +102,8 @@ const SWEEP: Duration = Duration::from_mins(10);
 const TOKEN_MARGIN: Duration = Duration::from_mins(10);
 /// How long an upload token lasts.
 const UPLOAD_TTL: Duration = Duration::from_mins(15);
+/// How often a run looks for its archive in the registry.
+const UPLOAD_POLL: Duration = Duration::from_secs(3);
 /// How long a token for deleting repositories lasts.
 const DELETE_TTL: Duration = Duration::from_mins(5);
 // The bytes written into the Secret as they are.
@@ -256,9 +258,6 @@ pub(crate) enum ControllerError {
     Registry(#[from] registry::RegistryError),
     #[error(transparent)]
     Record(#[from] record::RecordError),
-    /// The Secret named for the upload token belongs to something else.
-    #[error("Secret `{name}` exists and is not this Build's upload token")]
-    UploadSecretForeign { name: String },
     /// The registry has a CA of its own that the controller has not read yet.
     #[error("the registry CA's Secret has not been read yet")]
     RegistryCaUnread,
@@ -574,7 +573,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         .items;
     runs.retain(|run| decide::belongs_to(run, &build));
     let force = woken || decide::unrecorded(build.status.as_ref(), &runs).is_some();
-    let resolved = resolve_source(&ctx, &build, &mut status, force, interval, at).await;
+    let resolved = resolve_source(&ctx, &build, &runs, &mut status, force, interval, at).await;
     let mut requeue = jitter(decide::next_poll(&status, interval, at), &name);
     if let Some(wait) = wake_after {
         requeue = requeue.min(wait);
@@ -610,7 +609,6 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
             }
         }
     }
-    answer_upload_request(&ctx, &build, &mut status, at).await?;
     let hash = decide::spec_hash(&build);
     decide::summarise(&mut status, &runs, at, generation, &hash);
     status.observed_generation = generation;
@@ -664,36 +662,141 @@ async fn resolve_ref(
     })
 }
 
-/// What the run builds: the revision it asks for, else what its `Build`'s source holds now.
+/// What the run builds: the revision it asks for, else the commit the ref points at now or the
+/// archive uploaded for the run. An `Action` says what the run does until it has one.
 async fn run_source(
     ctx: &Context,
     build: &Build,
     run: &BuildRun,
-) -> Result<RunSource, Refusal<ConditionReason>> {
+    status: &mut BuildRunStatus,
+) -> Result<Result<RunSource, Action>, ControllerError> {
     if let Some(revision) = run.spec.revision.clone() {
-        return Ok(RunSource {
+        return Ok(Ok(RunSource {
             revision,
             git_ref: run.spec.git_ref.clone(),
+        }));
+    }
+    let found = match &build.spec.source.kind {
+        SourceKind::Git { git } => resolve_ref(ctx, build, git).await,
+        SourceKind::Archive => match uploaded(ctx, build, run, status).await? {
+            Ok(revision) => Ok(RunSource {
+                revision,
+                git_ref: None,
+            }),
+            Err(action) => return Ok(Err(action)),
+        },
+    };
+    Ok(match found {
+        Ok(source) => Ok(source),
+        Err(refusal) => Err(source_refused(ctx, run, status.clone(), refusal).await?),
+    })
+}
+
+/// Finds what the run builds, unless it is known for the `Build`'s current settings, and records
+/// it at once: the `Build` counts on it, and `run.revision()` reads it.
+async fn settle_source(
+    ctx: &Context,
+    build: &Build,
+    run: &mut BuildRun,
+    status: &mut BuildRunStatus,
+) -> Result<Option<Action>, ControllerError> {
+    let hash = Some(decide::spec_hash(build));
+    if status.source.is_some() && status.spec_hash == hash {
+        return Ok(None);
+    }
+    status.source = match run_source(ctx, build, run, status).await? {
+        Ok(source) => Some(source),
+        Err(action) => return Ok(Some(action)),
+    };
+    status.spec_hash = hash;
+    let held = run.status.as_ref();
+    let found = BuildRunStatus {
+        phase: status.phase.or(Some(Phase::Pending)),
+        buildkitd_instance: held.and_then(|s| s.buildkitd_instance.clone()),
+        ..status.clone()
+    };
+    let namespace = run.namespace().unwrap_or_default();
+    let runs = Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace);
+    *run = apply_run_status(&runs, run, found).await?;
+    Ok(None)
+}
+
+/// The digest of the archive uploaded for `run`, or what it does until there is one: it gets a
+/// place and a token to upload with, then looks every few seconds until the token has expired.
+async fn uploaded(
+    ctx: &Context,
+    build: &Build,
+    run: &BuildRun,
+    status: &mut BuildRunStatus,
+) -> Result<Result<String, Action>, ControllerError> {
+    // A run whose `Build` changed since the upload builds the same archive.
+    if let Some(source) = &status.source
+        && is_digest(&source.revision)
+    {
+        return Ok(Ok(source.revision.clone()));
+    }
+    let settings = &ctx.settings;
+    let namespace = build.namespace().unwrap_or_default();
+    let build_name = build.name_any();
+    let [repository, _] = decide::repositories(&settings.default_registry, &namespace, &build_name);
+    // Not the run's name: a deleted run of the same name may have left its archive.
+    let tag = run.metadata.uid.clone().ok_or(ControllerError::NoUid)?;
+    let signer = match signer(ctx).await {
+        Ok(signer) => signer,
+        Err(e) => {
+            let refusal = registry_missing(e.to_string());
+            return Ok(Err(refused(ctx, run, status.clone(), refusal).await?));
+        }
+    };
+    let at = now();
+    if let Some(upload) = &status.upload {
+        let token = signer.token(
+            &[(repository.as_str(), registry::Access::PULL)],
+            at,
+            UPLOAD_POLL,
+        );
+        let found = registry(ctx)?.manifest(&repository, &tag, &token).await?;
+        if let Some((digest, ..)) = found {
+            return Ok(Ok(digest));
+        }
+        if at >= upload.expiration_time {
+            let message = "no archive was uploaded before the upload token expired".to_owned();
+            let failed = run_failed(Reason::SourceFailed, message);
+            return Ok(Err(finish(ctx, run, failed).await?));
+        }
+    } else {
+        let expires = at.checked_add(UPLOAD_TTL)?;
+        record_push(ctx, build, &repository, expires).await?;
+        let token = signer.token(
+            &[(repository.as_str(), registry::Access::PUSH)],
+            at,
+            UPLOAD_TTL,
+        );
+        let secret_name = format!("{}-upload", run.name_any());
+        let host = decide::registry_host(&settings.default_registry);
+        ensure_registry_secret(ctx, run, &secret_name, upload_data(host, token)).await?;
+        let archives = zeabur_builder_core::archive::repository(
+            &settings.default_registry,
+            &namespace,
+            &build_name,
+        );
+        status.upload = Some(Upload {
+            image: format!("{archives}:{tag}"),
+            secret_name,
+            expiration_time: expires,
         });
     }
-    match &build.spec.source.kind {
-        SourceKind::Git { git } => resolve_ref(ctx, build, git).await,
-        SourceKind::Archive { archive } => {
-            let (_, reason, message, digest) = decide::archive_source(archive);
-            digest
-                .map(|revision| RunSource {
-                    revision,
-                    git_ref: None,
-                })
-                .ok_or_else(|| Refusal::new(reason, message))
-        }
-    }
+    let message = "waiting for an archive at status.upload.image".to_owned();
+    let waits = Reason::WaitingForUpload;
+    pending(ctx, run, status.clone(), waits, message).await?;
+    Ok(Err(Action::requeue(UPLOAD_POLL)))
 }
 
 /// Resolves the ref, or reuses the last answer while it is fresh, and sets `SourceReady`.
 async fn resolve_source(
     ctx: &Context,
     build: &Build,
+    runs: &[BuildRun],
     status: &mut BuildStatus,
     force: bool,
     interval: Duration,
@@ -702,8 +805,24 @@ async fn resolve_source(
     let generation = build.metadata.generation;
     let git = match &build.spec.source.kind {
         SourceKind::Git { git } => git,
-        SourceKind::Archive { archive } => {
-            let (ready, reason, message, digest) = decide::archive_source(archive);
+        SourceKind::Archive => {
+            let digest = decide::uploaded_archive(build.status.as_ref(), runs);
+            let (ready, reason, message) = digest.as_ref().map_or_else(
+                || {
+                    (
+                        ConditionStatus::False,
+                        ConditionReason::WaitingForUpload,
+                        "create a BuildRun to upload an archive".to_owned(),
+                    )
+                },
+                |digest| {
+                    (
+                        ConditionStatus::True,
+                        ConditionReason::Archive,
+                        format!("archive {digest}"),
+                    )
+                },
+            );
             status.last_resolved_at = None;
             status.remote_revision.clone_from(&digest);
             status.resolved_ref = None;
@@ -1853,17 +1972,9 @@ async fn start(
         Ok(found) => found,
         Err(refusal) => return refused(ctx, run, status, refusal).await,
     };
-    let hash = Some(decide::spec_hash(&build));
-    if status.source.is_none() || status.spec_hash != hash {
-        status.source = match run_source(ctx, &build, run).await {
-            Ok(source) => Some(source),
-            Err(refusal) => return source_refused(ctx, run, status, refusal).await,
-        };
-        status.spec_hash = hash;
+    if let Some(action) = settle_source(ctx, &build, run, &mut status).await? {
+        return Ok(action);
     }
-    let started = run.status.get_or_insert_default();
-    started.spec_hash.clone_from(&status.spec_hash);
-    started.source.clone_from(&status.source);
     let (tags, owned) = match static_checks(&ctx.settings, &build, run) {
         Ok(checked) => checked,
         Err(Refusal { message, .. }) => {
@@ -1911,7 +2022,8 @@ async fn start(
     }
     tls::put_client(&ctx.client, run, &client_tls_name(run), &woken.client).await?;
     let registry_secret = format!("{name}-registry");
-    ensure_registry_secret(ctx, run, &registry_secret, registry_auth).await?;
+    let config = BTreeMap::from([(".dockerconfigjson".to_owned(), registry_auth)]);
+    ensure_registry_secret(ctx, run, &registry_secret, config).await?;
 
     let job = zeabur_builder_jobspec::job(&JobInputs {
         build_run: run,
@@ -1963,7 +2075,7 @@ async fn registry_auth(
     if let Some(image) = &owned.image {
         grants.push((image.as_str(), registry::Access::PUSH));
     }
-    if matches!(build.spec.source.kind, SourceKind::Archive { .. }) {
+    if matches!(build.spec.source.kind, SourceKind::Archive) {
         grants.push((owned.source.as_str(), registry::Access::PULL));
     }
     if grants.is_empty() {
@@ -2071,118 +2183,10 @@ async fn claim_repositories(ctx: &Context, build: &Build) -> Result<(), Controll
         .map(drop)
 }
 
-/// Issues an upload token when `builder.zeabur.com/upload-token-request` has a value the status
-/// has not answered.
-async fn answer_upload_request(
-    ctx: &Context,
-    build: &Build,
-    status: &mut BuildStatus,
-    at: Timestamp,
-) -> Result<(), ControllerError> {
-    if matches!(build.spec.source.kind, SourceKind::Archive { .. })
-        && let Some(request) = build.annotations().get(annotations::UPLOAD_TOKEN_REQUEST)
-        && !request.is_empty()
-        && request.len() <= MAX_UPLOAD_REQUEST
-        && status.upload_token.as_ref().map(|t| &t.request) != Some(request)
-    {
-        match upload_token(ctx, build, request, at).await {
-            Ok(token) => status.upload_token = Some(token),
-            Err(ControllerError::Kube(kube::Error::Api(refusal))) => {
-                let namespace = build.namespace().unwrap_or_default();
-                let Some(message) = not_allowed(ctx, &namespace, &refusal).await? else {
-                    return Err(kube::Error::Api(refusal).into());
-                };
-                decide::set_condition(
-                    &mut status.conditions,
-                    ConditionType::SourceReady,
-                    ConditionStatus::False,
-                    ConditionReason::NamespaceNotAllowed,
-                    &message,
-                    at,
-                    build.metadata.generation,
-                );
-            }
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
-
 /// The key that signs registry tokens, or what is missing.
 async fn signer(ctx: &Context) -> Result<Signer, registry::RegistryError> {
     let (namespace, name) = &ctx.settings.registry_token_key;
     registry::read_signer(&ctx.client, namespace, name).await
-}
-
-/// Writes the `Build`'s upload Secret: a token that pushes to and pulls from its archive
-/// repository, as a Docker config and in the key `token`, and the registry's CA.
-async fn upload_token(
-    ctx: &Context,
-    build: &Build,
-    request: &str,
-    at: Timestamp,
-) -> Result<UploadToken, ControllerError> {
-    let namespace = build.namespace().unwrap_or_default();
-    let name = build.name_any();
-    let [source, _] = decide::repositories(&ctx.settings.default_registry, &namespace, &name);
-    let signer = signer(ctx).await?;
-    let expires = at.checked_add(UPLOAD_TTL)?;
-    record_push(ctx, build, &source, expires).await?;
-    let token = signer.token(&[(source.as_str(), registry::Access::PUSH)], at, UPLOAD_TTL);
-    let host = decide::registry_host(&ctx.settings.default_registry);
-    let secret_name = format!("{name}-upload");
-    let data = upload_data(host, token);
-    let secrets: Api<Secret> = Api::namespaced(ctx.client.clone(), &namespace);
-    let secret = Secret {
-        metadata: ObjectMeta {
-            name: Some(secret_name.clone()),
-            namespace: Some(namespace.clone()),
-            labels: Some(BTreeMap::from([
-                (labels::BUILD.to_owned(), name.clone()),
-                (labels::MANAGED_BY.to_owned(), labels::MANAGER.to_owned()),
-            ])),
-            owner_references: build.controller_owner_ref(&()).map(|o| vec![o]),
-            ..ObjectMeta::default()
-        },
-        type_: Some("kubernetes.io/dockerconfigjson".to_owned()),
-        data: Some(data),
-        ..Secret::default()
-    };
-    // A Secret of that name that no Build of this name labelled is someone else's. Each write
-    // holds only if the Secret is still as checked; otherwise the next reconcile checks again.
-    match secrets.get_opt(&secret_name).await? {
-        Some(found) if found.labels().get(labels::BUILD) != Some(&name) => {
-            return Err(ControllerError::UploadSecretForeign { name: secret_name });
-        }
-        Some(found) => {
-            let renewed = Secret {
-                metadata: ObjectMeta {
-                    name: Some(secret_name.clone()),
-                    resource_version: found.metadata.resource_version,
-                    ..ObjectMeta::default()
-                },
-                data: secret.data,
-                ..Secret::default()
-            };
-            write::merge_at(&secrets, &renewed).await?;
-        }
-        None => {
-            if matches!(
-                write::create_once(&secrets, &secret).await?,
-                Created::Exists
-            ) {
-                return Err(ControllerError::Kube(kube::Error::Service(
-                    format!("Secret `{secret_name}` appeared after it was checked").into(),
-                )));
-            }
-        }
-    }
-    tracing::info!(build = %name, namespace = %namespace, request, "upload token issued");
-    Ok(UploadToken {
-        request: request.to_owned(),
-        secret_name,
-        expires_at: expires,
-    })
 }
 
 /// The upload Secret's data: `token` for `host` as a Docker config and bare. The registry's CA
@@ -2419,13 +2423,13 @@ async fn ensure_git_secret(
     Ok(())
 }
 
-/// The run's copy of the push credentials, owned by the `BuildRun`, which Kubernetes deletes with
-/// it.
+/// Registry credentials of the run, for its Job or for an upload, owned by the `BuildRun`, which
+/// Kubernetes deletes with it.
 async fn ensure_registry_secret(
     ctx: &Context,
     run: &BuildRun,
     name: &str,
-    config: ByteString,
+    data: BTreeMap<String, ByteString>,
 ) -> Result<(), ControllerError> {
     let namespace = run.namespace().unwrap_or_default();
     let secret = Secret {
@@ -2440,7 +2444,7 @@ async fn ensure_registry_secret(
             ..ObjectMeta::default()
         },
         type_: Some("kubernetes.io/dockerconfigjson".to_owned()),
-        data: Some(BTreeMap::from([(".dockerconfigjson".to_owned(), config)])),
+        data: Some(data),
         ..Secret::default()
     };
     write::run_secret(&Api::namespaced(ctx.client.clone(), &namespace), &secret).await?;

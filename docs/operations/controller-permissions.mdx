@@ -10,7 +10,7 @@ Treat the controller as a cluster admin.
 By default, RBAC grants the controller's ServiceAccount these permissions, subject to the admission policies below.
 
 - Create and delete Jobs in all Namespaces.
-- Read Secrets in all Namespaces, and create them and patch them (server-side apply). It cannot delete or replace a Secret.
+- Read and create Secrets in all Namespaces. It cannot change or delete a Secret, except `registry-ca` in its own Namespace, which it keeps up to date.
 - Read ServiceAccounts in all Namespaces.
 - Create StatefulSets in its own Namespace (`builder-system` in the install guide).
 
@@ -22,7 +22,7 @@ A Namespace is the boundary between tenants. A Build can name only Secrets in it
 
 With the default RBAC bindings, the controller can read Secrets in every Namespace.
 
-Each of the following Secrets the controller writes for a build (a run's registry, Git and client certificate copies, and a Build's upload token) has the BuildRun or Build as its owner. Kubernetes deletes it with that object, so the controller does not delete Secrets.
+Each of the following Secrets the controller writes for a build (a run's registry, Git and client certificate copies, and its upload token) has the BuildRun as its owner. Kubernetes deletes it with the BuildRun, so the controller does not delete Secrets.
 
 ## Limit the controller to the Namespaces that build
 

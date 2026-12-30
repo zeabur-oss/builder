@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::common::{Condition, SecretKeyRef, SecretRef, is_default};
 #[cfg(feature = "schema")]
-use crate::common::{DIGEST_PATTERN, DURATION_PATTERN, MAX_NAME, MAX_REVISION, REVISION_PATTERN};
+use crate::common::{DURATION_PATTERN, MAX_NAME, MAX_REVISION, REVISION_PATTERN};
 
 /// Longest repository URL.
 pub const MAX_URL: usize = 2048;
@@ -47,8 +47,6 @@ pub const MAX_EXPOSED_PORTS: usize = 32;
 pub const MAX_SPEC_HASH: usize = 64;
 /// Most conditions.
 pub const MAX_CONDITIONS: usize = 8;
-/// The longest upload token request the controller answers.
-pub const MAX_UPLOAD_REQUEST: usize = 63;
 /// A relative path whose segments do not start with `.`, so it cannot climb out with `..`.
 pub const RELATIVE_PATH_PATTERN: &str =
     r"^[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*(/[A-Za-z0-9_@+-][A-Za-z0-9._@+-]*)*$";
@@ -173,12 +171,8 @@ pub enum SourceKind {
         git: GitSource,
     },
     /// An archive pushed as an OCI artifact to `<registry>/<namespace>/<name>/source`
-    /// (`docs/builds/archive-source.mdx`).
-    Archive {
-        /// The archive's digest.
-        #[serde(default)]
-        archive: ArchiveSource,
-    },
+    /// (`docs/builds/archive-source.mdx`). A `BuildRun` without a revision takes the upload.
+    Archive,
 }
 
 impl SourceSpec {
@@ -187,7 +181,7 @@ impl SourceSpec {
     pub const fn git(&self) -> Option<&GitSource> {
         match &self.kind {
             SourceKind::Git { git } => Some(git),
-            SourceKind::Archive { .. } => None,
+            SourceKind::Archive => None,
         }
     }
 
@@ -209,7 +203,7 @@ impl SourceSpec {
         match &self.kind {
             SourceKind::Git { git } if git.github_app.is_some() => SourceMode::GitHubApp,
             SourceKind::Git { .. } => SourceMode::PlainGit,
-            SourceKind::Archive { .. } => SourceMode::Archive,
+            SourceKind::Archive => SourceMode::Archive,
         }
     }
 }
@@ -251,18 +245,6 @@ pub struct GitSource {
     /// admin has allowed for this namespace.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub github_app: Option<GitHubAppSource>,
-}
-
-/// An uploaded archive. The repository follows from the `Build`'s namespace and name, so a
-/// `Build` reads only its own archives.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "schema", derive(JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct ArchiveSource {
-    /// The artifact's manifest digest. Unset: the `Build` waits for an upload.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = 71), regex(pattern = DIGEST_PATTERN)))]
-    pub digest: Option<String>,
 }
 
 fn default_ref() -> String {
@@ -484,10 +466,6 @@ pub struct BuildStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_CONDITIONS)))]
     pub conditions: Vec<Condition>,
-    /// The last upload token the controller issued, for the annotation
-    /// `builder.zeabur.com/upload-token-request`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub upload_token: Option<UploadToken>,
 }
 
 /// A plan a run saved: the files its planner wrote, pushed as an image beside the `Build`'s images.
@@ -501,25 +479,6 @@ pub struct SavedPlan {
     /// The `ClusterBuilder` whose planner wrote it.
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
     pub builder: String,
-}
-
-/// An upload token: a Secret with a short-lived token that pushes to the `Build`'s archive
-/// repository.
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "schema", derive(JsonSchema))]
-#[serde(rename_all = "camelCase")]
-pub struct UploadToken {
-    /// The annotation value it answers.
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_UPLOAD_REQUEST)))]
-    pub request: String,
-    /// The `kubernetes.io/dockerconfigjson` Secret, in the `Build`'s namespace. Its key `token`
-    /// holds the bare token. A registry with a CA of its own publishes the CA in the Secret
-    /// `registry-ca` of the builder's namespace.
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
-    pub secret_name: String,
-    /// When the token expires.
-    #[cfg_attr(feature = "schema", schemars(with = "String", extend("format" = "date-time")))]
-    pub expires_at: Timestamp,
 }
 
 /// How the source is reached.
@@ -537,9 +496,9 @@ pub enum SourceMode {
 /// The `reason` of a `Build` or `ClusterBuilder` condition, written as its name.
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConditionReason {
-    /// `SourceReady`: the archive has no digest yet.
+    /// `SourceReady`: no archive has been uploaded yet.
     WaitingForUpload,
-    /// `SourceReady`: the archive's digest is set.
+    /// `SourceReady`: an archive has been uploaded.
     Archive,
     /// `SourceReady`: the ref resolved to a commit.
     Resolved,

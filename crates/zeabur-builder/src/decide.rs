@@ -11,7 +11,7 @@ use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use serde::Serialize;
 use zeabur_builder_api::build::{
-    ArchiveSource, Build, BuildSpec, BuildStatus, Concurrency, ConditionReason, SavedPlan,
+    Build, BuildSpec, BuildStatus, Concurrency, ConditionReason, SavedPlan,
 };
 use zeabur_builder_api::build_run::{
     self as run_api, BuildRun, BuildRunStatus, CachePolicy, CacheStats, DockerfileSource, Phase,
@@ -205,24 +205,14 @@ pub(crate) fn builder_ready(found: bool, name: &str) -> (ConditionStatus, Condit
     }
 }
 
-/// The `SourceReady` condition of a `Build` with an archive source, and the digest it builds.
-pub(crate) fn archive_source(
-    archive: &ArchiveSource,
-) -> (ConditionStatus, ConditionReason, String, Option<String>) {
-    let Some(digest) = &archive.digest else {
-        return (
-            ConditionStatus::False,
-            ConditionReason::WaitingForUpload,
-            "set archive.digest once the archive is pushed".to_owned(),
-            None,
-        );
-    };
-    (
-        ConditionStatus::True,
-        ConditionReason::Archive,
-        format!("archive {digest}"),
-        Some(digest.clone()),
-    )
+/// The archive uploaded last: the one of a run the `Build` status does not have yet, else the one
+/// it has.
+pub(crate) fn uploaded_archive(status: Option<&BuildStatus>, runs: &[BuildRun]) -> Option<String> {
+    unrecorded(status, runs)
+        .and_then(BuildRun::revision)
+        .or_else(|| status.and_then(|s| s.remote_revision.as_deref()))
+        .filter(|revision| result::is_digest(revision))
+        .map(str::to_owned)
 }
 
 /// `status` with the conditions of its phase, as every write of a run's status records them. The
@@ -412,7 +402,9 @@ pub(crate) struct NextRun {
     pub(crate) cancel: Vec<String>,
 }
 
-/// The unfinished runs that a newer one replaces, whoever created it. Creation times have whole
+/// The unfinished runs that a newer one replaces, whoever created it. A run replaces nothing
+/// before it knows what it builds, so an upload that never ends costs no build. Creation times
+/// have whole
 /// seconds: of two runs with the same time, only the controller's own numbers tell which is newer.
 pub(crate) fn replaced(build: &Build, runs: &[BuildRun]) -> Vec<String> {
     if build.spec.concurrency == Concurrency::Queue {
@@ -423,7 +415,12 @@ pub(crate) fn replaced(build: &Build, runs: &[BuildRun]) -> Vec<String> {
         created_at(a) > created_at(b) || (created_at(a) == created_at(b) && numbered())
     };
     runs.iter()
-        .filter(|r| !is_finished(phase(r)) && runs.iter().any(|other| newer(other, r)))
+        .filter(|r| {
+            !is_finished(phase(r))
+                && runs
+                    .iter()
+                    .any(|other| other.revision().is_some() && newer(other, r))
+        })
         .filter_map(|r| r.metadata.name.clone())
         .collect()
 }

@@ -170,7 +170,7 @@ EOF
   [[ $message == *builder-zeabur-builder-namespace* ]] ||
     { echo "the message does not name the ClusterRole to bind" >&2; return 1; }
 
-  # A Git Secret and an upload token are refused before there is a BuildRun.
+  # A Git Secret is refused before there is a BuildRun, an upload token when there is one.
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Secret
@@ -186,12 +186,20 @@ spec:
 ---
 apiVersion: builder.zeabur.com/v1alpha1
 kind: Build
-metadata: {name: uploaded, namespace: $ns, annotations: {builder.zeabur.com/upload-token-request: up-1}}
+metadata: {name: uploaded, namespace: $ns}
 spec:
   source: {type: archive}
   builderRef: dockerfile
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata: {name: uploaded, namespace: $ns}
+spec: {buildRef: uploaded}
 EOF
-  kubectl -n "$ns" wait build/private build/uploaded --timeout 120s \
+  kubectl -n "$ns" wait buildrun/uploaded --timeout 120s \
+    --for 'jsonpath={.status.reason}=NamespaceNotAllowed' ||
+    { kubectl -n "$ns" get buildrun/uploaded -o yaml >&2; return 1; }
+  kubectl -n "$ns" wait build/private --timeout 120s \
     --for 'jsonpath={.status.conditions[?(@.type=="SourceReady")].reason}=NamespaceNotAllowed' ||
     { kubectl -n "$ns" get builds -o jsonpath='{.items[*].status.conditions}' >&2; return 1; }
 }

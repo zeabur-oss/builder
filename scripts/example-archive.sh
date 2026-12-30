@@ -2,9 +2,9 @@
 # Builds an uploaded archive and checks that only its own Build can read it:
 #   scripts/deploy-example.sh <context>
 #   scripts/example-archive.sh <context>
-# Asks A/app for an upload token, pushes a small Dockerfile app with it to
-# <registry>/A/app/source, as docs/builds/archive-source.mdx describes, and builds it in A. A Build of the same name in B and another
-# Build in A name the same digest and must fail at the source. Deleting A/app removes its
+# Creates a BuildRun of A/app, pushes a small Dockerfile app to the place it names, as
+# docs/builds/archive-source.mdx describes, and waits for the image. A Build of the same name in B
+# and another Build in A build the same digest and must fail at the source. Deleting A/app removes its
 # repositories, while A/handmade, pushed by hand, stays through a Build of that name being created
 # and deleted. Removes its Builds at the end.
 # Environment: A and B (team-a, team-b), TIMEOUT (600).
@@ -47,12 +47,24 @@ spec:
 EOF
 }
 
-# A Build without a digest waits for its upload. Anyone who may edit it asks for a token.
+run_of() { # $1 = namespace, $2 = Build, $3 = revision, or nothing to wait for an upload; prints its name
+  k -n "$1" create -o jsonpath='{.metadata.name}' -f - <<EOF
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata: {generateName: $2-, labels: {builder.zeabur.com/build: $2}}
+spec: {buildRef: $2, trigger: manual${3:+, revision: "$3"}}
+EOF
+}
+
+# A run without a revision waits for its upload. Anyone who may create it gets a token.
 build "$a" app "{type: archive}" | k apply -f - >/dev/null
-k -n "$a" annotate build/app --overwrite builder.zeabur.com/upload-token-request=archive-test >/dev/null
-k -n "$a" wait build/app --timeout 60s --for=jsonpath='{.status.uploadToken.request}'=archive-test >/dev/null
-token=$(k -n "$a" get secret app-upload -o jsonpath='{.data.token}' | base64 -d)
-if [[ -z $(k -n "$a" get secret app-upload -o jsonpath='{.data.ca\.crt}') ]]; then
+run=$(run_of "$a" app)
+k -n "$a" wait "buildrun/$run" --timeout 60s --for=jsonpath='{.status.reason}'=WaitingForUpload >/dev/null
+image=$(k -n "$a" get buildrun "$run" -o jsonpath='{.status.upload.image}')
+secret=$(k -n "$a" get buildrun "$run" -o jsonpath='{.status.upload.secretName}')
+[[ $image == "$registry/$a/app/source:"* ]] || wrong "the run names $image"
+token=$(k -n "$a" get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
+if [[ -z $(k -n "$a" get secret "$secret" -o jsonpath='{.data.ca\.crt}') ]]; then
   ok "the upload Secret holds no CA"
 else
   wrong "the upload Secret holds a CA"
@@ -62,7 +74,7 @@ fi
 push=$(k -n "$a" run archive-push --rm -i --quiet --restart Never \
   --image docker.io/curlimages/curl:8.11.1 --env "AUTH=Authorization: Bearer $token" \
   --env "BASE=https://$registry" --env "CA=$ca" \
-  --env "REPO=$a/app/source" --command -- sh -eu -s <<'EOF'
+  --env "REPO=$a/app/source" --env "TAG=${image##*:}" --command -- sh -eu -s <<'EOF'
 cd /tmp && mkdir -p app/static
 printf '%s\n' "$CA" > ca.crt
 export CURL_CA_BUNDLE=/tmp/ca.crt
@@ -87,7 +99,7 @@ size=$(wc -c < app.tar.gz | tr -d ' ')
 printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.zeabur.source.v1+tar","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"%s","size":2},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"%s","size":%s}]}' \
   "$config" "$layer" "$size" > manifest.json
 curl -fsS -H "$AUTH" -X PUT -H 'Content-Type: application/vnd.oci.image.manifest.v1+json' \
-  --data-binary @manifest.json "$BASE/v2/$REPO/manifests/upload-$(date +%s)" -o /dev/null
+  --data-binary @manifest.json "$BASE/v2/$REPO/manifests/$TAG" -o /dev/null
 sum=$(sha256sum manifest.json)
 echo "digest=sha256:${sum%% *}"
 EOF
@@ -99,32 +111,30 @@ digest=${push##*digest=}
 }
 echo "pushed $registry/$a/app/source@$digest"
 
-archive="{type: archive, archive: {digest: $digest}}"
-
 echo "== admission"
 refused() { # $1 = what, then the manifest on stdin
   if out=$(k apply --dry-run=server -f - 2>&1); then
     wrong "$1 is admitted"
   else
-    ok "$1 is refused: $(rg -o 'set exactly one[^"]*|an archive source has no webhook trigger|should match [^"]*' <<<"$out" | head -n1)"
+    ok "$1 is refused: $(rg -o 'git is required[^"]*|an archive source has no webhook trigger|spec.source.type[^"]*' <<<"$out" | head -n1)"
   fi
 }
-build "$a" app "{type: git, git: {url: https://github.com/traefik/whoami}, archive: {digest: $digest}}" |
-  refused "a source with git and archive"
+build "$a" app "{type: archive, git: {url: https://github.com/traefik/whoami}}" |
+  refused "an archive source with a repository"
 build "$a" app "{}" | refused "a source without a type"
-{ build "$a" app "$archive"; echo "  triggers: {webhook: {secretRef: {name: hook, key: secret}}}"; } |
+{ build "$a" app "{type: archive}"; echo "  triggers: {webhook: {secretRef: {name: hook, key: secret}}}"; } |
   refused "an archive source with a webhook"
-build "$a" app "{type: archive, archive: {digest: sha256:abc}}" | refused "a short digest"
 
-build "$a" app "$archive" | k apply -f - >/dev/null
-build "$a" other "$archive" | k apply -f - >/dev/null
-build "$b" app "$archive" | k apply -f - >/dev/null
+build "$a" other "{type: archive}" | k apply -f - >/dev/null
+build "$b" app "{type: archive}" | k apply -f - >/dev/null
+other=$(run_of "$a" other "$digest")
+foreign=$(run_of "$b" app "$digest")
 
 echo "== builds"
-wait_for() { # $1 = namespace, $2 = name; prints the image, or the failed run's reason and message
+wait_for() { # $1 = namespace, $2 = Build, $3 = run; prints the image, or the failed run's reason and message
   local deadline=$(($(date +%s) + timeout)) result
   while (($(date +%s) < deadline)); do
-    result=$(build_result "$1" "$2" "" "$digest") || return 1
+    result=$(build_result "$1" "$2" "$3" "$digest") || return 1
     if [[ -n $result ]]; then
       echo "$result"
       return
@@ -134,15 +144,16 @@ wait_for() { # $1 = namespace, $2 = name; prints the image, or the failed run's 
   echo "timeout"
 }
 
-result=$(wait_for "$a" app)
+result=$(wait_for "$a" app "$run")
 if [[ $result == image* ]]; then
   ok "$a/app builds its own archive: ${result#image }"
 else
   wrong "$a/app: $result"
   k -n "$a" logs -l builder.zeabur.com/build=app --all-containers --tail 20 || true
 fi
-for target in "$b/app" "$a/other"; do
-  result=$(wait_for "${target%%/*}" "${target#*/}")
+for named in "$b/app/$foreign" "$a/other/$other"; do
+  target=${named%/*}
+  result=$(wait_for "${target%/*}" "${target#*/}" "${named##*/}")
   if [[ $result == "failed SourceFailed"* ]]; then
     ok "$target cannot read $a/app's archive: ${result#failed }"
   else

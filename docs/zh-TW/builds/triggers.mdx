@@ -66,7 +66,7 @@ spec:
 
 ## 手動重建與暫停自動建置
 
-想重新建置時，建立一個指向該 Build 的 BuildRun。它會建置 ref 目前指向的 commit；來源是上傳的檔案時，則建置那份檔案。下列指令會等建置結束，再印出結果：
+想重新建置時，建立一個指向該 Build 的 BuildRun。它會建置 ref 目前指向的 commit。來源是上傳的資料夾時，除非填了 `spec.revision`，否則會先[等你上傳](archive-source.mdx)。下列指令會等建置結束，再印出結果：
 
 ```sh
 run=$(kubectl -n team-a create -o name -f - <<'EOF'

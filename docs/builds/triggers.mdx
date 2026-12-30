@@ -66,7 +66,7 @@ Polling continues after you enable a push webhook.
 
 ## Rebuild manually and suspend automatic builds
 
-To rebuild, create a BuildRun that names the Build. It builds the commit the ref points at now, or the archive of an archive source. The commands below wait for the run to end and print how it ended:
+To rebuild, create a BuildRun that names the Build. It builds the commit the ref points at now. With an archive source, it [waits for an upload](archive-source.mdx) unless you set `spec.revision`. The commands below wait for the run to end and print how it ended:
 
 ```sh
 run=$(kubectl -n team-a create -o name -f - <<'EOF'

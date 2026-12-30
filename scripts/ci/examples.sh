@@ -26,9 +26,13 @@ kubectl() {
     *'create -f -')
       cat >"$tmp/requested"
       ;;
+    *'create -o '*) yq -r '.metadata.generateName + "run"' ;;
+    *'get buildrun '*upload.image*)
+      echo "registry.builder-registry.svc.cluster.local:5000/team-a/app/source:uid"
+      ;;
     *'apply --dry-run=server'*)
       cat >/dev/null
-      echo 'set exactly one' >&2
+      echo 'git is required' >&2
       exit 1
       ;;
     *'run archive-push '*)

@@ -332,8 +332,8 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
     let source = &inputs.build.spec.source;
     let repo = match &source.kind {
         SourceKind::Git { git } if is_commit_sha(revision) => Some(RepoKey::of_build(&git.url)?),
-        SourceKind::Archive { .. } if is_digest(revision) => None,
-        SourceKind::Git { .. } | SourceKind::Archive { .. } => {
+        SourceKind::Archive if is_digest(revision) => None,
+        SourceKind::Git { .. } | SourceKind::Archive => {
             return Err(JobError::Revision(revision.to_owned()));
         }
     };
@@ -350,7 +350,7 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
     let resolved = resolve(inputs, &context);
     let fetch = match &source.kind {
         SourceKind::Git { git } => fetch_step(inputs, &git.url),
-        SourceKind::Archive { .. } => {
+        SourceKind::Archive => {
             let namespace = inputs
                 .build_run
                 .metadata

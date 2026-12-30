@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use pretty_assertions::assert_eq;
 use zeabur_builder_api::build::{
-    ArchiveSource, BuildSpec, Concurrency, EnvVar as BuildEnvVar, EnvVarSource, GitSource, MAX_ENV,
+    BuildSpec, Concurrency, EnvVar as BuildEnvVar, EnvVarSource, GitSource, MAX_ENV,
     MAX_EXTRA_TAGS, MAX_PATH, MAX_URL, SourceKind, SourceSpec, TriggerSpec,
 };
 use zeabur_builder_api::build_run::{BuildRunSpec, CachePolicy, Trigger};
@@ -60,11 +60,7 @@ fn build(url: &str, context_dir: Option<&str>, env: Vec<BuildEnvVar>) -> Build {
 fn archive_build(namespace: &str) -> Build {
     let mut build = build("https://unused.example", None, Vec::new());
     build.spec.source = SourceSpec {
-        kind: SourceKind::Archive {
-            archive: ArchiveSource {
-                digest: Some(DIGEST.to_owned()),
-            },
-        },
+        kind: SourceKind::Archive,
         context_dir: Some("app".to_owned()),
         dockerfile: None,
     };
