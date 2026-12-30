@@ -122,10 +122,6 @@ pub struct Steps {
     pub build_plan: BuildPlan,
     /// The source revision.
     pub revision: String,
-    /// The image repository the run pushes to.
-    pub image: String,
-    /// The digest of the saved plan the `plan` step restores.
-    pub saved_plan: Option<String>,
     /// The audience-bound token the `plan` step reads from [`Mount::ModelToken`].
     pub model_token: Option<ModelToken>,
 }
@@ -360,18 +356,12 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
             archive_step(inputs, namespace)
         }
     };
-    let saved_plan = match resolved.plan {
-        Plan::Restore(digest) => Some(digest.to_owned()),
-        Plan::None | Plan::Railpack(_) | Plan::Agent(_) => None,
-    };
     Ok(Steps {
         fetch,
         plan: plan_step(inputs, &resolved, &context),
         build: build_step(inputs),
         build_plan: build_plan(inputs, &resolved, &context, repo.as_ref()),
         revision: revision.to_owned(),
-        image: inputs.image.to_owned(),
-        saved_plan,
         model_token: model_token(&resolved.plan),
     })
 }

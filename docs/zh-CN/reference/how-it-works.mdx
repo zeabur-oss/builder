@@ -17,9 +17,9 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 
 每轮查询都会向 Git 服务器重新请求引用列表。使用 Git 协议 v2 时，请求会指定引用名称的前缀。使用 v0 或 SSH 时，控制器会读取全部引用。服务器会在同一次响应中返回附注标签所指向的提交。
 
-省略 `ref` 时，控制器会跟踪仓库的默认分支，并将完整的 ref 名称（例如 `refs/heads/main`）写入 `status.resolvedRef`。如果服务器提供了 `HEAD`，但没有给出它指向的分支，控制器就会写入 `HEAD`。
+省略 `ref` 时，控制器会跟踪仓库的默认分支，并将完整的 ref 名称（例如 `refs/heads/main`）写入 `status.source.ref`。如果服务器提供了 `HEAD`，但没有给出它指向的分支，控制器就会写入 `HEAD`。
 
-如果 `status.resolvedRef` 显示为 `HEAD`，向该仓库推送分支或标签都可以触发查询。控制器会向 Git 确认默认分支当前指向哪个 commit。
+如果 `status.source.ref` 显示为 `HEAD`，向该仓库推送分支或标签都可以触发查询。控制器会向 Git 确认默认分支当前指向哪个 commit。
 
 </Step>
 
@@ -49,9 +49,9 @@ Job 先拉取指定的提交。如果构建器需要构建计划，Job 会运行
 
 ### 推送镜像并记录结果
 
-Job 会将镜像推送到 `spec.output.image` 指定的仓库，默认为 `<registry.host>/<namespace>/<name>`。控制器会将上报的 digest 和标签（tag）写入 `BuildRun.status`，再从成功的构建中选出最后创建的那一次，用第一个标签和 digest 设置 `Build.status.latestImage`。
+Job 会将镜像推送到 `spec.output.image` 指定的仓库，默认为 `<registry.host>/<namespace>/<name>`。控制器会将上报的 digest 和标签（tag）写入 `BuildRun.status`，再从成功的构建中选出最后创建的那一次，用第一个标签和 digest 设置 `Build.status.lastSuccessfulRun.image`。
 
-`Build` 的 `status.latestImage` 会以 `<repository>:<tag>@<digest>` 格式记录镜像。
+`Build` 的 `status.lastSuccessfulRun.image` 会以 `<repository>:<tag>@<digest>` 格式记录镜像。
 
 控制器停机时，已经结束的 Job 仍会保留。控制器恢复运行后，会把 Pod 里的构建结果写入 BuildRun，并清理到期的 Job。请等 BuildRun 保存结果后再删除 Job 或 Pod，否则可能会丢失唯一一份构建结果。
 

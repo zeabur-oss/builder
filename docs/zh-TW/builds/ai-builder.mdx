@@ -170,7 +170,7 @@ spec:
 若要查看最近一次建置的 `status.plan`，先從 Build 取得這次建置的名稱。
 
 ```sh
-run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastBuildRunRef}')
+run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.plan}'
 ```
 

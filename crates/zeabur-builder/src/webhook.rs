@@ -20,7 +20,7 @@
 //!   names no tolerance, so the timestamp may be [`TOLERANCE`] away from the controller's clock.
 //! - The GitHub App: as GitHub, with the App's webhook secret instead of a `Build`'s.
 //!
-//! A woken `Build` gets `status.lastWebhookAt`; the reconcile acts on it
+//! A woken `Build` gets `status.source.webhookTime`; the reconcile acts on it
 //! ([`crate::decide::wake`]). The rest is only in memory:
 //!
 //! - Replays: a delivery id seen for a `Build` in the last [`SEEN`] verified deliveries is dropped.
@@ -119,8 +119,8 @@ pub(crate) trait Lookup: Send + Sync {
     ) -> BoxFuture<'a, Option<Vec<u8>>>;
     /// The GitHub App webhook's secret.
     fn app_secret(&self) -> BoxFuture<'_, Option<Vec<u8>>>;
-    /// Sets a `Build`'s `status.lastWebhookAt`, which its reconciler watches; false when the write
-    /// failed.
+    /// Sets a `Build`'s `status.source.webhookTime`, which its reconciler watches; false when the
+    /// write failed.
     fn touch<'a>(&'a self, namespace: &'a str, name: &'a str, at: Timestamp)
     -> BoxFuture<'a, bool>;
 }
@@ -377,7 +377,7 @@ pub(crate) fn pushed(build: &Build, refs: &[String]) -> bool {
     let resolved = build
         .status
         .as_ref()
-        .and_then(|s| s.resolved_ref.as_deref());
+        .and_then(|s| s.source.git_ref.as_deref());
     let Some(git) = build.spec.source.git() else {
         return false;
     };

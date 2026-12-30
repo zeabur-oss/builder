@@ -18,7 +18,7 @@ Zeabur Builder 把 Git 仓库变成可以运行的镜像。它用 [Railpack](htt
 
 ## 我要单独使用 Zeabur Builder
 
-Zeabur Builder 是一个 Kubernetes operator。你创建一个 `Build`，指向 Git 仓库。Zeabur Builder 会为跟踪的 ref 当前指向的新 commit 构建镜像，推送到镜像仓库，并把 `<repository>:<tag>@<digest>` 写入 `status.latestImage`，交给你的部署工具。
+Zeabur Builder 是一个 Kubernetes operator。你创建一个 `Build`，指向 Git 仓库。Zeabur Builder 会为跟踪的 ref 当前指向的新 commit 构建镜像，推送到镜像仓库，并把 `<repository>:<tag>@<digest>` 写入 `status.lastSuccessfulRun.image`，交给你的部署工具。
 
 Zeabur Builder 只构建镜像。测试、部署和日志存储交给你的 pipeline、部署工具和日志收集工具。
 

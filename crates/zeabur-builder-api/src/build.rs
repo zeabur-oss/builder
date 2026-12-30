@@ -72,11 +72,11 @@ pub const RELATIVE_PATH_PATTERN: &str =
     shortname = "zbbuild",
     category = "zeabur-builder",
     printcolumn(name = "Builder", type_ = "string", json_path = ".spec.builderRef"),
-    printcolumn(name = "Source", type_ = "string", json_path = ".status.sourceMode"),
+    printcolumn(name = "Source", type_ = "string", json_path = ".spec.source.type"),
     printcolumn(
         name = "Revision",
         type_ = "string",
-        json_path = ".status.latestRevision"
+        json_path = ".status.lastSuccessfulRun.revision"
     ),
     printcolumn(
         name = "Ready",
@@ -86,7 +86,7 @@ pub const RELATIVE_PATH_PATTERN: &str =
     printcolumn(
         name = "Image",
         type_ = "string",
-        json_path = ".status.latestImage",
+        json_path = ".status.lastSuccessfulRun.image",
         priority = 1
     ),
     printcolumn(
@@ -196,16 +196,6 @@ impl SourceSpec {
     pub fn credentials_ref(&self) -> Option<&SecretRef> {
         self.git().and_then(|git| git.credentials_ref.as_ref())
     }
-
-    /// How the source is reached.
-    #[must_use]
-    pub const fn mode(&self) -> SourceMode {
-        match &self.kind {
-            SourceKind::Git { git } if git.github_app.is_some() => SourceMode::GitHubApp,
-            SourceKind::Git { .. } => SourceMode::PlainGit,
-            SourceKind::Archive => SourceMode::Archive,
-        }
-    }
 }
 
 /// An installation of the cluster's GitHub App.
@@ -216,6 +206,21 @@ pub struct GitHubAppSource {
     /// The installation's id, from `https://github.com/settings/installations/<id>`.
     #[cfg_attr(feature = "schema", schemars(range(min = 1)))]
     pub installation_id: i64,
+    /// The commit statuses that report the runs to GitHub.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit_status: Option<CommitStatus>,
+}
+
+/// How the commit statuses of a `Build`'s runs look on GitHub.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct CommitStatus {
+    /// The page the statuses link to as their details, such as a dashboard's page of this
+    /// `Build`.
+    #[serde(rename = "targetURL")]
+    #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAX_URL), regex(pattern = "^https?://[^/]")))]
+    pub target_url: String,
 }
 
 /// A Git repository and ref, and how to reach it.
@@ -386,86 +391,124 @@ pub struct BuildStatus {
     /// The generation last acted on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub observed_generation: Option<i64>,
-    /// `GitHubApp`, `PlainGit` or `Archive`.
+    /// What the source holds now, and what was built from it.
+    #[serde(default, skip_serializing_if = "SourceStatus::is_empty")]
+    pub source: SourceStatus,
+    /// The newest `BuildRun`, whoever created it, finished or not. It stays here when that run is
+    /// deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub source_mode: Option<SourceMode>,
-    /// The commit the ref points at, or the archive's digest.
+    pub last_run: Option<LastRun>,
+    /// The newest successful `BuildRun` by creation, also after later failures. An older run that
+    /// finishes late does not replace it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
-    pub remote_revision: Option<String>,
-    /// The full name of the ref `remoteRevision` came from, such as `refs/heads/master` when
-    /// `ref` is `HEAD`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_RESOLVED_REF)))]
-    pub resolved_ref: Option<String>,
-    /// When the ref was last resolved.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
-    pub last_resolved_at: Option<Timestamp>,
-    /// When a webhook last woke this `Build`; written by the receiver only. Later than
-    /// `lastResolvedAt`: the ref is asked again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
-    pub last_webhook_at: Option<Timestamp>,
-    /// The commit or archive digest of the newest successful attempt by creation order across
-    /// all generations. Later failures leave this revision and its image available for
-    /// notification.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
-    pub latest_revision: Option<String>,
-    /// Its image, `<repository>:<tag>@<digest>`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
-    pub latest_image: Option<String>,
+    pub last_successful_run: Option<SuccessfulRun>,
     /// The plan of the newest successful run with a planner. A new run reuses it while the
     /// `Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<SavedPlan>,
-    /// The revision of the last `BuildRun` that built what the ref pointed at: one the controller
-    /// created, or one without `spec.revision`. Deleting that run does not build the revision
-    /// again.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
-    pub last_run_revision: Option<String>,
-    /// The `specHash` of the newest `BuildRun`. Settings with another hash build the revision
-    /// again; deleting that run does not.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_SPEC_HASH)))]
-    pub last_run_spec_hash: Option<String>,
-    /// The sequence of the last `BuildRun` recorded here. A run with a higher one was created but
-    /// not recorded yet. The next run takes the number after it, also when runs were deleted.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run_sequence: Option<u64>,
-    /// When the `BuildRun` of `lastRunRevision` was created.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
-    pub last_run_time: Option<Timestamp>,
-    /// The newest `BuildRun` across all generations, including unfinished attempts. Compare
-    /// creation time, numeric run sequence and name in that order.
-    /// Missing or invalid numbers sort before present values.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
-    pub last_build_run_ref: Option<String>,
-    /// Base images of the newest successful build, `name@sha256:…`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_BASE_IMAGES), inner(length(max = 1024))))]
-    pub base_images: Vec<String>,
-    /// Ports the newest successful build's image declares in its `ExposedPorts`, as the image
-    /// config writes them (`3000/tcp`, `53/udp`), sorted. Empty when it declares none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_EXPOSED_PORTS), inner(length(max = 32))))]
-    pub exposed_ports: Vec<String>,
     /// `Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and
     /// `BuilderReady` as the causes. For the current settings, `Ready` follows the newest
-    /// attempt in the same order as `lastBuildRunRef`. It is `Unknown` while that attempt is
-    /// unfinished or absent, `True` on success and `False` on failure or cancellation.
-    /// `Reconciling` names the newest unfinished attempt of these settings while any remain.
-    /// It is `False` once all finish and absent before the first attempt.
+    /// attempt by creation, the run in `lastRun` when that one has these settings. It is `Unknown`
+    /// while that attempt is unfinished or absent, `True` on success and `False` on failure or
+    /// cancellation. `Reconciling` names the newest unfinished attempt of these settings while any
+    /// remain. It is `False` once all finish and absent before the first attempt.
     /// A `Build` with no `observedGeneration` is a
     /// new one, and its first status write marks that the controller has cleared its repositories.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_CONDITIONS)))]
     pub conditions: Vec<Condition>,
+}
+
+/// What a `Build`'s source holds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SourceStatus {
+    /// The commit the ref points at, or the digest of the archive uploaded last.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
+    pub revision: Option<String>,
+    /// The full name of the ref `revision` came from, such as `refs/heads/master` when the
+    /// `Build` names `HEAD`.
+    #[serde(rename = "ref", default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_RESOLVED_REF)))]
+    pub git_ref: Option<String>,
+    /// When the ref was last resolved.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
+    pub resolved_time: Option<Timestamp>,
+    /// When a webhook last woke this `Build`; written by the receiver only. Later than
+    /// `resolvedTime`: the ref is asked again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
+    pub webhook_time: Option<Timestamp>,
+    /// The last build of what the source held. A `BuildRun` that names a revision itself does not
+    /// count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt: Option<Attempt>,
+}
+
+impl SourceStatus {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+/// A revision of the source that a `BuildRun` was created for. The revision is not built again
+/// on its own, also after a failure or when that run is deleted.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Attempt {
+    /// The commit or the archive's digest.
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
+    pub revision: String,
+    /// When its `BuildRun` was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
+    pub time: Option<Timestamp>,
+}
+
+/// The newest `BuildRun` of a `Build`.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct LastRun {
+    /// Its name.
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
+    pub name: String,
+    /// The commit or archive digest it builds, once it is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
+    pub revision: Option<String>,
+    /// The `specHash` of the last run that read the settings. Settings with another hash build
+    /// the revision again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_SPEC_HASH)))]
+    pub spec_hash: Option<String>,
+}
+
+/// The newest successful `BuildRun` of a `Build`, and its image.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SuccessfulRun {
+    /// Its name.
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
+    pub name: String,
+    /// The commit or archive digest it built.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
+    pub revision: Option<String>,
+    /// Its image, `<repository>:<tag>@<digest>`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
+    pub image: Option<String>,
+    /// Ports the image declares in its `ExposedPorts`, as the image config writes them
+    /// (`3000/tcp`, `53/udp`), sorted. Empty when it declares none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_EXPOSED_PORTS), inner(length(max = 32))))]
+    pub exposed_ports: Vec<String>,
 }
 
 /// A plan a run saved: the files its planner wrote, pushed as an image beside the `Build`'s images.
@@ -479,18 +522,6 @@ pub struct SavedPlan {
     /// The `ClusterBuilder` whose planner wrote it.
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
     pub builder: String,
-}
-
-/// How the source is reached.
-#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq)]
-#[cfg_attr(feature = "schema", derive(JsonSchema))]
-pub enum SourceMode {
-    /// Through a GitHub App installation.
-    GitHubApp,
-    /// Over plain Git.
-    PlainGit,
-    /// From an uploaded archive.
-    Archive,
 }
 
 /// The `reason` of a `Build` or `ClusterBuilder` condition, written as its name.

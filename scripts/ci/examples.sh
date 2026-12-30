@@ -64,10 +64,10 @@ kubectl() {
         *) cat >/dev/null ;;
       esac
       ;;
-    *'get build '*latestImage*)
+    *'get build '*lastSuccessfulRun*)
       case "$2/$5" in team-a/whoami|team-a/app) echo "registry/app:old@old" ;; esac
       ;;
-    *'get build '*lastBuildRunRef*) echo "$5-run" ;;
+    *'get build '*lastRun*) echo "$5-run" ;;
     *'get buildrun '*)
       local phase=Succeeded revision=$digest
       case "$2/$5" in

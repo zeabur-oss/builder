@@ -8,4 +8,4 @@ The ClusterRole `<release>-zeabur-builder-namespace` has the label `builder.zeab
 
 The controller can now only read Builds and ClusterBuilders, and it can no longer write ServiceAccount token Secrets.
 
-A build in a namespace without the RoleBinding now fails with the reason `NamespaceNotAllowed` instead of `InfraError`. With a Git Secret or an uploaded folder, the `SourceReady` condition of the Build has that reason. Apply the CRDs of this version before `helm upgrade`, as for every upgrade.
+A build in a namespace without the RoleBinding now fails with the reason `NamespaceNotAllowed` instead of `InfraError`. With a Git Secret, the `SourceReady` condition of the Build has that reason. Apply the CRDs of this version before `helm upgrade`, as for every upgrade.

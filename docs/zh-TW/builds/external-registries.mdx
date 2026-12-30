@@ -67,16 +67,16 @@ spec:
 
 ```sh
 kubectl -n team-a wait build/api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
   -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-如果指定的 Secret 不存在或未通過檢查，建置會等待。問題一直沒解決的話，第三個指令會逾時，最後一個指令會印出 `Pending RegistryCredentialsMissing`。如果 registry 在推送時拒絕認證，建置可能會以 `BuildFailed` 失敗。建置成功後，執行 `kubectl -n team-a get build api -o jsonpath='{.status.latestImage}'` 就會印出 `ghcr.io` 上的映像檔。
+如果指定的 Secret 不存在或未通過檢查，建置會等待。問題一直沒解決的話，第三個指令會逾時，最後一個指令會印出 `Pending RegistryCredentialsMissing`。如果 registry 在推送時拒絕認證，建置可能會以 `BuildFailed` 失敗。建置成功後，執行 `kubectl -n team-a get build api -o jsonpath='{.status.lastSuccessfulRun.image}'` 就會印出 `ghcr.io` 上的映像檔。
 
 ## 遇到問題
 

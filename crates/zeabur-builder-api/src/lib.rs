@@ -62,11 +62,6 @@ pub mod labels {
 
 /// Annotations people write to act on a `Build`, and that the controller writes for them.
 pub mod annotations {
-    /// On a `Build`: an `http` or `https` URL of the page that shows it, such as a dashboard's.
-    /// The commit statuses of its runs link to it as their details.
-    pub const DETAILS_URL: &str = "builder.zeabur.com/details-url";
-    /// Creation order among a Build's retained runs, to break ties in creation timestamps.
-    pub const RUN_SEQUENCE: &str = "builder.zeabur.com/run-sequence";
     /// On a Namespace: overrides the controller's limit of concurrent builds, and with it how many
     /// builds its buildkitd runs at once.
     pub const MAX_CONCURRENT_BUILDS: &str = "builder.zeabur.com/max-concurrent-builds";
@@ -76,10 +71,6 @@ pub mod annotations {
     pub const BUILD_MEMORY: &str = "builder.zeabur.com/build-memory";
     /// On a Job and Pod: the commit built.
     pub const REVISION: &str = "builder.zeabur.com/revision";
-    /// On a Job: the repository it pushes the image and the plan to.
-    pub const IMAGE: &str = "builder.zeabur.com/image";
-    /// On a Job: the digest of the saved plan it restores instead of running the planner.
-    pub const SAVED_PLAN: &str = "builder.zeabur.com/saved-plan";
     /// On a build Job's Pod: what its build container runs, a `BuildPlan` as JSON. The container
     /// reads it as a file: as an argument it can pass Linux's 128 KiB limit for one argument.
     pub const BUILD_PLAN: &str = "builder.zeabur.com/build-plan";

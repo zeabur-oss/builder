@@ -18,7 +18,6 @@ use kube_derive::KubeSchema;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::annotations;
 #[cfg(feature = "schema")]
 use crate::build::MAX_CONDITIONS;
 use crate::common::{Condition, is_default};
@@ -222,12 +221,11 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::build::MAX_SPEC_HASH)))]
     pub spec_hash: Option<String>,
-    /// The `ClusterBuilder` the Job built with, read from the Job when the run finishes.
+    /// The `ClusterBuilder` it builds with, set before the Job exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
     pub builder: Option<String>,
-    /// The repository the Job pushed the image and the plan to, read from the Job when the run
-    /// finishes.
+    /// The repository it pushes the image and the plan to, set before the Job exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
     pub image: Option<String>,
@@ -579,26 +577,14 @@ impl std::fmt::Display for Reason {
     }
 }
 
-/// Numeric controller sequence, absent on a run a person made.
-#[must_use]
-pub fn sequence(run: &BuildRun) -> Option<u64> {
-    run.metadata
-        .annotations
-        .as_ref()?
-        .get(annotations::RUN_SEQUENCE)?
-        .parse()
-        .ok()
-}
-
 /// Sort attempts of one Build from oldest to newest, regardless of completion.
 ///
-/// Compare creation time, numeric sequence and finally name.
-/// Missing or invalid numbers sort before present values.
+/// Creation times have whole seconds. The controller creates no run in the same second as another
+/// one of its `Build`, so the name decides only between runs that people create.
 #[must_use]
-pub fn creation_order(run: &BuildRun) -> (Option<Timestamp>, Option<u64>, Option<&str>) {
+pub fn creation_order(run: &BuildRun) -> (Option<Timestamp>, Option<&str>) {
     (
         run.metadata.creation_timestamp.as_ref().map(|t| t.0),
-        sequence(run),
         run.metadata.name.as_deref(),
     )
 }
@@ -640,43 +626,5 @@ mod tests {
             serde_json::to_value(&status).unwrap(),
             json!({"phase": "Unknown", "reason": "Unknown", "message": "kept"})
         );
-    }
-
-    #[test]
-    fn tied_creation_times_have_a_stable_order() {
-        let attempt = |name: &str, sequence: Option<&str>| {
-            let mut run = BuildRun::new(
-                name,
-                BuildRunSpec {
-                    build_ref: "api".to_owned(),
-                    revision: Some("abc".to_owned()),
-                    cache_policy: CachePolicy::Use,
-                    git_ref: None,
-                    trigger: None,
-                },
-            );
-            run.metadata.creation_timestamp = Some(
-                k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Timestamp::UNIX_EPOCH),
-            );
-            run.metadata.annotations = sequence
-                .map(|s| BTreeMap::from([(annotations::RUN_SEQUENCE.to_owned(), s.to_owned())]));
-            run
-        };
-        for (older, newer) in [
-            (attempt("a", None), attempt("z", None)),
-            (attempt("z", None), attempt("a", Some("9"))),
-            (attempt("z", Some("9")), attempt("a", Some("10"))),
-        ] {
-            for runs in [[&older, &newer], [&newer, &older]] {
-                assert_eq!(
-                    runs.into_iter()
-                        .max_by_key(|r| creation_order(r))
-                        .unwrap()
-                        .metadata
-                        .name,
-                    newer.metadata.name
-                );
-            }
-        }
     }
 }

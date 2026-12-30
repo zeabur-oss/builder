@@ -157,9 +157,9 @@ spec:
   builderRef: dockerfile
 EOF
   # The BuildRun does not exist yet: wait for the Build to name it, then for it to fail.
-  kubectl -n "$ns" wait build/whoami --timeout 120s --for 'jsonpath={.status.lastBuildRunRef}' ||
+  kubectl -n "$ns" wait build/whoami --timeout 120s --for 'jsonpath={.status.lastRun.name}' ||
     return 1
-  run=$(kubectl -n "$ns" get build/whoami -o jsonpath='{.status.lastBuildRunRef}') &&
+  run=$(kubectl -n "$ns" get build/whoami -o jsonpath='{.status.lastRun.name}') &&
     kubectl -n "$ns" wait "buildrun/$run" --timeout 300s --for 'jsonpath={.status.phase}=Failed' &&
     reason=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.reason}') &&
     message=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.message}') ||
@@ -219,7 +219,7 @@ if ! {
   TAG="$pushed" RBAC="$rbac" ./scripts/deploy-example.sh k3d-zeabur-builder \
     team-a/whoami team-a/hello-python team-b/whoami &&
     kubectl -n team-a wait build/whoami --timeout 60s \
-      --for 'jsonpath={.status.exposedPorts[0]}=80/tcp' &&
+      --for 'jsonpath={.status.lastSuccessfulRun.exposedPorts[0]}=80/tcp' &&
     kubectl -n team-a wait build/no-such-ref --timeout 120s \
       --for 'jsonpath={.status.conditions[?(@.type=="SourceReady")].reason}=RefNotFound' &&
     kubectl -n team-a wait buildrun -l builder.zeabur.com/build=no-such-dockerfile --timeout 600s \

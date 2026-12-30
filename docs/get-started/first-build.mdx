@@ -3,7 +3,7 @@ title: Create your first Build
 description: Create a Build that points to a Git repository, and view the build results and the latest successful image.
 ---
 
-Create a `Build` that points to a Git repository. The controller builds the new commit it finds at the tracked ref and records the latest successful image in `status.latestImage`.
+Create a `Build` that points to a Git repository. The controller builds the new commit it finds at the tracked ref and records the latest successful image in `status.lastSuccessfulRun.image`.
 
 <Steps>
 
@@ -27,7 +27,7 @@ EOF
 
 `kubectl` prints `build.builder.zeabur.com/whoami created`.
 
-This example omits `ref`, so it tracks the repository's default branch. Check `status.resolvedRef` for the branch the controller resolved.
+This example omits `ref`, so it tracks the repository's default branch. Check `status.source.ref` for the branch the controller resolved.
 
 `builderRef` supports these builders:
 
@@ -66,9 +66,9 @@ Wait for the first build to finish and check the result. This can take a few min
 
 ```sh
 kubectl -n team-a wait build/whoami \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build whoami \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
@@ -93,7 +93,7 @@ During the build, BuildKit pushes the image to the following path in the registr
 <registry.host>/<namespace>/<name>
 ```
 
-`status.latestImage` records the image in this format:
+`status.lastSuccessfulRun.image` records the image in this format:
 
 ```text
 <repository>:<tag>@<digest>
@@ -102,7 +102,7 @@ During the build, BuildKit pushes the image to the following path in the registr
 Print it:
 
 ```sh
-kubectl -n team-a get build whoami -o jsonpath='{.status.latestImage}{"\n"}'
+kubectl -n team-a get build whoami -o jsonpath='{.status.lastSuccessfulRun.image}{"\n"}'
 ```
 
 The output looks like `<registry.host>/team-a/whoami:main-1761058800-3e1a9c2@sha256:…`.

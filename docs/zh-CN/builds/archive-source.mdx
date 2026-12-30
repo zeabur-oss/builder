@@ -126,9 +126,11 @@ kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}
 kubectl -n zot port-forward svc/zot 5000:5000
 ```
 
-按上面的方式读取 `image` 和 `secret`，再用 Secret 的 `token` 字段向 `localhost:5000` 认证，并保留 TLS：
+按上面的步骤创建 BuildRun，再用 Secret 的 `token` 字段推送到 `localhost:5000`，并保留 TLS：
 
 ```sh
+image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
 token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
 printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > auth.json
 kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
@@ -140,7 +142,7 @@ oras push --registry-config auth.json --plain-http=false --ca-file ca.crt \
 
 ## 重新构建之前上传的内容
 
-将 BuildRun 的 `spec.revision` 设为归档文件的 manifest digest。最近一次上传的 digest 在 `Build.status.remoteRevision` 中。如果 registry 已经没有这份归档文件，本次构建会失败，原因为 `SourceFailed`。
+将 BuildRun 的 `spec.revision` 设为归档文件的 manifest digest。最近一次上传的 digest 在 `Build.status.source.revision` 中。如果 registry 已经没有这份归档文件，本次构建会失败，原因为 `SourceFailed`。
 
 修改 Build 的配置时，控制器会自动用最近一次上传的内容重新构建。
 
@@ -155,7 +157,7 @@ oras push --registry-config auth.json --plain-http=false --ca-file ca.crt \
 
 ## 确认结果
 
-`BuildRun.status.source.revision` 记录本次构建使用的 manifest digest。`Build.status.remoteRevision` 记录最近一次上传的 digest。`Build.status.latestRevision` 记录最新一次成功构建的版本。`status.resolvedRef` 保持为空。
+`BuildRun.status.source.revision` 记录本次构建使用的 manifest digest。`Build.status.source.revision` 记录最近一次上传的 digest。`Build.status.lastSuccessfulRun.revision` 记录最新一次成功构建的版本。`status.source.ref` 保持为空。
 
 镜像标签以 `archive` 作为分支名称，并使用 digest 开头的七个十六进制数字，例如：
 

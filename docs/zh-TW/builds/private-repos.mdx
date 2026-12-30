@@ -99,7 +99,13 @@ spec:
 
 </Steps>
 
-GitHub App 會提供短效 installation 權杖，讓 Job 以唯讀權限存取私有儲存庫。控制器會嘗試為每次建置的 commit 回報 commit status。想讓狀態的 **Details** 連結打開顯示這個 Build 的頁面（例如你的控制台），在 Build 加上註解 `builder.zeabur.com/details-url`，值設成該頁面的 `http` 或 `https` 網址。
+GitHub App 會提供短效 installation 權杖，讓 Job 以唯讀權限存取私有儲存庫。控制器會嘗試為每次建置的 commit 回報 commit status。想讓狀態的 **Details** 連結打開顯示這個 Build 的頁面（例如你的控制台），把 `commitStatus.targetURL` 設成該頁面的 `http` 或 `https` 網址。修改這個網址不會重新建置。
+
+```yaml
+      githubApp:
+        installationId: 12345678
+        commitStatus: {targetURL: https://dashboard.example.com/builds/private-api}
+```
 
 在 GitHub 收到結果前，`BuildRun.status.githubStatusPending` 會記下原本的儲存庫和安裝編號。即使超過歷史紀錄上限，控制器也會保留這次建置，重啟後繼續回報。若 GitHub 剛收到結果，控制器就停機，同一個狀態可能出現兩次。同一個 commit 以較新的建置為準。
 
@@ -177,9 +183,9 @@ spec:
 
 ```sh
 kubectl -n team-a wait build/private-api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build private-api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \

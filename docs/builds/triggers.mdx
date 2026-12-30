@@ -142,13 +142,13 @@ Wait for the first run as in [Create your first Build](../get-started/first-buil
 
 ```sh
 kubectl -n team-a wait build/api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
   -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-After a push, `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` shows when the webhook last woke the Build.
+After a push, `kubectl -n team-a get build api -o jsonpath='{.status.source.webhookTime}'` shows when the webhook last woke the Build.

@@ -8,12 +8,12 @@ cargo() {
   fi
 }
 
-# The last success stays in latestImage even when the next run fails.
+# The last success stays in lastSuccessfulRun even when the next run fails.
 # $1 = namespace, $2 = Build, $3 = BuildRun, or "" for the Build's newest, $4 = archive digest.
 build_result() {
   local run
   run=$3
-  [[ -n $run ]] || run=$(k -n "$1" get build "$2" -o jsonpath='{.status.lastBuildRunRef}') || return 1
+  [[ -n $run ]] || run=$(k -n "$1" get build "$2" -o jsonpath='{.status.lastRun.name}') || return 1
   [[ -n $run ]] || return 0
   k -n "$1" get buildrun "$run" --ignore-not-found -o json |
     jq -r --arg digest "$4" '

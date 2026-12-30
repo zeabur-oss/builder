@@ -513,12 +513,12 @@
             "type": "string"
           },
           {
-            "jsonPath": ".status.sourceMode",
+            "jsonPath": ".spec.source.type",
             "name": "Source",
             "type": "string"
           },
           {
-            "jsonPath": ".status.latestRevision",
+            "jsonPath": ".status.lastSuccessfulRun.revision",
             "name": "Revision",
             "type": "string"
           },
@@ -528,7 +528,7 @@
             "type": "string"
           },
           {
-            "jsonPath": ".status.latestImage",
+            "jsonPath": ".status.lastSuccessfulRun.image",
             "name": "Image",
             "priority": 1,
             "type": "string"
@@ -766,6 +766,23 @@
                             "description": "Reach the repository through an installation of the cluster's GitHub App, which a cluster\nadmin has allowed for this namespace.",
                             "nullable": true,
                             "properties": {
+                              "commitStatus": {
+                                "description": "The commit statuses that report the runs to GitHub.",
+                                "nullable": true,
+                                "properties": {
+                                  "targetURL": {
+                                    "description": "The page the statuses link to as their details, such as a dashboard's page of this\n`Build`.",
+                                    "maxLength": 2048,
+                                    "minLength": 1,
+                                    "pattern": "^https?://[^/]",
+                                    "type": "string"
+                                  }
+                                },
+                                "required": [
+                                  "targetURL"
+                                ],
+                                "type": "object"
+                              },
                               "installationId": {
                                 "description": "The installation's id, from `https://github.com/settings/installations/<id>`.",
                                 "format": "int64",
@@ -898,17 +915,8 @@
                 "description": "What the controller knows about a `Build`.",
                 "nullable": true,
                 "properties": {
-                  "baseImages": {
-                    "description": "Base images of the newest successful build, `name@sha256:…`.",
-                    "items": {
-                      "maxLength": 1024,
-                      "type": "string"
-                    },
-                    "maxItems": 10,
-                    "type": "array"
-                  },
                   "conditions": {
-                    "description": "`Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and\n`BuilderReady` as the causes. For the current settings, `Ready` follows the newest\nattempt in the same order as `lastBuildRunRef`. It is `Unknown` while that attempt is\nunfinished or absent, `True` on success and `False` on failure or cancellation.\n`Reconciling` names the newest unfinished attempt of these settings while any remain.\nIt is `False` once all finish and absent before the first attempt.\nA `Build` with no `observedGeneration` is a\nnew one, and its first status write marks that the controller has cleared its repositories.",
+                    "description": "`Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and\n`BuilderReady` as the causes. For the current settings, `Ready` follows the newest\nattempt by creation, the run in `lastRun` when that one has these settings. It is `Unknown`\nwhile that attempt is unfinished or absent, `True` on success and `False` on failure or\ncancellation. `Reconciling` names the newest unfinished attempt of these settings while any\nremain. It is `False` once all finish and absent before the first attempt.\nA `Build` with no `observedGeneration` is a\nnew one, and its first status write marks that the controller has cleared its repositories.",
                     "items": {
                       "description": "A status condition, as `metav1.Condition`.",
                       "properties": {
@@ -968,71 +976,70 @@
                     "maxItems": 8,
                     "type": "array"
                   },
-                  "exposedPorts": {
-                    "description": "Ports the newest successful build's image declares in its `ExposedPorts`, as the image\nconfig writes them (`3000/tcp`, `53/udp`), sorted. Empty when it declares none.",
-                    "items": {
-                      "maxLength": 32,
-                      "type": "string"
+                  "lastRun": {
+                    "description": "The newest `BuildRun`, whoever created it, finished or not. It stays here when that run is\ndeleted.",
+                    "nullable": true,
+                    "properties": {
+                      "name": {
+                        "description": "Its name.",
+                        "maxLength": 253,
+                        "type": "string"
+                      },
+                      "revision": {
+                        "description": "The commit or archive digest it builds, once it is known.",
+                        "maxLength": 71,
+                        "nullable": true,
+                        "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
+                        "type": "string"
+                      },
+                      "specHash": {
+                        "description": "The `specHash` of the last run that read the settings. Settings with another hash build\nthe revision again.",
+                        "maxLength": 64,
+                        "nullable": true,
+                        "type": "string"
+                      }
                     },
-                    "maxItems": 32,
-                    "type": "array"
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
                   },
-                  "lastBuildRunRef": {
-                    "description": "The newest `BuildRun` across all generations, including unfinished attempts. Compare\ncreation time, numeric run sequence and name in that order.\nMissing or invalid numbers sort before present values.",
-                    "maxLength": 253,
+                  "lastSuccessfulRun": {
+                    "description": "The newest successful `BuildRun` by creation, also after later failures. An older run that\nfinishes late does not replace it.",
                     "nullable": true,
-                    "type": "string"
-                  },
-                  "lastResolvedAt": {
-                    "description": "When the ref was last resolved.",
-                    "format": "date-time",
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "lastRunRevision": {
-                    "description": "The revision of the last `BuildRun` that built what the ref pointed at: one the controller\ncreated, or one without `spec.revision`. Deleting that run does not build the revision\nagain.",
-                    "maxLength": 71,
-                    "nullable": true,
-                    "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
-                    "type": "string"
-                  },
-                  "lastRunSequence": {
-                    "description": "The sequence of the last `BuildRun` recorded here. A run with a higher one was created but\nnot recorded yet. The next run takes the number after it, also when runs were deleted.",
-                    "format": "uint64",
-                    "minimum": 0.0,
-                    "nullable": true,
-                    "type": "integer"
-                  },
-                  "lastRunSpecHash": {
-                    "description": "The `specHash` of the newest `BuildRun`. Settings with another hash build the revision\nagain; deleting that run does not.",
-                    "maxLength": 64,
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "lastRunTime": {
-                    "description": "When the `BuildRun` of `lastRunRevision` was created.",
-                    "format": "date-time",
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "lastWebhookAt": {
-                    "description": "When a webhook last woke this `Build`; written by the receiver only. Later than\n`lastResolvedAt`: the ref is asked again.",
-                    "format": "date-time",
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "latestImage": {
-                    "description": "Its image, `<repository>:<tag>@<digest>`.",
-                    "maxLength": 1024,
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "latestRevision": {
-                    "description": "The commit or archive digest of the newest successful attempt by creation order across\nall generations. Later failures leave this revision and its image available for\nnotification.",
-                    "maxLength": 71,
-                    "nullable": true,
-                    "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
-                    "type": "string"
+                    "properties": {
+                      "exposedPorts": {
+                        "description": "Ports the image declares in its `ExposedPorts`, as the image config writes them\n(`3000/tcp`, `53/udp`), sorted. Empty when it declares none.",
+                        "items": {
+                          "maxLength": 32,
+                          "type": "string"
+                        },
+                        "maxItems": 32,
+                        "type": "array"
+                      },
+                      "image": {
+                        "description": "Its image, `<repository>:<tag>@<digest>`.",
+                        "maxLength": 1024,
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "name": {
+                        "description": "Its name.",
+                        "maxLength": 253,
+                        "type": "string"
+                      },
+                      "revision": {
+                        "description": "The commit or archive digest it built.",
+                        "maxLength": 71,
+                        "nullable": true,
+                        "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "name"
+                    ],
+                    "type": "object"
                   },
                   "observedGeneration": {
                     "description": "The generation last acted on.",
@@ -1061,28 +1068,58 @@
                     ],
                     "type": "object"
                   },
-                  "remoteRevision": {
-                    "description": "The commit the ref points at, or the archive's digest.",
-                    "maxLength": 71,
-                    "nullable": true,
-                    "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
-                    "type": "string"
-                  },
-                  "resolvedRef": {
-                    "description": "The full name of the ref `remoteRevision` came from, such as `refs/heads/master` when\n`ref` is `HEAD`.",
-                    "maxLength": 1024,
-                    "nullable": true,
-                    "type": "string"
-                  },
-                  "sourceMode": {
-                    "description": "How the source is reached.",
-                    "enum": [
-                      "GitHubApp",
-                      "PlainGit",
-                      "Archive"
-                    ],
-                    "nullable": true,
-                    "type": "string"
+                  "source": {
+                    "description": "What the source holds now, and what was built from it.",
+                    "properties": {
+                      "lastAttempt": {
+                        "description": "The last build of what the source held. A `BuildRun` that names a revision itself does not\ncount.",
+                        "nullable": true,
+                        "properties": {
+                          "revision": {
+                            "description": "The commit or the archive's digest.",
+                            "maxLength": 71,
+                            "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
+                            "type": "string"
+                          },
+                          "time": {
+                            "description": "When its `BuildRun` was created.",
+                            "format": "date-time",
+                            "nullable": true,
+                            "type": "string"
+                          }
+                        },
+                        "required": [
+                          "revision"
+                        ],
+                        "type": "object"
+                      },
+                      "ref": {
+                        "description": "The full name of the ref `revision` came from, such as `refs/heads/master` when the\n`Build` names `HEAD`.",
+                        "maxLength": 1024,
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "resolvedTime": {
+                        "description": "When the ref was last resolved.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "revision": {
+                        "description": "The commit the ref points at, or the digest of the archive uploaded last.",
+                        "maxLength": 71,
+                        "nullable": true,
+                        "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
+                        "type": "string"
+                      },
+                      "webhookTime": {
+                        "description": "When a webhook last woke this `Build`; written by the receiver only. Later than\n`resolvedTime`: the ref is asked again.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
+                      }
+                    },
+                    "type": "object"
                   }
                 },
                 "type": "object"
@@ -1249,7 +1286,7 @@
                     "type": "array"
                   },
                   "builder": {
-                    "description": "The `ClusterBuilder` the Job built with, read from the Job when the run finishes.",
+                    "description": "The `ClusterBuilder` it builds with, set before the Job exists.",
                     "maxLength": 253,
                     "nullable": true,
                     "type": "string"
@@ -1435,7 +1472,7 @@
                     "type": "object"
                   },
                   "image": {
-                    "description": "The repository the Job pushed the image and the plan to, read from the Job when the run\nfinishes.",
+                    "description": "The repository it pushes the image and the plan to, set before the Job exists.",
                     "maxLength": 1024,
                     "nullable": true,
                     "type": "string"

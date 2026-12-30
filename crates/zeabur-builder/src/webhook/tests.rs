@@ -120,7 +120,10 @@ fn world_with(max_body: usize, burst: u32, fails: Option<&'static str>) -> World
     let mut via_app = build("team-c", "via-app", "https://github.com/acme/api", "main");
     via_app.spec.triggers = TriggerSpec::default();
     if let SourceKind::Git { git } = &mut via_app.spec.source.kind {
-        git.github_app = Some(GitHubAppSource { installation_id: 7 });
+        git.github_app = Some(GitHubAppSource {
+            installation_id: 7,
+            commit_status: None,
+        });
     }
     let builds = [
         build("team-a", "api", "https://github.com/acme/api.git", "main"),

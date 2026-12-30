@@ -476,7 +476,6 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
         })
         .unwrap()
     };
-    let annotation = |job: &Job, key: &str| job.metadata.annotations.as_ref()?.get(key).cloned();
     let pod = |job: Job| job.spec.unwrap().template.spec.unwrap();
     let plan_of = |spec: &PodSpec| {
         spec.init_containers
@@ -501,11 +500,6 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
     };
 
     let fresh_job = job_with(None);
-    assert_eq!(
-        annotation(&fresh_job, annotations::IMAGE).as_deref(),
-        Some("registry.internal/team-a/api")
-    );
-    assert_eq!(annotation(&fresh_job, annotations::SAVED_PLAN), None);
     assert!(saves(&fresh_job));
     let fresh = pod(fresh_job);
     let planner = plan_of(&fresh);
@@ -514,10 +508,6 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
 
     let digest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let reused_job = job_with(Some(digest));
-    assert_eq!(
-        annotation(&reused_job, annotations::SAVED_PLAN).as_deref(),
-        Some(digest)
-    );
     assert!(!saves(&reused_job));
     let reused = pod(reused_job);
     let restore = plan_of(&reused);

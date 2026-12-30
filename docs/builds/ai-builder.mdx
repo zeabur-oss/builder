@@ -170,7 +170,7 @@ A model API that does not take a bearer token, such as Amazon Bedrock with AWS S
 To check the latest run's `status.plan`, get its name from the Build.
 
 ```sh
-run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastBuildRunRef}')
+run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.plan}'
 ```
 

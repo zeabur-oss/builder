@@ -126,9 +126,11 @@ Start port-forwarding:
 kubectl -n zot port-forward svc/zot 5000:5000
 ```
 
-Read `image` and `secret` as above, supply the Secret's key `token` for `localhost:5000`, and keep TLS enabled:
+Then create a BuildRun as above and push to `localhost:5000` with the Secret's key `token`. Keep TLS enabled:
 
 ```sh
+image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
 token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
 printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > auth.json
 kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
@@ -140,7 +142,7 @@ The `...` stands for the artifact type and source file arguments from the direct
 
 ## Build an earlier upload again
 
-Set `spec.revision` of a BuildRun to the archive's manifest digest. `Build.status.remoteRevision` holds the digest of the last upload. If the registry no longer has the archive, the run fails with `SourceFailed`.
+Set `spec.revision` of a BuildRun to the archive's manifest digest. `Build.status.source.revision` holds the digest of the last upload. If the registry no longer has the archive, the run fails with `SourceFailed`.
 
 When you change the Build's settings, the controller builds the last upload again by itself.
 
@@ -155,7 +157,7 @@ When you change the Build's settings, the controller builds the last upload agai
 
 ## Check the result
 
-`BuildRun.status.source.revision` records that run's manifest digest. `Build.status.remoteRevision` records the digest of the last upload. `Build.status.latestRevision` records the revision of the newest successful run. `status.resolvedRef` remains empty.
+`BuildRun.status.source.revision` records that run's manifest digest. `Build.status.source.revision` records the digest of the last upload. `Build.status.lastSuccessfulRun.revision` records the revision of the newest successful run. `status.source.ref` remains empty.
 
 Image tags use `archive` as the branch name and the first seven hexadecimal digits of the digest, for example:
 

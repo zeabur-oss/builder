@@ -53,7 +53,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference}
 pub use steps::REGISTRY_CA_ENV;
 use steps::{
     Arg, BUILD_PLAN_FILE, Buildkit, EnvValue, ModelToken, Mount, RunInputs, Step, StepResult,
-    Steps, WORKSPACE,
+    WORKSPACE,
 };
 use zeabur_builder_api::build::Build;
 use zeabur_builder_api::build_run::BuildRun;
@@ -241,7 +241,7 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         (labels::BUILDER.to_owned(), inputs.builder_name.to_owned()),
         (labels::MANAGED_BY.to_owned(), labels::MANAGER.to_owned()),
     ]);
-    let annotations = job_annotations(&steps);
+    let annotations = BTreeMap::from([(annotations::REVISION.to_owned(), steps.revision.clone())]);
 
     let resources = inputs.memory.requirements();
     let fetch = container("fetch", &steps.fetch, resources.clone());
@@ -306,19 +306,6 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         }),
         status: None,
     })
-}
-
-/// The Job's and Pod's annotations: the commit, and what the controller reads back when the run
-/// finishes (the repository and any saved plan the Job restores).
-fn job_annotations(steps: &Steps) -> BTreeMap<String, String> {
-    let mut found = BTreeMap::from([
-        (annotations::REVISION.to_owned(), steps.revision.clone()),
-        (annotations::IMAGE.to_owned(), steps.image.clone()),
-    ]);
-    if let Some(digest) = &steps.saved_plan {
-        found.insert(annotations::SAVED_PLAN.to_owned(), digest.clone());
-    }
-    found
 }
 
 /// A step as a hardened container. The kubelet expands `$(VAR)` in `command`, `args` and `env`,

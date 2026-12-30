@@ -142,13 +142,13 @@ spec:
 
 ```sh
 kubectl -n team-a wait build/api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
   -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-push 到儲存庫後，可以用 `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` 檢視 webhook 最後一次喚醒這個 Build 的時間。
+push 到儲存庫後，可以用 `kubectl -n team-a get build api -o jsonpath='{.status.source.webhookTime}'` 檢視 webhook 最後一次喚醒這個 Build 的時間。

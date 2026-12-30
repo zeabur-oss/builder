@@ -38,7 +38,7 @@
 //! [statuses]: https://docs.github.com/en/rest/commits/statuses#create-a-commit-status
 //! [permissions]: https://docs.github.com/en/rest/authentication/permissions-required-for-github-apps
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -48,7 +48,7 @@ use aws_lc_rs::signature::{RSA_PKCS1_SHA256, RsaKeyPair};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
-use http::{Method, Request, StatusCode, Uri, header};
+use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full, Limited};
 use jiff::Timestamp;
 use k8s_openapi::api::core::v1::{ConfigMap, Namespace, Secret};
@@ -56,8 +56,7 @@ use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use kube::Api;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use zeabur_builder_api::annotations;
-use zeabur_builder_api::build::ConditionReason;
+use zeabur_builder_api::build::{Build, ConditionReason};
 use zeabur_builder_api::build_run::{BuildRunStatus, Phase, Reason};
 use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::repo::RepoKey;
@@ -394,12 +393,10 @@ pub(crate) fn status_body<'a>(
     }
 }
 
-/// A `Build`'s [`annotations::DETAILS_URL`], when it is an absolute `http` or `https` URL.
-pub(crate) fn details_url(annotated: &BTreeMap<String, String>) -> Option<&str> {
-    let value = annotated.get(annotations::DETAILS_URL)?;
-    let uri = value.parse::<Uri>().ok()?;
-    let web = matches!(uri.scheme_str(), Some("http" | "https"));
-    (web && uri.authority().is_some()).then_some(value.as_str())
+/// The page the commit statuses of a `Build`'s runs link to.
+pub(crate) fn target_url(build: &Build) -> Option<&str> {
+    let status = build.spec.source.github_app()?.commit_status.as_ref()?;
+    Some(&status.target_url)
 }
 
 /// The description of a finished run's status: one short line. The tag and digest stay in the
@@ -1015,30 +1012,6 @@ mod tests {
             serde_json::to_value(&plain).unwrap(),
             json!({"state": "pending", "context": "zeabur-builder/a/b", "description": "Building"})
         );
-    }
-
-    fn annotated(value: &str) -> BTreeMap<String, String> {
-        BTreeMap::from([(annotations::DETAILS_URL.to_owned(), value.to_owned())])
-    }
-
-    #[test]
-    fn details_url_takes_only_web_urls() {
-        let page = "https://zeabur.example/projects/p/services/Deployment/newsletter?tab=builds";
-        assert_eq!(details_url(&annotated(page)), Some(page));
-        assert_eq!(
-            details_url(&annotated("http://zeabur.localhost/projects/p")),
-            Some("http://zeabur.localhost/projects/p")
-        );
-        for refused in [
-            "/projects/p",
-            "javascript:alert(1)",
-            "ftp://host/x",
-            "not a url",
-            "",
-        ] {
-            assert_eq!(details_url(&annotated(refused)), None, "{refused}");
-        }
-        assert_eq!(details_url(&BTreeMap::new()), None);
     }
 
     fn finished(phase: Phase, reason: Option<Reason>, step: Option<&str>) -> BuildRunStatus {
