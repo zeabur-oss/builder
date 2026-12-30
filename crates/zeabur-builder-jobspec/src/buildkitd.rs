@@ -13,6 +13,8 @@
 //!   would not do: project members create Pods with any label they like.
 //! - **Cache.** One volume per namespace, kept when the daemon scales to zero (`whenScaled:
 //!   Retain`) and deleted with the `StatefulSet` (`whenDeleted: Delete`).
+//! - **Room elsewhere.** A volume that only one node can use keeps the daemon there. [`room`] asks
+//!   the scheduler whether the daemon would start on another node with a new cache.
 //! - **Owner.** Every object names the build Namespace as its owner ([`owner`]), so Kubernetes
 //!   garbage collection deletes the daemon and its cache when the Namespace is deleted.
 //! - **Spec hash.** The `StatefulSet` carries the SHA-256 of its spec ([`annotations::SPEC_HASH`]),
@@ -35,8 +37,9 @@ use k8s_openapi::api::apps::v1::{
     StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
 };
 use k8s_openapi::api::core::v1::{
-    AppArmorProfile, Capabilities, ConfigMapVolumeSource, Container, ContainerPort, ExecAction,
-    KeyToPath, PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSpec, PodTemplateSpec, Probe,
+    Affinity, AppArmorProfile, Capabilities, ConfigMapVolumeSource, Container, ContainerPort,
+    ExecAction, KeyToPath, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm,
+    PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSpec, PodTemplateSpec, Probe,
     ResourceRequirements, SeccompProfile, SecretVolumeSource, SecurityContext, Service,
     ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
 };
@@ -58,6 +61,8 @@ use crate::Placement;
 pub const PORT: i32 = 1234;
 /// `app.kubernetes.io/name` of every buildkitd Pod, which the egress policy selects.
 pub const APP: &str = "buildkitd";
+/// `app.kubernetes.io/name` of the Pods that look for room on another node ([`room`]).
+pub const ROOM_APP: &str = "buildkit-room";
 const APP_LABEL: &str = "app.kubernetes.io/name";
 const SOCKET: &str = "unix:///run/buildkit/buildkitd.sock";
 /// The volume claim template of the cache.
@@ -334,7 +339,7 @@ pub fn daemon(inputs: &DaemonInputs<'_>) -> Daemon {
         }]),
         ..StatefulSetSpec::default()
     };
-    let hash = sha256(&serde_json::to_vec(&spec).unwrap_or_default());
+    let hash = spec_hash(&spec);
     // Outside the spec hash, so a new CA rolls the Pod and keeps the cache volume.
     if let (Some(ca), Some(template)) = (inputs.registry_ca, spec.template.metadata.as_mut()) {
         template.annotations = Some(BTreeMap::from([(
@@ -356,6 +361,121 @@ pub fn daemon(inputs: &DaemonInputs<'_>) -> Daemon {
         stateful_set,
         network_policy,
     }
+}
+
+fn spec_hash(spec: &StatefulSetSpec) -> String {
+    sha256(&serde_json::to_vec(spec).unwrap_or_default())
+}
+
+/// A `StatefulSet` that asks the scheduler whether the daemon would start on one of the nodes
+/// `elsewhere` with a new cache.
+///
+/// Its Pod has the daemon's requests, node selector, tolerations, runtime class and claim, and only
+/// sleeps. The scheduler gives a Pod its node after the Pod's volume is made, so a Pod with a node
+/// shows that the node has the room and the disk. It keeps the room until it is deleted.
+#[must_use]
+pub fn room(inputs: &DaemonInputs<'_>, elsewhere: NodeSelector) -> StatefulSet {
+    let mut set = daemon(inputs).stateful_set;
+    let name = daemon::room(inputs.namespace);
+    let relabel = |labels: Option<&mut BTreeMap<String, String>>| {
+        if let Some(labels) = labels {
+            labels.insert(APP_LABEL.to_owned(), ROOM_APP.to_owned());
+        }
+    };
+    relabel(set.metadata.labels.as_mut());
+    set.metadata.name = Some(name.clone());
+    if let Some(spec) = &mut set.spec {
+        spec.service_name = Some(name);
+        spec.replicas = Some(1);
+        relabel(spec.selector.match_labels.as_mut());
+        if let Some(meta) = &mut spec.template.metadata {
+            relabel(meta.labels.as_mut());
+            meta.annotations = None;
+        }
+        if let Some(pod) = &mut spec.template.spec {
+            pod.affinity = Some(Affinity {
+                node_affinity: Some(NodeAffinity {
+                    required_during_scheduling_ignored_during_execution: Some(elsewhere),
+                    ..NodeAffinity::default()
+                }),
+                ..Affinity::default()
+            });
+            pod.termination_grace_period_seconds = Some(1);
+            pod.volumes = None;
+            for container in &mut pod.containers {
+                *container = Container {
+                    name: container.name.clone(),
+                    image: container.image.take(),
+                    command: Some(["sleep", "infinity"].map(str::to_owned).to_vec()),
+                    resources: container.resources.take(),
+                    ..Container::default()
+                };
+            }
+        }
+        set.metadata.annotations = Some(BTreeMap::from([(
+            annotations::SPEC_HASH.to_owned(),
+            spec_hash(spec),
+        )]));
+    }
+    set
+}
+
+/// The nodes that `volume`, the node affinity of a volume, does not match. `None` when it matches
+/// no node, or has an operator without an opposite.
+///
+/// The terms of a node selector are alternatives and the requirements of a term hold together, so
+/// the opposite takes one requirement of every term and turns it around.
+#[must_use]
+pub fn outside(volume: &NodeSelector) -> Option<NodeSelector> {
+    let opposite = |requirement: &NodeSelectorRequirement| {
+        let operator = match requirement.operator.as_str() {
+            "In" => "NotIn",
+            "NotIn" => "In",
+            "Exists" => "DoesNotExist",
+            "DoesNotExist" => "Exists",
+            _ => return None,
+        };
+        Some(NodeSelectorRequirement {
+            operator: operator.to_owned(),
+            ..requirement.clone()
+        })
+    };
+    let mut outside = vec![NodeSelectorTerm::default()];
+    let mut matches_some = false;
+    for term in &volume.node_selector_terms {
+        let expressions = term.match_expressions.iter().flatten();
+        let fields = term.match_fields.iter().flatten();
+        let mut turned = Vec::new();
+        for (requirement, is_field) in expressions
+            .map(|r| (r, false))
+            .chain(fields.map(|r| (r, true)))
+        {
+            turned.push((opposite(requirement)?, is_field));
+        }
+        // A term without requirements matches no node.
+        if turned.is_empty() {
+            continue;
+        }
+        matches_some = true;
+        outside = outside
+            .iter()
+            .flat_map(|kept| {
+                turned.iter().map(|(requirement, is_field)| {
+                    let mut term = kept.clone();
+                    let list = if *is_field {
+                        &mut term.match_fields
+                    } else {
+                        &mut term.match_expressions
+                    };
+                    list.get_or_insert_default().push(requirement.clone());
+                    term
+                })
+            })
+            .collect();
+    }
+    matches_some.then_some(NodeSelector {
+        node_selector_terms: outside,
+    })
 }
 
 /// Admits Pods of `namespace` on [`PORT`]; every other ingress is dropped once a policy selects
@@ -718,6 +838,121 @@ mod tests {
         let pod = set.template.spec.unwrap();
         assert_eq!(pod.runtime_class_name.as_deref(), Some("kata"));
         assert_eq!(pod.host_users, Some(false));
+    }
+
+    #[test]
+    fn the_room_is_what_the_daemon_needs_on_another_node() {
+        let resources = Resources {
+            memory_request: Some("512Mi".to_owned()),
+            ..Resources::default()
+        };
+        let placement = crate::tests::build_node();
+        let mut inputs = inputs(&resources);
+        inputs.placement = &placement;
+        inputs.runtime_class = Some("kata");
+        inputs.storage_class = Some("local-path");
+        inputs.registry_ca = Some("ca");
+        let elsewhere = selector(vec![term(vec![requirement("host", "NotIn", &["a"])])]);
+        let daemon = daemon(&inputs).stateful_set;
+        let room = room(&inputs, elsewhere.clone());
+        assert_eq!(
+            room.metadata.owner_references,
+            daemon.metadata.owner_references
+        );
+        let (room, daemon) = (room.spec.unwrap(), daemon.spec.unwrap());
+        // The scheduler and the policy of the chart look at these.
+        assert_eq!(room.volume_claim_templates, daemon.volume_claim_templates);
+        assert_eq!(
+            room.persistent_volume_claim_retention_policy,
+            daemon.persistent_volume_claim_retention_policy
+        );
+        assert_ne!(room.selector, daemon.selector);
+        assert_eq!(
+            room.selector.match_labels.as_ref().unwrap()[APP_LABEL],
+            room.template.metadata.unwrap().labels.unwrap()[APP_LABEL]
+        );
+        let (room, daemon) = (room.template.spec.unwrap(), daemon.template.spec.unwrap());
+        assert_eq!(room.node_selector, daemon.node_selector);
+        assert_eq!(room.tolerations, daemon.tolerations);
+        assert_eq!(room.runtime_class_name, daemon.runtime_class_name);
+        assert_eq!(room.host_users, Some(false));
+        assert_eq!(room.automount_service_account_token, Some(false));
+        assert_eq!(room.containers[0].image, daemon.containers[0].image);
+        assert_eq!(room.containers[0].resources, daemon.containers[0].resources);
+        assert_eq!(room.containers[0].security_context, None);
+        assert_eq!(
+            room.affinity
+                .unwrap()
+                .node_affinity
+                .unwrap()
+                .required_during_scheduling_ignored_during_execution,
+            Some(elsewhere)
+        );
+    }
+
+    fn requirement(key: &str, operator: &str, values: &[&str]) -> NodeSelectorRequirement {
+        NodeSelectorRequirement {
+            key: key.to_owned(),
+            operator: operator.to_owned(),
+            values: (!values.is_empty()).then(|| values.iter().map(|v| (*v).to_owned()).collect()),
+        }
+    }
+
+    fn term(expressions: Vec<NodeSelectorRequirement>) -> NodeSelectorTerm {
+        NodeSelectorTerm {
+            match_expressions: Some(expressions),
+            match_fields: None,
+        }
+    }
+
+    fn selector(node_selector_terms: Vec<NodeSelectorTerm>) -> NodeSelector {
+        NodeSelector {
+            node_selector_terms,
+        }
+    }
+
+    #[test]
+    fn outside_is_every_node_the_volume_does_not_match() {
+        let host = |operator| requirement("kubernetes.io/hostname", operator, &["a"]);
+        let zone = |operator| requirement("zone", operator, &["z"]);
+        for (volume, want) in [
+            // local-path and local volumes.
+            (
+                vec![term(vec![host("In")])],
+                Some(vec![term(vec![host("NotIn")])]),
+            ),
+            (
+                vec![term(vec![host("In"), zone("In")])],
+                Some(vec![term(vec![host("NotIn")]), term(vec![zone("NotIn")])]),
+            ),
+            (
+                vec![term(vec![host("In")]), term(vec![zone("In")])],
+                Some(vec![term(vec![host("NotIn"), zone("NotIn")])]),
+            ),
+            (
+                vec![
+                    term(vec![requirement("local", "Exists", &[])]),
+                    term(vec![]),
+                ],
+                Some(vec![term(vec![requirement("local", "DoesNotExist", &[])])]),
+            ),
+            (vec![term(vec![requirement("disks", "Gt", &["1"])])], None),
+            (vec![term(vec![])], None),
+            (vec![], None),
+        ] {
+            assert_eq!(
+                outside(&selector(volume.clone())),
+                want.map(selector),
+                "{volume:?}"
+            );
+        }
+        let by_name = |operator| {
+            selector(vec![NodeSelectorTerm {
+                match_expressions: None,
+                match_fields: Some(vec![requirement("metadata.name", operator, &["a"])]),
+            }])
+        };
+        assert_eq!(outside(&by_name("In")), Some(by_name("NotIn")));
     }
 
     #[test]

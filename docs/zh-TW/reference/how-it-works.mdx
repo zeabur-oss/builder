@@ -77,6 +77,14 @@ buildkitd 閒置 10 分鐘後，控制器會再確認一次，沒有建置在用
 
 同時能跑幾個建置，由 `maxConcurrentBuilds` 決定。名額空出來時，由最久沒輪到的 Namespace 先用，從它最早的建置開始。如果叢集的記憶體或 CPU 不夠開 buildkitd，建置會顯示 `InsufficientResources` 並等待，其他建置可以先開始。等 buildkitd 的 Pod 排進節點後，這個建置會回到原本的順位排隊。
 
+### 存放快取的節點滿了
+
+如果儲存空間只屬於一個節點（例如 K3s 的 `local-path`），快取就會把 buildkitd 綁在那個節點上。當 buildkitd 在那裡等了 2 分鐘還無法啟動，而另一個可以跑建置的節點有空間時，控制器會刪掉快取，讓 buildkitd 改到那個節點啟動。這次建置會有一筆 `BuildMoved` 事件，並從空的快取開始，所以比平常久。如果所有節點都沒有空間，建置會繼續等，快取也會保留。
+
+控制器會在自己的 Namespace 建立名為 `buildkit-room-<hash>` 的 StatefulSet，看看別的節點放不放得下 buildkitd。它的資源請求、節點選擇器和容忍度都和 buildkitd 相同，並使用新的磁碟區，Pod 只會休眠。排程器替它找到節點，就表示 buildkitd 可以在那裡啟動。buildkitd 搬過去之後，或不再有建置等待空間時，控制器就會刪掉這個 StatefulSet。
+
+`kubectl get buildruns -o wide` 會列出每次建置所在的節點。如果同一個 Namespace 的上一次建置在別的節點，`status.movedFrom` 會寫出那個節點。
+
 ## 建置權限與隔離
 
 每次建置都有一個 Job。Job 會執行 `buildctl`，不需要特權。
@@ -91,7 +99,7 @@ Zeabur Builder 使用 `Build`、`BuildRun` 與 `ClusterBuilder` 三種自訂資�
 
 `Build` 用來指定 Git 儲存庫與建置器。控制器每次嘗試建置時都會建立一個 `BuildRun`，記錄這次建置的狀態與結果。
 
-每次建置能用的資源和同時建置數，來自 chart 的 `buildkitd.resources` 和 `maxConcurrentBuilds`。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。執行以下指令查看目前的設定值：
+每次建置能用的資源和同時建置數，來自 chart 的 `buildkitd.resources` 和 `maxConcurrentBuilds`。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。預設每次建置請求 100m CPU 和 512 MiB 記憶體，最多能用 1 個 CPU 和 1 GiB。執行以下指令查看目前的設定值：
 
 ```sh
 helm -n builder-system get values builder --all

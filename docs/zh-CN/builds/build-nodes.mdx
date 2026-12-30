@@ -47,6 +47,8 @@ builds:
 
 所以空闲之后，每个 Namespace 的第一次构建都从空的缓存开始。修改缓存大小（`buildkitd.cacheSize`）、存储类（`buildkitd.storageClass`）、Namespace 的构建资源上限，或升级的 Zeabur Builder 版本改动了 buildkitd 时，也是这样。一直在构建的 Namespace 会使用旧设置，空闲之后才更换。
 
+把标签移到另一个节点，或构建节点没有空间时，构建会改到符合设置且有空间的节点，但[不会带走缓存](../reference/how-it-works.mdx#存放缓存的节点满了)。如果唯一的构建节点停机，构建会等到它恢复。
+
 ## 确认构建在哪里运行
 
 开始一次构建，再列出这个 Namespace 的 buildkitd、构建 Pod 和所在节点：

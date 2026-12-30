@@ -58,6 +58,12 @@ pub const MAX_STEP_TEXT: usize = 120;
         json_path = ".status.conditions[?(@.type==\"Ready\")].status",
         priority = 1
     ),
+    printcolumn(
+        name = "Node",
+        type_ = "string",
+        json_path = ".status.node",
+        priority = 1
+    ),
     printcolumn(name = "Started", type_ = "date", json_path = ".status.startTime"),
     printcolumn(
         name = "Finished",
@@ -205,6 +211,16 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
     pub buildkitd_instance: Option<String>,
+    /// The node of that Pod, which runs the build.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
+    pub node: Option<String>,
+    /// The node that ran the namespace's build before this one, when it was another. buildkitd
+    /// moved, and if its cache volume cannot be used on both nodes, this build started without a
+    /// cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
+    pub moved_from: Option<String>,
     /// The pushed manifest's digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 71), regex(pattern = DIGEST_PATTERN)))]
@@ -397,7 +413,9 @@ pub enum Reason {
     /// The `Build`'s previous run has not stopped yet.
     PreviousRunRunning,
     /// The cluster has no free memory or CPU for the namespace's buildkitd. Other builds start
-    /// meanwhile, and the controller scales an idle buildkitd of another namespace to zero.
+    /// meanwhile, and the controller scales an idle buildkitd of another namespace to zero. If only
+    /// the volume with the cache keeps buildkitd from a node with room, it moves there without the
+    /// cache.
     InsufficientResources,
     /// The namespace's buildkitd is starting, from zero replicas or after a restart.
     BuildkitdStarting,

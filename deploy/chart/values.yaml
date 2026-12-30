@@ -118,7 +118,9 @@ buildkitd:
     - 192.168.0.0/16
   # What one build may use on its namespace's buildkitd.
   resources:
-    requests: {cpu: 100m, memory: 256Mi}
+    # memory: a node with less free takes no build. It is half the limit, so a build may still use more
+    # than its node has.
+    requests: {cpu: 100m, memory: 512Mi}
     limits: {cpu: "1", memory: 1Gi}
     # The most one build may get, whatever a Namespace annotation asks. Unset: no ceiling. A
     # build over it runs with the ceiling, and its BuildRun gets a BuildLimited Event.

@@ -40,6 +40,11 @@ rules:
   - apiGroups: [""]
     resources: [serviceaccounts]
     verbs: [get]
+  # The nodes on which the volume of a build cache can be used. get alone: a PersistentVolume is
+  # named by the claim, which the controller reads in its own namespace.
+  - apiGroups: [""]
+    resources: [persistentvolumes]
+    verbs: [get]
   - apiGroups: [events.k8s.io]
     resources: [events]
     verbs: [create, patch]
@@ -117,6 +122,10 @@ rules:
   - apiGroups: [""]
     resources: [services]
     verbs: [get, create, patch]
+  # The volume of a build cache.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get]
   # The Warning events of a buildkitd Pod that does not start, and of its cache claim.
   - apiGroups: [""]
     resources: [events]

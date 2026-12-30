@@ -77,6 +77,14 @@ While a build waits for buildkitd to start, its message gives the cause, such as
 
 `maxConcurrentBuilds` limits how many builds run at once. Namespaces take turns, and each starts its oldest build first. If the cluster has no memory or CPU for a build's buildkitd, the build waits with `InsufficientResources`, and other builds can start in the meantime. Once the buildkitd Pod is scheduled, the build takes its place in the queue again.
 
+### When the node with the cache is full
+
+With storage that belongs to one node, such as K3s's `local-path`, the cache ties buildkitd to that node. If buildkitd can't start there for 2 minutes and another node that may run builds has room, the controller deletes the cache and buildkitd starts on that node. The build gets a `BuildMoved` event and starts with an empty cache, so it takes longer than usual. If no node has room, the build waits and the cache stays.
+
+To find out, the controller creates a StatefulSet named `buildkit-room-<hash>` in its own Namespace, with the same requests, node selector and tolerations as buildkitd and a new volume. Its Pod only sleeps. If the scheduler gives it a node, buildkitd can start there. The controller deletes it when buildkitd moves or no build waits for room any more.
+
+`kubectl get buildruns -o wide` shows the node of each build. If the Namespace's build before it ran on another node, `status.movedFrom` names that node.
+
 ## Build permissions and isolation
 
 Each build has one Job. The Job runs `buildctl` and doesn't need privileges.
@@ -91,7 +99,7 @@ Zeabur Builder uses three custom resources: `Build`, `BuildRun`, and `ClusterBui
 
 `Build` specifies the Git repository and builder. The controller creates a `BuildRun` for each build attempt to record the build's status and results.
 
-The resources and the number of builds come from the chart values `buildkitd.resources` and `maxConcurrentBuilds`. buildkitd's container asks for the resources of one build times the Namespace's concurrent builds. To see the values in use, run:
+The resources and the number of builds come from the chart values `buildkitd.resources` and `maxConcurrentBuilds`. buildkitd's container asks for the resources of one build times the Namespace's concurrent builds. By default one build requests 100m CPU and 512 MiB of memory, and may use 1 CPU and 1 GiB. To see the values in use, run:
 
 ```sh
 helm -n builder-system get values builder --all

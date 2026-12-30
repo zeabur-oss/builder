@@ -7,7 +7,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
+use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, PodCondition, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::ResourceExt;
 use serde::Serialize;
@@ -887,17 +887,47 @@ pub(crate) fn admission(
 
 /// Why the scheduler finds no node for the daemon's Pod, if it finds none.
 pub(crate) fn unschedulable(pod: &Pod) -> Option<String> {
-    pod.status
-        .as_ref()?
-        .conditions
-        .iter()
-        .flatten()
-        .find(|c| {
-            c.type_ == "PodScheduled"
-                && c.status == "False"
-                && c.reason.as_deref() == Some("Unschedulable")
+    condition_unschedulable(pod).map(|c| c.message.clone().unwrap_or_default())
+}
+
+fn condition_unschedulable(pod: &Pod) -> Option<&PodCondition> {
+    pod.status.as_ref()?.conditions.iter().flatten().find(|c| {
+        c.type_ == "PodScheduled"
+            && c.status == "False"
+            && c.reason.as_deref() == Some("Unschedulable")
+    })
+}
+
+/// Since when the scheduler finds no node for the daemon's Pod.
+pub(crate) fn unschedulable_since(pod: &Pod) -> Option<Timestamp> {
+    condition_unschedulable(pod)?
+        .last_transition_time
+        .as_ref()
+        .map(|t| t.0)
+}
+
+/// Whether a build of `runs` has a Job that has not ended.
+pub(crate) fn any_builds(runs: &[BuildRun]) -> bool {
+    runs.iter().any(|run| {
+        !is_finished(phase(run)) && run.status.as_ref().is_some_and(|s| s.job_ref.is_some())
+    })
+}
+
+/// The node of the namespace's last build before `run`, unless it is `node`.
+pub(crate) fn moved_from<'a>(
+    runs: impl Iterator<Item = &'a BuildRun>,
+    run: &BuildRun,
+    node: &str,
+) -> Option<String> {
+    runs.filter(|r| r.metadata.namespace == run.metadata.namespace && !same(r, run))
+        .filter_map(|r| {
+            let status = r.status.as_ref()?;
+            Some((status.start_time?, status.node.as_ref()?))
         })
-        .map(|c| c.message.clone().unwrap_or_default())
+        .max()
+        .map(|(_, last)| last)
+        .filter(|last| *last != node)
+        .cloned()
 }
 
 /// Since when the daemon's Pod has not been ready: the last transition of its `Ready` condition,

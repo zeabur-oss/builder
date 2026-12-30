@@ -1918,16 +1918,28 @@ async fn daemon_for(
 ) -> Result<Result<daemon::Woken, Action>, ControllerError> {
     let namespace = run.namespace().unwrap_or_default();
     let registry_ca = current_ca(ctx)?;
-    let wake = daemon::wake(
+    let wake = Box::pin(daemon::wake(
         &ctx.client,
         &ctx.settings.daemon,
         &namespace,
         limits,
         registry_ca.as_deref(),
-    );
+    ));
     let action = match wake.await {
         Ok(daemon::Wake::Ready(woken)) => return Ok(Ok(woken)),
         Ok(daemon::Wake::Starting(message)) => {
+            pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
+        }
+        Ok(daemon::Wake::Moved(message)) => {
+            record(
+                ctx,
+                &run.object_ref(&()),
+                EventType::Normal,
+                "BuildMoved",
+                "Build",
+                &message,
+            )
+            .await;
             pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
         }
         Ok(daemon::Wake::NotReady { pod, since, cause }) => {
@@ -2007,7 +2019,7 @@ async fn start(
     let settings = &ctx.settings;
     let limits = namespace_limits(ctx, &namespace).await?;
     if decide::waits_for_room(run)
-        && let Err(action) = daemon_for(ctx, run, status.clone(), &limits).await?
+        && let Err(action) = Box::pin(daemon_for(ctx, run, status.clone(), &limits)).await?
     {
         // The daemon still has no room, or has just got it.
         return Ok(action);
@@ -2018,7 +2030,7 @@ async fn start(
             return pending(ctx, run, status, reason, message).await;
         }
     };
-    let woken = match daemon_for(ctx, run, status.clone(), &limits).await? {
+    let woken = match Box::pin(daemon_for(ctx, run, status.clone(), &limits)).await? {
         Ok(woken) => woken,
         Err(action) => return Ok(action),
     };
@@ -2059,6 +2071,9 @@ async fn start(
     });
     status.builder = Some(build.spec.builder_ref.clone());
     status.image = Some(image.clone());
+    status.moved_from =
+        decide::moved_from(ctx.runs.state().iter().map(AsRef::as_ref), run, &woken.node);
+    status.node = Some(woken.node);
     status.plan_source = saved_plan.is_some().then_some(PlanSource::Saved);
     status.plan_digest = saved_plan;
     if let Err(message) = launch(ctx, run, status, job, &woken.pod, tags).await? {

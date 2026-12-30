@@ -2,7 +2,7 @@
 # The chart from this checkout on k3s, with the images built here: a Dockerfile build in two
 # namespaces and a Railpack build, the ClusterBuilders' status, the two failures the samples make
 # on purpose, the isolation between the namespaces and the admission policy, an uploaded archive,
-# a rotation of the registry's CA, after the controller's tests that need a kube-apiserver. It creates the k3d
+# a rotation of the registry's CA, a build that moves to a second node, after the controller's tests that need a kube-apiserver. It creates the k3d
 # cluster `zeabur-builder` with a k3d registry, pushes the images there and deletes the cluster when it ends;
 # set ZEABUR_CI_KEEP=1 to keep it.
 # K3S_IMAGE picks the k3s release. K3D_REGISTRY_CONFIG passes a registries.yaml to k3d, such as
@@ -35,8 +35,10 @@ start_cluster() {
   local registry=()
   [[ -z "${K3D_REGISTRY_CONFIG:-}" ]] || registry=(--registry-config "$K3D_REGISTRY_CONFIG")
   # The registry the images are pushed to (scripts/push-images.sh), as zeabur-builder-registry.
-  k3d cluster create zeabur-builder --image "$k3s_image" --no-lb --wait --timeout 300s \
+  k3d cluster create zeabur-builder --image "$k3s_image" --agents 1 --no-lb --wait --timeout 300s \
     --registry-create zeabur-builder-registry "${registry[@]}"
+  # One node builds until scripts/example-move.sh needs the second.
+  kubectl cordon k3d-zeabur-builder-agent-0
 }
 
 # Keeps the log of every Pod outside kube-system that ends, in $artifacts/pods/, while the job
@@ -229,6 +231,7 @@ if ! {
     ./scripts/example-archive.sh k3d-zeabur-builder &&
     ./scripts/example-registry-ca.sh k3d-zeabur-builder &&
     ./scripts/example-cache-size.sh k3d-zeabur-builder &&
+    ./scripts/example-move.sh k3d-zeabur-builder &&
     { [[ $rbac != namespaced ]] || unbound_namespace; }
 }; then
   cluster_failure_context
