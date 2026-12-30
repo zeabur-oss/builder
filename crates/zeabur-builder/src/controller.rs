@@ -21,13 +21,10 @@
 //! revision, and it gets no webhook or commit status. The Job fetches it
 //! ([`zeabur_builder_jobspec`]).
 //!
-//! Each run gets a token for its own repositories only
-//! ([`crate::registry`]), and a run that waits for its archive gets one to upload it with. Before
-//! either token is signed, the repository it pushes to is recorded ([`crate::record`]). The
-//! recorded repositories of a deleted `Build` are deleted on its delete event and by a sweep of the
-//! records at start and every [`SWEEP`], so a namespace never waits for the controller to go. A new
-//! `Build` first deletes what an earlier `Build` of its name, one of another UID, left, before any
-//! token names those repositories.
+//! Each run gets a token for its own repositories only ([`crate::registry`]), and a run that waits
+//! for its archive gets one to upload it with. Before either token is signed, the `Build` gets
+//! [`FINALIZER`]: once deleted, it stays until its builds have stopped and its repositories are
+//! deleted. A namespace waits for that too.
 //!
 //! One replica runs, and the Deployment stops it before it starts the next (`Recreate`). While a
 //! node is unreachable, two can run for a short time. A `BuildRun` name is a function of its
