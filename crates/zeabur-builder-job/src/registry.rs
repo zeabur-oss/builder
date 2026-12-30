@@ -21,7 +21,6 @@
 use std::collections::BTreeMap;
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::time::Duration;
 
 use backon::{ConstantBuilder, Retryable as _};
@@ -31,12 +30,6 @@ use bytes::Bytes;
 use http::{HeaderValue, Method, Request, Response, StatusCode, header};
 use http_body_util::{BodyExt as _, Full};
 use hyper::body::Incoming;
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject as _;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 use zeabur_builder_core::archive::{
@@ -44,6 +37,7 @@ use zeabur_builder_core::archive::{
     MAX_MANIFEST_BYTES,
 };
 use zeabur_builder_core::result::{MAX_EXPOSED_PORTS, is_digest};
+use zeabur_builder_http::HttpClient;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 /// A network policy can admit a new Pod some seconds after it starts, and refuse it until then.
@@ -55,17 +49,11 @@ const MAX_CONFIG_BYTES: u64 = 4 << 20;
 const MANIFEST_ACCEPT: &str = "application/vnd.oci.image.manifest.v1+json, application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json";
 const USER_AGENT: &str = concat!("zeabur-builder-job/", env!("CARGO_PKG_VERSION"));
 
-type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
-
 /// Why a registry call failed. The controller shows the message as the run's message.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum RegistryError {
-    #[error("cannot read the registry CA: {0}")]
-    ReadCa(#[source] rustls::pki_types::pem::Error),
-    #[error("cannot use the registry CA: {0}")]
-    UseCa(#[source] rustls::Error),
-    #[error("cannot set up TLS: {0}")]
-    Tls(#[source] rustls::Error),
+    #[error(transparent)]
+    Client(#[from] zeabur_builder_http::ClientError),
     #[error("cannot read the Docker config: {0}")]
     DockerConfig(#[source] serde_json::Error),
     #[error("`{0}` is not <host>/<name>")]
@@ -140,33 +128,9 @@ pub(crate) enum RegistryError {
 
 /// A client that trusts the system's CAs and `ca`, a PEM bundle.
 pub(crate) fn client(ca: Option<&str>) -> Result<HttpClient, RegistryError> {
-    let mut roots = rustls::RootCertStore::empty();
-    for cert in rustls_native_certs::load_native_certs().certs {
-        // A system certificate rustls cannot parse is skipped, as the controller does not need it.
-        drop(roots.add(cert));
-    }
-    if let Some(ca) = ca {
-        for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-            let cert = cert.map_err(RegistryError::ReadCa)?;
-            roots.add(cert).map_err(RegistryError::UseCa)?;
-        }
-    }
-    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(RegistryError::Tls)?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
+    let mut http = zeabur_builder_http::connector();
     http.set_connect_timeout(Some(CONNECT_TIMEOUT));
-    let https = HttpsConnectorBuilder::new()
-        .with_tls_config(config)
-        .https_or_http()
-        .enable_http1()
-        .wrap_connector(http);
-    Ok(Client::builder(TokioExecutor::new()).build(https))
+    Ok(zeabur_builder_http::client(http, ca)?)
 }
 
 #[derive(Deserialize)]
@@ -849,6 +813,7 @@ async fn read_limited(response: Response<Incoming>, limit: u64) -> Result<Bytes,
 mod tests {
     use std::convert::Infallible;
     use std::net::SocketAddr;
+    use std::sync::Arc;
 
     use http_body_util::Full;
     use hyper::service::service_fn;

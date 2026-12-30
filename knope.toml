@@ -7,6 +7,7 @@ versioned_files = [
   { path = "Cargo.lock", dependency = "zeabur-builder-agent" },
   { path = "Cargo.lock", dependency = "zeabur-builder-api" },
   { path = "Cargo.lock", dependency = "zeabur-builder-core" },
+  { path = "Cargo.lock", dependency = "zeabur-builder-http" },
   { path = "Cargo.lock", dependency = "zeabur-builder-job" },
   { path = "Cargo.lock", dependency = "zeabur-builder-jobspec" },
   { path = "deploy/chart/Chart.yaml", regex = '(?m)^version: (?<version>\S+)$' },

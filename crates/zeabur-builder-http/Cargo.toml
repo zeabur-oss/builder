@@ -1,0 +1,27 @@
+[package]
+name = "zeabur-builder-http"
+description = "Zeabur Builder: the TLS trust and HTTP client of the controller, the agent and the build Job"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+repository = "https://github.com/zeabur-oss/builder"
+readme = false
+keywords = ["kubernetes", "buildkit"]
+categories = ["development-tools::build-utils"]
+
+[lints]
+workspace = true
+
+[dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper-rustls.workspace = true
+hyper-util.workspace = true
+rustls.workspace = true
+rustls-native-certs.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+rcgen.workspace = true

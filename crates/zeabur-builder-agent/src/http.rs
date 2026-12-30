@@ -1,21 +1,14 @@
-//! The HTTP client Rig sends model requests through: hyper with rustls on aws-lc-rs and the
-//! system's CA bundle, as the rest of Builder uses. Rig's bundled client would add reqwest and
-//! `webpki-root-certs`, which the dependency policy bans.
-
-use std::sync::Arc;
+//! The HTTP client Rig sends model requests through: [`zeabur_builder_http`], as the rest of
+//! Builder uses. Rig's bundled client would add reqwest and `webpki-root-certs`, which the
+//! dependency policy bans.
 
 use bytes::Bytes;
 use futures_util::StreamExt as _;
 use http_body_util::{BodyExt as _, Full, LengthLimitError, Limited};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::HttpConnector;
-use hyper_util::rt::TokioExecutor;
 use rig_core::http_client::{
     BoxError, BoxedStream, Error, HttpClientExt, LazyBody, MultipartForm, Request, Response,
     Result, StreamingResponse,
 };
-use rustls::ClientConfig;
 
 /// The largest response body read whole: a model reply or an error.
 const MAX_BODY: usize = 16 << 20;
@@ -23,13 +16,8 @@ const MAX_BODY: usize = 16 << 20;
 /// Why a client could not be built or a request failed.
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ClientError {
-    /// A certificate of the system's CA bundle that rustls rejects.
-    #[error("bad CA certificate: {0}")]
-    Certificate(#[source] rustls::Error),
-    #[error("no CA certificates found: {0:?}")]
-    NoCertificates(Vec<rustls_native_certs::Error>),
-    #[error("TLS setup: {0}")]
-    Tls(#[source] rustls::Error),
+    #[error(transparent)]
+    Setup(#[from] zeabur_builder_http::ClientError),
     #[error("{0}")]
     Request(#[from] http::Error),
     #[error("{0}")]
@@ -70,34 +58,14 @@ impl Body {
 /// An HTTPS client for model APIs.
 #[derive(Debug, Clone)]
 pub(crate) struct HyperClient {
-    client: Client<HttpsConnector<HttpConnector>, Full<Bytes>>,
+    client: zeabur_builder_http::HttpClient,
 }
 
 impl HyperClient {
-    /// A client that trusts the system's CA bundle (`SSL_CERT_FILE` or `/etc/ssl/certs`).
+    /// A client that trusts the system's CA bundle.
     pub(crate) fn new() -> std::result::Result<Self, ClientError> {
-        let mut roots = rustls::RootCertStore::empty();
-        let found = rustls_native_certs::load_native_certs();
-        for cert in found.certs {
-            roots.add(cert).map_err(ClientError::Certificate)?;
-        }
-        if roots.is_empty() {
-            return Err(ClientError::NoCertificates(found.errors));
-        }
-        let config = ClientConfig::builder_with_provider(Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .map_err(ClientError::Tls)?
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        let https = HttpsConnectorBuilder::new()
-            .with_tls_config(config)
-            .https_or_http()
-            .enable_http1()
-            .build();
         Ok(Self {
-            client: Client::builder(TokioExecutor::new()).build(https),
+            client: zeabur_builder_http::client(zeabur_builder_http::connector(), None)?,
         })
     }
 

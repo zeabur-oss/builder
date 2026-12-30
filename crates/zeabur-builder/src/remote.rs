@@ -3,7 +3,6 @@
 //! `https://` and `http://` URLs are asked over smart HTTP, anonymously or with basic auth;
 //! `ssh://` and scp-like URLs over SSH with a deploy key ([`crate::ssh`]).
 
-use std::sync::Arc;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -11,18 +10,12 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use http::{Method, Request, StatusCode, header};
 use http_body_util::{BodyExt as _, Full, Limited};
-use hyper_rustls::{HttpsConnector, HttpsConnectorBuilder};
-use hyper_util::client::legacy::Client;
-use hyper_util::client::legacy::connect::{Connect, HttpConnector};
-use hyper_util::rt::TokioExecutor;
-use rustls::ClientConfig;
-use rustls::pki_types::CertificateDer;
-use rustls::pki_types::pem::PemObject as _;
 use thiserror::Error;
 use zeabur_builder_api::build::ConditionReason;
 use zeabur_builder_core::git::{self, Advertisement, GitError, MAX_RESPONSE_BYTES};
 use zeabur_builder_core::repo::{RepoKey, RepoUrlError};
 use zeabur_builder_core::ssh::SshRemote;
+pub(crate) use zeabur_builder_http::ClientError;
 
 use crate::address::Connector;
 use crate::credentials::GitCredentials;
@@ -87,82 +80,24 @@ impl ResolveError {
 }
 
 /// An HTTP/1.1 client for `http://` and `https://` URLs.
-pub(crate) type HttpClient = Client<HttpsConnector<HttpConnector>, Full<Bytes>>;
+pub(crate) type HttpClient = zeabur_builder_http::HttpClient;
 
 /// An HTTP/1.1 client for the URLs people write in a `Build`.
-pub(crate) type BuildClient = Client<HttpsConnector<Connector>, Full<Bytes>>;
+pub(crate) type BuildClient = zeabur_builder_http::HttpClient<Connector>;
 
-/// Why an HTTP client could not be built.
-#[derive(Debug, Error)]
-pub(crate) enum ClientError {
-    /// A CA certificate of the system is unusable.
-    #[error("cannot use a system CA certificate: {0}")]
-    SystemCa(#[source] rustls::Error),
-    /// The registry CA is not PEM.
-    #[error("cannot read the registry CA: {0}")]
-    ReadCa(#[source] rustls::pki_types::pem::Error),
-    /// The registry CA is no certificate.
-    #[error("cannot use the registry CA: {0}")]
-    UseCa(#[source] rustls::Error),
-    /// The system has no CA certificates and none was given.
-    #[error("no CA certificates found: {0:?}")]
-    NoCa(Vec<rustls_native_certs::Error>),
-    /// The TLS library has no protocol version to offer.
-    #[error("cannot configure TLS: {0}")]
-    Tls(#[source] rustls::Error),
-}
-
-/// A client that trusts the system's CA bundle (`SSL_CERT_FILE` or `/etc/ssl/certs`).
+/// A client that trusts the system's CA bundle.
 pub(crate) fn http_client() -> Result<HttpClient, ClientError> {
     http_client_with(None)
 }
 
 /// A client that trusts the system's CA bundle and `ca`, a PEM bundle.
 pub(crate) fn http_client_with(ca: Option<&str>) -> Result<HttpClient, ClientError> {
-    let mut http = HttpConnector::new();
-    http.enforce_http(false);
-    client(http, ca)
+    zeabur_builder_http::client(zeabur_builder_http::connector(), ca)
 }
 
 /// A client that reaches what `connector` does and trusts the system's CA bundle.
 pub(crate) fn build_client(connector: Connector) -> Result<BuildClient, ClientError> {
-    client(connector, None)
-}
-
-fn client<C>(
-    connector: C,
-    ca: Option<&str>,
-) -> Result<Client<HttpsConnector<C>, Full<Bytes>>, ClientError>
-where
-    HttpsConnector<C>: Connect + Clone,
-{
-    let mut roots = rustls::RootCertStore::empty();
-    let found = rustls_native_certs::load_native_certs();
-    for cert in found.certs {
-        roots.add(cert).map_err(ClientError::SystemCa)?;
-    }
-    if let Some(ca) = ca {
-        for cert in CertificateDer::pem_slice_iter(ca.as_bytes()) {
-            let cert = cert.map_err(ClientError::ReadCa)?;
-            roots.add(cert).map_err(ClientError::UseCa)?;
-        }
-    }
-    if roots.is_empty() {
-        return Err(ClientError::NoCa(found.errors));
-    }
-    let config = ClientConfig::builder_with_provider(Arc::new(
-        rustls::crypto::aws_lc_rs::default_provider(),
-    ))
-    .with_safe_default_protocol_versions()
-    .map_err(ClientError::Tls)?
-    .with_root_certificates(roots)
-    .with_no_client_auth();
-    let https = HttpsConnectorBuilder::new()
-        .with_tls_config(config)
-        .https_or_http()
-        .enable_http1()
-        .wrap_connector(connector);
-    Ok(Client::builder(TokioExecutor::new()).build(https))
+    zeabur_builder_http::client(connector, None)
 }
 
 /// Asks Git servers, over HTTP and SSH.

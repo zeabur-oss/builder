@@ -12,6 +12,7 @@ publish = false
 [workspace.metadata.levels]
 # A crate may depend only on crates of a lower level (zeabur-oss-levels).
 zeabur-builder-core = 0
+zeabur-builder-http = 0
 zeabur-builder-api = 1
 zeabur-builder-jobspec = 2
 zeabur-builder = 3
@@ -42,6 +43,7 @@ third-party = [
 zeabur-builder-core = { path = "crates/zeabur-builder-core" }
 zeabur-builder-api = { path = "crates/zeabur-builder-api" }
 zeabur-builder-jobspec = { path = "crates/zeabur-builder-jobspec" }
+zeabur-builder-http = { path = "crates/zeabur-builder-http" }
 
 # Third-party crates.
 # HMAC for webhook signatures and RS256 for GitHub App JWTs, from the backend rustls already uses.
