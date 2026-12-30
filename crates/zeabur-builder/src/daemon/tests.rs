@@ -1063,8 +1063,8 @@ async fn the_reported_memory_limit_matches_the_worker_after_clamping() {
 }
 
 /// The namespace's daemon, which the scheduler has found no node for since `minutes` ago, and its
-/// cache claim in `phase`.
-async fn daemon_without_a_node(minutes: i64, phase: &str, changed: bool) -> Shared {
+/// bound cache claim, whose volume was made for `cache_node`.
+async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>, changed: bool) -> Shared {
     let cluster = daemon_at(1, changed).await;
     let since = Timestamp::now() - SignedDuration::from_mins(minutes);
     let pod = serde_json::from_value(serde_json::json!({
@@ -1076,8 +1076,11 @@ async fn daemon_without_a_node(minutes: i64, phase: &str, changed: bool) -> Shar
     }))
     .unwrap();
     let claim = serde_json::from_value(serde_json::json!({
-        "metadata": {"name": format!("cache-{POD}")},
-        "status": {"phase": phase},
+        "metadata": {
+            "name": format!("cache-{POD}"),
+            "annotations": cache_node.map(|node| BTreeMap::from([(super::SELECTED_NODE, node)])),
+        },
+        "status": {"phase": "Bound"},
     }))
     .unwrap();
     let mut locked = lock(&cluster);
@@ -1092,7 +1095,7 @@ async fn daemon_without_a_node(minutes: i64, phase: &str, changed: bool) -> Shar
 
 #[tokio::test]
 async fn a_daemon_lets_go_of_a_cache_that_finds_no_node() {
-    let cluster = daemon_without_a_node(3, "Bound", false).await;
+    let cluster = daemon_without_a_node(3, Some("a"), false).await;
 
     let woken = wake_namespace(&cluster).await;
     assert!(matches!(woken, Ok(Wake::CacheDropped(_))), "{woken:?}");
@@ -1104,8 +1107,9 @@ async fn a_daemon_lets_go_of_a_cache_that_finds_no_node() {
 
 #[tokio::test]
 async fn a_daemon_keeps_its_cache_while_that_may_not_be_what_holds_it_up() {
-    for (minutes, phase) in [(1, "Bound"), (3, "Pending")] {
-        let cluster = daemon_without_a_node(minutes, phase, false).await;
+    // Without a node on the claim, the volume was bound at once (`Immediate`).
+    for (minutes, cache_node) in [(1, Some("a")), (3, None)] {
+        let cluster = daemon_without_a_node(minutes, cache_node, false).await;
         let woken = wake_namespace(&cluster).await;
         assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
         assert!(deletes(&cluster).is_empty());
@@ -1115,7 +1119,7 @@ async fn a_daemon_keeps_its_cache_while_that_may_not_be_what_holds_it_up() {
 /// A build gets a Job only once its daemon is ready, and that changes the `StatefulSet`.
 #[tokio::test]
 async fn a_daemon_that_got_ready_for_a_build_keeps_its_cache() {
-    let cluster = daemon_without_a_node(3, "Bound", false).await;
+    let cluster = daemon_without_a_node(3, Some("a"), false).await;
     lock(&cluster).scale_up_before_delete = true;
 
     let woken = wake_namespace(&cluster).await;
@@ -1127,7 +1131,7 @@ async fn a_daemon_that_got_ready_for_a_build_keeps_its_cache() {
 
 #[tokio::test]
 async fn a_daemon_without_a_node_takes_new_settings_at_once() {
-    let cluster = daemon_without_a_node(0, "Bound", true).await;
+    let cluster = daemon_without_a_node(0, Some("a"), true).await;
 
     let woken = wake_namespace(&cluster).await;
 

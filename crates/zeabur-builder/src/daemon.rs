@@ -38,6 +38,10 @@ const SWEEP: Duration = Duration::from_secs(30);
 /// idle daemon that the sweep scales to zero ([`decide::QUIET`]) give the room back within it.
 const LET_GO_AFTER: Duration = Duration::from_mins(2);
 
+/// The scheduler's annotation on a claim whose volume is made for the node it names. It stays once
+/// the claim has its volume.
+const SELECTED_NODE: &str = "volume.kubernetes.io/selected-node";
+
 /// How every namespace's buildkitd runs, from the command line.
 #[derive(Debug, Clone)]
 pub(crate) struct Settings {
@@ -260,7 +264,7 @@ pub(crate) async fn wake(
     // A Pod without a node runs no build. If it got ready since, the StatefulSet changed and the
     // deletion fails.
     if pod.as_deref().is_some_and(waited_for_a_node)
-        && has_volume(client, settings, namespace).await?
+        && tied_to_a_node(client, settings, namespace).await?
         && replace(&sets, &set, "no node for the cache").await?
     {
         return Ok(Wake::CacheDropped(
@@ -276,9 +280,9 @@ fn waited_for_a_node(pod: &Pod) -> bool {
         .is_some_and(|since| Timestamp::now().duration_since(since).unsigned_abs() >= LET_GO_AFTER)
 }
 
-/// Whether the namespace's cache has a volume, which can tie the daemon to a node. A new claim gets
-/// its volume only after the scheduler has found a node (`WaitForFirstConsumer`).
-async fn has_volume(
+/// Whether the scheduler chose a node for the volume of the namespace's cache. It does so for a
+/// storage class with `WaitForFirstConsumer`, once it has found a node for the daemon.
+async fn tied_to_a_node(
     client: &Client,
     settings: &Settings,
     namespace: &str,
@@ -286,7 +290,7 @@ async fn has_volume(
     let claim = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &settings.namespace)
         .get_opt(&buildkitd::cache_claim(namespace))
         .await?;
-    Ok(claim.and_then(|c| c.status?.phase).as_deref() == Some("Bound"))
+    Ok(claim.is_some_and(|c| c.annotations().contains_key(SELECTED_NODE)))
 }
 
 /// Why the daemon's Pod `pod_name`, `pod` when it exists, is not ready, and since when.
