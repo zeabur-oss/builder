@@ -179,8 +179,9 @@ for resource in secrets jobs; do
   fi
 done
 for resource in builds clusterbuilders; do
-  if [[ $(verbs "$shared" "$resource") != get,list,watch ]]; then
-    echo "cluster role: $resource verbs are $(verbs "$shared" "$resource"), not get,list,watch" >&2
+  want=$([[ $resource == builds ]] && echo get,list,watch || echo get)
+  if [[ $(verbs "$shared" "$resource") != "$want" ]]; then
+    echo "cluster role: $resource verbs are $(verbs "$shared" "$resource"), not $want" >&2
     exit 1
   fi
 done

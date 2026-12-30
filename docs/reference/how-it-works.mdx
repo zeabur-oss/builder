@@ -89,7 +89,11 @@ Zeabur Builder uses three custom resources: `Build`, `BuildRun`, and `ClusterBui
 
 `Build` specifies the Git repository and builder. The controller creates a `BuildRun` for each build attempt to record the build's status and results.
 
-The status of each `ClusterBuilder` shows the controller's per-build settings, which are the same for every builder: `buildDefaults` (the `requests` and `limits` of one build, each with `cpu` and `memory`), `buildCeiling` (the most CPU and memory one build may get, whatever a Namespace annotation asks; a missing value means no ceiling) and `defaultConcurrentBuilds` (builds a Namespace runs at once unless its annotation sets another number). buildkitd's container asks for the per-build values times the Namespace's concurrent builds.
+The resources and the number of builds come from the chart values `buildkitd.resources` and `maxConcurrentBuilds`. buildkitd's container asks for the resources of one build times the Namespace's concurrent builds. To see the values in use, run:
+
+```sh
+helm -n builder-system get values builder --all
+```
 
 Namespaces take turns. The controller skips namespaces at their limit. A namespace with no recorded slot goes first. Otherwise, the next slot goes to the namespace that has gone longest since its last slot.
 
@@ -98,10 +102,6 @@ Within a namespace, the oldest build goes first. Builds that returned a slot go 
 For example, ten builds in A arrive before one in B. If neither namespace has had a slot, A gets the first and B gets the second. When several slots are free, builds start together. The cluster wait message counts the eligible builds ahead in this order.
 
 While a namespace has unfinished runs, the controller remembers its last reservation in memory even after that run is deleted. After a restart, it uses the Job start times and slot release times on the remaining BuildRuns.
-
-```sh
-kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'
-```
 
 ## Check the results
 

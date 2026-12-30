@@ -880,22 +880,15 @@ fn a_ceiling_holds_a_namespace_to_the_cluster_limit_and_says_so() {
     assert_eq!(open.clamped, Vec::<String>::new());
 }
 
-fn cluster_builder(generation: i64) -> ClusterBuilder {
-    use zeabur_builder_api::cluster_builder::{
-        ClusterBuilderSpec, Frontend, FrontendSpec, Planner,
-    };
-    let mut builder = ClusterBuilder::new(
-        "dockerfile",
-        ClusterBuilderSpec {
-            planner: Planner::Dockerfile,
-            frontend: FrontendSpec {
-                kind: Frontend::Dockerfile,
-                opts: BTreeMap::new(),
-            },
+fn dockerfile_builder() -> ClusterBuilderSpec {
+    use zeabur_builder_api::cluster_builder::{Frontend, FrontendSpec, Planner};
+    ClusterBuilderSpec {
+        planner: Planner::Dockerfile,
+        frontend: FrontendSpec {
+            kind: Frontend::Dockerfile,
+            opts: BTreeMap::new(),
         },
-    );
-    builder.metadata.generation = Some(generation);
-    builder
+    }
 }
 
 fn job_memory() -> JobMemory {
@@ -914,117 +907,16 @@ fn flags() -> Resources {
     }
 }
 
-fn assert_status_is(status: &ClusterBuilderStatus, expected: impl Serialize) {
-    let status = ClusterBuilderStatus {
-        conditions: Vec::new(),
-        ..status.clone()
-    };
-    assert_eq!(
-        serde_json::to_value(status).unwrap(),
-        serde_json::to_value(expected).unwrap()
-    );
-}
-
 #[test]
-fn a_cluster_builder_status_shows_the_flags_and_no_ceiling_when_none_is_set() {
-    let status =
-        cluster_builder_status(&cluster_builder(1), &flags(), &Ceiling::default(), 3, now());
-    // No ceiling is a missing field, never a zero.
-    assert_status_is(
-        &status,
-        serde_json::json!({
-            "buildDefaults": {
-                "requests": {"cpu": "100m", "memory": "256Mi"},
-                "limits": {"cpu": "1", "memory": "1Gi"},
-            },
-            "defaultConcurrentBuilds": 3,
-        }),
-    );
-    let ready = &status.conditions[0];
-    assert_eq!(
-        (ready.kind, ready.status, ready.reason.as_str()),
-        (ConditionType::Ready, ConditionStatus::True, "Published")
-    );
-    assert_eq!(ready.observed_generation, Some(1));
-
-    let unset = Resources {
-        cpu_limit: None,
-        ..flags()
-    };
-    let status = cluster_builder_status(&cluster_builder(1), &unset, &Ceiling::default(), 3, now());
-    assert_status_is(
-        &status,
-        serde_json::json!({
-            "buildDefaults": {
-                "requests": {"cpu": "100m", "memory": "256Mi"},
-                "limits": {"memory": "1Gi"},
-            },
-            "defaultConcurrentBuilds": 3,
-        }),
-    );
-    let none = Resources {
-        cpu_limit: None,
-        memory_limit: None,
-        ..flags()
-    };
-    let status = cluster_builder_status(&cluster_builder(1), &none, &Ceiling::default(), 3, now());
-    assert_status_is(
-        &status,
-        serde_json::json!({
-            "buildDefaults": {"requests": {"cpu": "100m", "memory": "256Mi"}},
-            "defaultConcurrentBuilds": 3,
-        }),
-    );
-}
-
-#[test]
-fn a_cluster_builder_status_shows_the_ceiling_namespaces_are_held_to() {
+fn a_namespace_that_asks_for_more_than_the_ceiling_gets_the_ceiling() {
     let ceiling = Ceiling {
         cpu: None,
         memory: Some("4Gi".to_owned()),
     };
-    let status = cluster_builder_status(&cluster_builder(1), &flags(), &ceiling, 1, now());
-    assert_status_is(
-        &status,
-        serde_json::json!({
-            "buildDefaults": {
-                "requests": {"cpu": "100m", "memory": "256Mi"},
-                "limits": {"cpu": "1", "memory": "1Gi"},
-            },
-            "buildCeiling": {"memory": "4Gi"},
-            "defaultConcurrentBuilds": 1,
-        }),
-    );
-    // A namespace that asks for more gets the ceiling the status shows.
     let annotations = BTreeMap::from([(annotations::BUILD_MEMORY.to_owned(), "16Gi".to_owned())]);
     let held = limits(&annotations, 1, &flags(), &job_memory(), &ceiling);
     assert_eq!(held.job_memory.limit, "4Gi");
-    assert_eq!(
-        held.resources.memory_limit.map(Quantity),
-        status.build_ceiling.and_then(|c| c.memory)
-    );
-}
-
-#[test]
-fn a_cluster_builder_status_written_again_is_the_same() {
-    let mut builder = cluster_builder(1);
-    let first = cluster_builder_status(&builder, &flags(), &Ceiling::default(), 1, now());
-    builder.status = Some(first.clone());
-    let later: Timestamp = "2026-10-22T09:00:00Z".parse().unwrap();
-    // Unchanged, so the controller writes nothing.
-    assert_eq!(
-        cluster_builder_status(&builder, &flags(), &Ceiling::default(), 1, later),
-        first
-    );
-
-    // A new spec: the condition says so and keeps its transition time.
-    builder.metadata.generation = Some(2);
-    let changed = cluster_builder_status(&builder, &flags(), &Ceiling::default(), 1, later);
-    assert_eq!(changed.conditions[0].observed_generation, Some(2));
-    assert_eq!(
-        changed.conditions[0].last_transition_time,
-        first.conditions[0].last_transition_time
-    );
+    assert_eq!(held.resources.memory_limit.as_deref(), Some("4Gi"));
 }
 
 #[test]
@@ -1611,7 +1503,7 @@ fn only_a_run_that_plans_needs_the_model_key() {
             key: "anthropic".to_owned(),
         },
     };
-    let mut agent = cluster_builder(1).spec;
+    let mut agent = dockerfile_builder();
     agent.planner = Planner::Agent {
         agent: AgentPlanner {
             resources: None,
@@ -1624,7 +1516,7 @@ fn only_a_run_that_plans_needs_the_model_key() {
         },
     };
     assert_eq!(model_auth(&agent, false), Some(&auth));
-    assert_eq!(model_auth(&cluster_builder(1).spec, false), None);
+    assert_eq!(model_auth(&dockerfile_builder(), false), None);
     assert_eq!(model_auth(&agent, true), None);
 }
 
@@ -1870,7 +1762,7 @@ fn a_run_name_follows_the_build_the_commit_and_the_rebuild_value() {
     assert_eq!(
         name,
         run_name(&build, A, 1),
-        "two replicas name the same run"
+        "a controller that decides the same run again names it the same"
     );
     assert!(
         name.starts_with("api-") && name.len() == "api-".len() + 5,

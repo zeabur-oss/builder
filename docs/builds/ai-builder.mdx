@@ -49,13 +49,13 @@ EOF
 
 `provider` is the provider's name in the [provider table](../reference/ai-dockerfile.mdx), and `model` is the model's name as the provider writes it. To send requests to another endpoint of the same API, such as a proxy, also set `baseUrl` next to `model`.
 
-Check that the controller has picked it up:
+Check that it was created:
 
 ```sh
-kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+kubectl get clusterbuilder agent
 ```
 
-It prints `clusterbuilder.builder.zeabur.com/agent condition met`. To change the model later, run `kubectl edit clusterbuilder agent`.
+To change the model later, run `kubectl edit clusterbuilder agent`.
 
 </Step>
 

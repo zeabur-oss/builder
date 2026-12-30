@@ -101,17 +101,17 @@ kubectl -n builder-system rollout status deployment/zeabur-builder --timeout=5m
 deployment "zeabur-builder" successfully rolled out
 ```
 
-再确认控制器已经接管两个构建器：
+再确认两个构建器都在：
 
 ```sh
-kubectl wait --for=condition=Ready clusterbuilder/dockerfile clusterbuilder/railpack --timeout=2m
+kubectl get clusterbuilder dockerfile railpack -o name
 ```
 
 预期输出：
 
 ```text
-clusterbuilder.builder.zeabur.com/dockerfile condition met
-clusterbuilder.builder.zeabur.com/railpack condition met
+clusterbuilder.builder.zeabur.com/dockerfile
+clusterbuilder.builder.zeabur.com/railpack
 ```
 
 任一条命令超时，就用 `kubectl -n builder-system logs deployment/zeabur-builder` 查看控制器的日志。

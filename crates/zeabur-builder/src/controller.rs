@@ -8,14 +8,12 @@
 //!   `Build`, annotations included, wakes it.
 //! - **`BuildRun`**: waits for a slot in its namespace and for the namespace's buildkitd
 //!   ([`crate::daemon`]), creates the Job and follows it to a result.
-//! - **`ClusterBuilder`**: writes the controller's build settings into its status
-//!   ([`decide::cluster_builder_status`]).
 //!
 //! Decisions are in [`crate::decide`]; this module only reads and writes objects. Status is
 //! written with server-side apply, so a field the controller stops setting is removed.
 //!
-//! A webhook ([`crate::webhook`]), received by any replica, writes `status.lastWebhookAt` with its
-//! own field manager; the reconcile asks the Git server when that is later than `lastResolvedAt`,
+//! A webhook ([`crate::webhook`]) writes `status.lastWebhookAt` with its own field manager; the
+//! reconcile asks the Git server when that is later than `lastResolvedAt`,
 //! at least [`decide::MIN_POLL`] after the last answer ([`decide::wake`]). The reconcile never
 //! writes `lastWebhookAt`, so its apply cannot put back an older time. A `githubApp` source is
 //! resolved and fetched with installation tokens and gets commit statuses ([`crate::github`]).
@@ -31,8 +29,9 @@
 //! a namespace never waits for the controller to go. A new `Build` first deletes what an earlier
 //! `Build` of its name, one of another UID, left, before any token names those repositories.
 //!
-//! Only the holder of the Lease reconciles ([`crate::leader`]). The other replicas watch and
-//! receive webhooks.
+//! One replica runs, and the Deployment stops it before it starts the next (`Recreate`). While a
+//! node is unreachable, two can run for a short time. A `BuildRun` name is a function of its
+//! trigger ([`decide::run_name`]), so the second create of the same run gets `409 Conflict`.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -77,7 +76,6 @@ use crate::address::{Connector, PrivateHost};
 use crate::credentials::GitCredentials;
 use crate::decide::{self, Observed, Wake};
 use crate::github::{self, Access, GitHub, State};
-use crate::leader::{self, Leader};
 use crate::notify::{self, Credentials};
 use crate::registry::{self, Registry, Signer};
 use crate::registry_ca::{self, Current};
@@ -156,7 +154,6 @@ pub(crate) struct Settings {
 
 struct Context {
     client: Client,
-    leader: Leader,
     http: BuildClient,
     /// The default registry's CA as the controller read it last; `None` when the registry needs
     /// none.
@@ -266,8 +263,6 @@ pub(crate) enum ControllerError {
     #[error("the registry CA's Secret has not been read yet")]
     RegistryCaUnread,
     #[error(transparent)]
-    Leader(#[from] leader::LeaderError),
-    #[error(transparent)]
     Client(#[from] remote::ClientError),
     #[error(transparent)]
     Webhook(#[from] webhook::WebhookError),
@@ -344,11 +339,98 @@ async fn apply_run_status(
 /// Runs the controllers, the buildkitd sweep and the webhook receiver until a termination
 /// signal.
 pub(crate) async fn run(client: Client, settings: Settings) -> Result<(), ControllerError> {
-    let identity = std::env::var("POD_NAME").ok();
-    let (leader, election) = leader::elect(client.clone(), &settings.namespace, identity).await?;
-    let served = Box::pin(run_replica(client, settings, leader)).await;
-    election.release().await;
-    served
+    let connector = Connector::new(settings.allowed_private_hosts.clone());
+    let http = remote::build_client(connector.clone())?;
+    let (registry_ca, follow_ca): (_, BoxFuture<'static, ()>) = match settings.registry_ca.clone() {
+        Some(source) => {
+            let (sender, current) = tokio::sync::watch::channel(None);
+            let namespace = settings.namespace.clone();
+            let follow = registry_ca::follow(client.clone(), source, namespace, sender);
+            (Some(current), Box::pin(follow))
+        }
+        None => (None, Box::pin(std::future::pending())),
+    };
+    let github = Arc::new(GitHub::new(
+        &client,
+        remote::http_client()?,
+        &settings.namespace,
+        settings.github_app_secret.clone(),
+        settings.github_app_grants.clone(),
+    ));
+    let receiver_settings = settings.webhook.clone();
+    let daemon_settings = Arc::clone(&settings.daemon);
+    let (runs, store) = run_controller(&client, &settings.daemon.namespace);
+    let context = Arc::new(Context {
+        runs: store,
+        admitting: Arc::default(),
+        clearing: tokio::sync::Mutex::new(()),
+        github: Arc::clone(&github),
+        recorder: Recorder::new(
+            client.clone(),
+            Reporter {
+                controller: MANAGER.to_owned(),
+                instance: std::env::var("POD_NAME").ok(),
+            },
+        ),
+        resolver: Resolver::new(connector.clone(), http.clone()),
+        http,
+        registry_ca,
+        client: client.clone(),
+        settings,
+    });
+    let builds = Controller::new(
+        Api::<Build>::all(client.clone()),
+        watcher::Config::default(),
+    )
+    .owns(
+        Api::<BuildRun>::all(client.clone()),
+        watcher::Config::default(),
+    );
+    let receiver = receiver_settings.map(|settings| {
+        let lookup = ClusterLookup {
+            builds: builds.store(),
+            client: client.clone(),
+            github,
+        };
+        Arc::new(Receiver::new(Box::new(lookup), settings))
+    });
+    let builds = builds
+        .shutdown_on_signal()
+        .run(reconcile_build, retry, Arc::clone(&context))
+        .for_each(|result| async move {
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "build reconcile");
+            }
+        });
+    let janitor = janitor(Arc::clone(&context));
+    let sweep = daemon::sweep_forever(
+        client.clone(),
+        daemon_settings,
+        runs.store(),
+        Arc::clone(&context.admitting),
+    );
+    let runs = runs
+        .shutdown_on_signal()
+        .run(reconcile_run, retry, context)
+        .for_each(|result| async move {
+            if let Err(e) = result {
+                tracing::warn!(error = %e, "buildrun reconcile");
+            }
+        });
+    let receive = async {
+        match receiver {
+            Some(receiver) => webhook::serve(receiver).await,
+            None => std::future::pending().await,
+        }
+    };
+    tokio::select! {
+        ((), ()) = async { tokio::join!(builds, runs) } => {}
+        () = sweep => {}
+        () = janitor => {}
+        () = follow_ca => {}
+        served = receive => served?,
+    }
+    Ok(())
 }
 
 fn pod_run(pod: &Pod) -> Option<ObjectRef<BuildRun>> {
@@ -360,7 +442,6 @@ fn pod_run(pod: &Pod) -> Option<ObjectRef<BuildRun>> {
 /// Pod or `StatefulSet`, or another run's end changes what it waits for.
 fn run_controller(
     client: &Client,
-    leader: &Leader,
     daemon_namespace: &str,
 ) -> (Controller<BuildRun>, Store<BuildRun>) {
     let runs = Controller::new(
@@ -420,131 +501,8 @@ fn run_controller(
                     }
                 }
             },
-        )
-        .reconcile_all_on(leader.taken());
+        );
     (runs, store)
-}
-
-/// Runs the controllers, the sweep and the receiver until a termination signal.
-async fn run_replica(
-    client: Client,
-    settings: Settings,
-    leader: Leader,
-) -> Result<(), ControllerError> {
-    let connector = Connector::new(settings.allowed_private_hosts.clone());
-    let http = remote::build_client(connector.clone())?;
-    let (registry_ca, follow_ca): (_, BoxFuture<'static, ()>) = match settings.registry_ca.clone() {
-        Some(source) => {
-            let (sender, current) = tokio::sync::watch::channel(None);
-            let namespace = settings.namespace.clone();
-            let follow = registry_ca::follow(client.clone(), source, namespace, sender);
-            (Some(current), Box::pin(follow))
-        }
-        None => (None, Box::pin(std::future::pending())),
-    };
-    let github = Arc::new(GitHub::new(
-        &client,
-        remote::http_client()?,
-        &settings.namespace,
-        settings.github_app_secret.clone(),
-        settings.github_app_grants.clone(),
-    ));
-    let receiver_settings = settings.webhook.clone();
-    let daemon_settings = Arc::clone(&settings.daemon);
-    let (runs, store) = run_controller(&client, &leader, &settings.daemon.namespace);
-    let context = Arc::new(Context {
-        runs: store,
-        leader: leader.clone(),
-        admitting: Arc::default(),
-        clearing: tokio::sync::Mutex::new(()),
-        github: Arc::clone(&github),
-        recorder: Recorder::new(
-            client.clone(),
-            Reporter {
-                controller: MANAGER.to_owned(),
-                instance: std::env::var("POD_NAME").ok(),
-            },
-        ),
-        resolver: Resolver::new(connector.clone(), http.clone()),
-        http,
-        registry_ca,
-        client: client.clone(),
-        settings,
-    });
-    let builds = Controller::new(
-        Api::<Build>::all(client.clone()),
-        watcher::Config::default(),
-    )
-    .owns(
-        Api::<BuildRun>::all(client.clone()),
-        watcher::Config::default(),
-    )
-    .reconcile_all_on(leader.taken());
-    let receiver = receiver_settings.map(|settings| {
-        let lookup = ClusterLookup {
-            builds: builds.store(),
-            client: client.clone(),
-            github,
-        };
-        Arc::new(Receiver::new(Box::new(lookup), settings))
-    });
-    let builds = builds
-        .shutdown_on_signal()
-        .run(reconcile_build, retry, Arc::clone(&context))
-        .for_each(|result| async move {
-            if let Err(e) = result {
-                tracing::warn!(error = %e, "build reconcile");
-            }
-        });
-    let builders = builders(client.clone(), &leader, Arc::clone(&context));
-    let janitor = janitor(Arc::clone(&context));
-    let sweep = daemon::sweep_forever(
-        client.clone(),
-        daemon_settings,
-        runs.store(),
-        leader,
-        Arc::clone(&context.admitting),
-    );
-    let runs = runs
-        .shutdown_on_signal()
-        .run(reconcile_run, retry, context)
-        .for_each(|result| async move {
-            if let Err(e) = result {
-                tracing::warn!(error = %e, "buildrun reconcile");
-            }
-        });
-    let receive = async {
-        match receiver {
-            Some(receiver) => webhook::serve(receiver).await,
-            None => std::future::pending().await,
-        }
-    };
-    tokio::select! {
-        ((), (), ()) = async { tokio::join!(builds, runs, builders) } => {}
-        () = sweep => {}
-        () = janitor => {}
-        () = follow_ca => {}
-        served = receive => served?,
-    }
-    Ok(())
-}
-
-/// The `ClusterBuilder` reconciler, boxed to keep [`run_replica`]'s future small.
-fn builders(client: Client, leader: &Leader, context: Arc<Context>) -> BoxFuture<'static, ()> {
-    Box::pin(
-        Controller::new(
-            Api::<ClusterBuilder>::all(client),
-            watcher::Config::default(),
-        )
-        .reconcile_all_on(leader.taken())
-        .shutdown_on_signal()
-        .run(reconcile_builder, retry, context)
-        .for_each(|result| async move {
-            if let Err(e) = result {
-                tracing::warn!(error = %e, "clusterbuilder reconcile");
-            }
-        }),
-    )
 }
 
 fn retry<K>(_: Arc<K>, error: &ControllerError, _: Arc<Context>) -> Action {
@@ -587,35 +545,7 @@ async fn find_builder(
     Ok(builder)
 }
 
-/// Writes the controller's build settings into a `ClusterBuilder`'s status. The settings do not
-/// change while the process runs, so the object changing or a new leader is all that calls for a
-/// write.
-async fn reconcile_builder(
-    builder: Arc<ClusterBuilder>,
-    ctx: Arc<Context>,
-) -> Result<Action, ControllerError> {
-    if !ctx.leader.is_leader() {
-        return Ok(Action::await_change());
-    }
-    let settings = &ctx.settings;
-    let status = decide::cluster_builder_status(
-        &builder,
-        &settings.daemon.resources,
-        &settings.ceiling,
-        settings.max_concurrent,
-        now(),
-    );
-    if builder.status.as_ref() != Some(&status) {
-        let api = Api::<ClusterBuilder>::all(ctx.client.clone());
-        apply_status(&api, &builder, &status).await?;
-    }
-    Ok(Action::await_change())
-}
-
 async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action, ControllerError> {
-    if !ctx.leader.is_leader() {
-        return Ok(Action::await_change());
-    }
     let namespace = build.namespace().unwrap_or_default();
     let name = build.name_any();
     let generation = build.metadata.generation;
@@ -1173,9 +1103,6 @@ async fn reconcile_run(
     mut run: Arc<BuildRun>,
     ctx: Arc<Context>,
 ) -> Result<Action, ControllerError> {
-    if !ctx.leader.is_leader() {
-        return Ok(Action::await_change());
-    }
     let status = run.status.clone().unwrap_or_default();
     // A newer controller wrote a phase this one cannot read. Writing a status back would replace it
     // with `Unknown`.
@@ -2400,7 +2327,7 @@ async fn janitor(ctx: Arc<Context>) {
     loop {
         tokio::select! {
             event = events.next() => match event {
-                Some(Ok(watcher::Event::Delete(build))) if ctx.leader.is_leader() => {
+                Some(Ok(watcher::Event::Delete(build))) => {
                     let namespace = build.namespace().unwrap_or_default();
                     let name = build.name_any();
                     if let Err(error) = clear_if_gone(&ctx, &namespace, &name).await {
@@ -2412,10 +2339,6 @@ async fn janitor(ctx: Arc<Context>) {
                 Some(Ok(_)) => {}
             },
             () = tokio::time::sleep_until(next_sweep) => {
-                if !ctx.leader.is_leader() {
-                    next_sweep += SWEEP_RETRY;
-                    continue;
-                }
                 let wait = match sweep_registry(&ctx).await {
                     Ok(()) => SWEEP,
                     Err(error) => {

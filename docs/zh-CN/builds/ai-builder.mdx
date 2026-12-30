@@ -49,13 +49,13 @@ EOF
 
 `provider` 填[提供商表格](../reference/ai-dockerfile.mdx)里的名称，`model` 填提供商使用的模型名称。要改用同一个 API 的其他端点，例如代理服务器，再在 `model` 旁边设置 `baseUrl`。
 
-确认控制器已经读到：
+确认已经创建：
 
 ```sh
-kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+kubectl get clusterbuilder agent
 ```
 
-命令会输出 `clusterbuilder.builder.zeabur.com/agent condition met`。之后要更换模型，运行 `kubectl edit clusterbuilder agent`。
+之后要更换模型，运行 `kubectl edit clusterbuilder agent`。
 
 </Step>
 

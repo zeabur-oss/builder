@@ -560,8 +560,6 @@ pub enum ConditionReason {
     InstallationNotAllowed,
     /// `BuilderReady`: the `ClusterBuilder` exists.
     Found,
-    /// A `ClusterBuilder`'s `Ready`: its status holds the controller's settings.
-    Published,
     /// `BuilderReady`: there is no such `ClusterBuilder`.
     BuilderNotFound,
     /// `Ready`: no attempt exists for the current generation.

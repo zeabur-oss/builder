@@ -89,7 +89,11 @@ Zeabur Builder 使用 `Build`、`BuildRun` 與 `ClusterBuilder` 三種自訂資�
 
 `Build` 用來指定 Git 儲存庫與建置器。控制器每次嘗試建置時都會建立一個 `BuildRun`，記錄這次建置的狀態與結果。
 
-每個 `ClusterBuilder` 的狀態會列出控制器給每次建置的設定，所有建置器都一樣：`buildDefaults` 是一次建置的 `requests` 和 `limits`，各有 `cpu` 與 `memory`；`buildCeiling` 是一次建置最多能拿到的 CPU 與記憶體，不管命名空間的註解要多少都不會超過，沒有這個值就代表沒有上限；`defaultConcurrentBuilds` 是命名空間沒用註解另外設定時，同時能跑幾個建置。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。
+每次建置能用的資源和同時建置數，來自 chart 的 `buildkitd.resources` 和 `maxConcurrentBuilds`。buildkitd 容器要的資源是每次建置的值乘上命名空間的同時建置數。執行以下指令查看目前的設定值：
+
+```sh
+helm -n builder-system get values builder --all
+```
 
 各命名空間輪流取得建置名額。控制器會跳過名額已滿的命名空間，優先安排沒有分配紀錄的命名空間。其他命名空間則看上次拿到名額的時間，等得最久的優先。
 
@@ -98,10 +102,6 @@ Zeabur Builder 使用 `Build`、`BuildRun` 與 `ClusterBuilder` 三種自訂資�
 例如，A 已經有十個建置在排隊，B 才加入一個。如果兩邊都還沒拿過名額，第一個名額給 A，第二個就輪到 B。有好幾個名額時，建置會一起開始。等候叢集名額的訊息會顯示前面有幾個建置可以先跑。
 
 只要命名空間內還有建置沒結束，控制器就會在記憶體中保留上次分配名額的時間，清掉歷史紀錄也不影響順位。控制器重新啟動後，會參考剩下的 BuildRun 上記錄的 Job 開始時間和讓出名額的時間。
-
-```sh
-kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'
-```
 
 ## 確認結果
 

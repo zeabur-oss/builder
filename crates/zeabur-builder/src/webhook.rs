@@ -20,16 +20,15 @@
 //!   names no tolerance, so the timestamp may be [`TOLERANCE`] away from the controller's clock.
 //! - The GitHub App: as GitHub, with the App's webhook secret instead of a `Build`'s.
 //!
-//! A woken `Build` gets `status.lastWebhookAt`; the leader's reconcile acts on it
-//! ([`crate::decide::wake`]). Nothing else is shared, so any replica can receive, and what each
-//! keeps in memory is per replica on purpose:
+//! A woken `Build` gets `status.lastWebhookAt`; the reconcile acts on it
+//! ([`crate::decide::wake`]). The rest is only in memory:
 //!
-//! - Replays: a delivery id seen for a `Build` in the replica's last [`SEEN`] verified deliveries
-//!   is dropped. A replay that reaches another replica, or comes after a restart, only causes one
-//!   more poll, at least [`crate::decide::MIN_POLL`] after the last, which asks the Git server; it
-//!   can never build a commit the ref has moved away from.
-//! - A token bucket bounds deliveries per second per replica, so the whole receiver admits the rate
-//!   times the replicas. Bodies over the limit are refused before they are read in full.
+//! - Replays: a delivery id seen for a `Build` in the last [`SEEN`] verified deliveries is dropped.
+//!   A replay that comes after a restart only causes one more poll, at least
+//!   [`crate::decide::MIN_POLL`] after the last, which asks the Git server; it can never build a
+//!   commit the ref has moved away from.
+//! - A token bucket bounds deliveries per second. Bodies over the limit are refused before they are
+//!   read in full.
 //!
 //! [GitHub]: https://docs.github.com/en/webhooks/using-webhooks/validating-webhook-deliveries
 //! [Gitea]: https://docs.gitea.com/usage/webhooks
