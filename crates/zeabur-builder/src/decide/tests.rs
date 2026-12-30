@@ -674,36 +674,120 @@ fn admit_with_turns(
     cluster: u32,
     recent: &Turns,
 ) -> Result<(), Refusal<Reason>> {
+    let namespace = run.metadata.namespace.as_deref().unwrap_or_default();
+    admit_with_limits(runs, run, &[(namespace, limit)], cluster, recent)
+}
+
+/// A namespace without a limit in `limits` runs one build at once.
+fn admit_with_limits(
+    runs: &[BuildRun],
+    run: &BuildRun,
+    limits: &[(&str, u32)],
+    cluster: u32,
+    recent: &Turns,
+) -> Result<(), Refusal<Reason>> {
     let unfinished: Vec<_> = runs
         .iter()
         .filter(|r| !is_finished(phase(r)))
         .cloned()
         .collect();
     super::admission(
-        &contenders(&unfinished, run, runs.iter(), recent),
-        run.metadata.namespace.as_deref().unwrap_or_default(),
-        limit,
+        run,
+        &holders(&unfinished, run),
+        &super::waiting(&unfinished, run),
+        &turns(runs.iter(), recent),
+        &limits.iter().copied().collect(),
         cluster,
-        &BTreeMap::new(),
     )
 }
 
+/// `run`, whose daemon has no room.
+fn short(mut run: BuildRun) -> BuildRun {
+    run.status.as_mut().unwrap().reason = Some(Reason::InsufficientResources);
+    run
+}
+
 #[test]
-fn a_full_namespace_cannot_reserve_the_last_cluster_slot() {
+fn a_run_that_its_namespace_keeps_back_is_not_in_line() {
     let first = started("a", "one", "2026-10-22T07:00:00Z");
-    let mut second = waiting("a", "two", "2026-10-22T07:01:00Z");
-    second.status.as_mut().unwrap().reason = Some(Reason::QuotaExceeded);
+    let second = waiting("a", "two", "2026-10-22T07:01:00Z");
     let next = waiting("b", "two", "2026-10-22T07:01:00Z");
+    let runs = [first, second, next.clone()];
+    let admit = |limit| admit_with_limits(&runs, &next, &[("a", limit)], 2, &Turns::new());
+    assert!(admit(1).is_ok());
+    assert!(admit(2).is_err());
+
     let last = waiting("a", "three", "2026-10-22T07:02:00Z");
-    let reserved = started("a", "reserved", "2026-10-22T07:02:00Z");
-    assert!(admission(std::slice::from_ref(&second), &reserved, 1, 1).is_ok());
-    let runs = [first, second.clone()];
-    let counts = contenders(&runs, &next, runs.iter(), &Turns::new());
-    assert!(super::admission(&counts, "b", 1, 2, &BTreeMap::from([("a", 1)])).is_ok());
-    assert!(super::admission(&counts, "b", 1, 2, &BTreeMap::from([("a", 2)])).is_err());
-    assert!(admission(&runs, &next, 1, 1).is_err());
     assert!(admission(&runs[1..], &last, 1, 3).is_err());
-    assert!(admission(&[last], &second, 1, 3).is_ok());
+    assert!(admission(&[last], &runs[1], 1, 3).is_ok());
+}
+
+#[test]
+fn a_run_that_waits_for_room_takes_no_slot_and_holds_up_no_other() {
+    let old = short(waiting("a", "old", "2026-10-22T07:00:00Z"));
+    for namespace in ["a", "b"] {
+        let new = waiting(namespace, "new", "2026-10-22T07:10:00Z");
+        assert!(admission(std::slice::from_ref(&old), &new, 1, 1).is_ok());
+        // Its daemon was scheduled, so it queues, in its old place.
+        let back = waiting("a", "old", "2026-10-22T07:00:00Z");
+        assert!(admission(std::slice::from_ref(&back), &new, 1, 1).is_err());
+        assert!(admission(&[new], &old, 1, 1).is_ok());
+    }
+    let running = started("b", "new", "2026-10-22T07:10:00Z");
+    assert!(admission(&[running], &old, 1, 1).is_err(), "cluster full");
+}
+
+const TEN: Duration = Duration::from_mins(10);
+
+fn done(namespace: &str, at: &str) -> BuildRun {
+    let mut run = run("done", A, Some(Phase::Succeeded), at);
+    run.metadata.namespace = Some(namespace.to_owned());
+    run
+}
+
+#[test]
+fn buildkitd_stops_after_the_last_run() {
+    let stop = |runs: &[&BuildRun]| !to_stop(["a"], runs, now(), TEN).is_empty();
+    assert!(stop(&[]));
+    let old = done("a", "2026-10-22T07:40:00Z");
+    assert!(stop(&[&old]));
+    assert!(!stop(&[&old, &done("a", "2026-10-22T07:55:00Z")]));
+    assert!(!stop(&[&old, &started("a", "job", "2026-10-22T06:00:00Z")]));
+    assert!(!stop(&[
+        &old,
+        &holding("a", "starts", "2026-10-22T06:00:00Z")
+    ]));
+    assert!(!stop(&[
+        &old,
+        &short(waiting("a", "short", "2026-10-22T06:00:00Z"))
+    ]));
+    let mut new = waiting("a", "new", "2026-10-22T07:59:59Z");
+    new.status = None;
+    assert!(!stop(&[&old, &new]));
+    // A run that lacks credentials does not keep the daemon.
+    let mut stuck = waiting("a", "stuck", "2026-10-22T06:00:00Z");
+    stuck.status.as_mut().unwrap().reason = Some(Reason::RegistryCredentialsMissing);
+    assert!(stop(&[&old, &stuck]));
+}
+
+#[test]
+fn the_daemon_idle_longest_stops_for_a_run_that_waits_for_room() {
+    let up = ["a", "b", "c"];
+    let a = done("a", "2026-10-22T07:55:00Z");
+    let b = done("b", "2026-10-22T07:54:00Z");
+    let needs = short(waiting("c", "short", "2026-10-22T06:00:00Z"));
+    assert_eq!(to_stop(up, &[&a, &b, &needs], now(), TEN), ["b"]);
+    let waits = waiting("c", "waits", "2026-10-22T07:58:00Z");
+    assert_eq!(to_stop(up, &[&a, &b, &waits], now(), TEN), [""; 0]);
+
+    let busy = holding("b", "busy", "2026-10-22T07:00:00Z");
+    assert_eq!(to_stop(up, &[&a, &b, &busy, &needs], now(), TEN), ["a"]);
+    // A build that ended a moment ago can have a next one.
+    let recent = done("a", "2026-10-22T07:59:30Z");
+    assert_eq!(to_stop(up, &[&recent, &busy, &needs], now(), TEN), [""; 0]);
+    // One that is due anyway may be enough.
+    let old = done("a", "2026-10-22T07:40:00Z");
+    assert_eq!(to_stop(up, &[&old, &b, &needs], now(), TEN), ["a"]);
 }
 
 #[test]
@@ -963,21 +1047,6 @@ fn a_memory_kill_since_the_run_started_is_out_of_memory() {
     assert!(oom_killed(&plan, since), "a build Job's plan container");
     assert!(!oom_killed(&killed("2026-10-22T06:00:00Z"), since));
     assert!(!oom_killed(&pod(Vec::new(), Vec::new()), since));
-}
-
-#[test]
-fn buildkitd_idles_after_the_last_run() {
-    let ten = Duration::from_mins(10);
-    assert!(idle(&[], now(), ten));
-    let old = run("api-a", A, Some(Phase::Succeeded), "2026-10-22T07:40:00Z");
-    assert!(idle(std::slice::from_ref(&old), now(), ten));
-    let recent = run("api-b", B, Some(Phase::Failed), "2026-10-22T07:55:00Z");
-    assert!(!idle(&[old.clone(), recent], now(), ten));
-    let waiting = run("api-c", B, Some(Phase::Pending), "2026-10-22T06:00:00Z");
-    assert!(!idle(&[old.clone(), waiting], now(), ten));
-    let mut new = run("api-d", B, None, "2026-10-22T07:59:59Z");
-    new.status = None;
-    assert!(!idle(&[old, new], now(), ten));
 }
 
 #[test]
@@ -1949,8 +2018,6 @@ fn the_archive_uploaded_last_stays_when_its_run_is_gone() {
     assert_eq!(uploaded_archive(Some(&status), &[]), None);
 }
 
-const QUIET: Duration = Duration::from_mins(1);
-
 fn holding(namespace: &str, name: &str, at: &str) -> BuildRun {
     let mut run = waiting(namespace, name, at);
     if let Some(status) = run.status.as_mut() {
@@ -1981,7 +2048,7 @@ fn a_pod_is_unschedulable_when_the_scheduler_says_so() {
     let memory = "0/1 nodes are available: 1 Insufficient memory.";
     assert_eq!(
         unschedulable(&unschedulable_pod(memory)),
-        Some((now(), memory.to_owned()))
+        Some(memory.to_owned())
     );
     assert_eq!(unschedulable(&Pod::default()), None);
 }
@@ -2253,30 +2320,6 @@ fn a_missing_pod_counts_from_its_failed_create_or_the_last_apply() {
     assert_eq!(failed.reason, Some(Reason::BuildkitdNotStarted));
     let message = failed.message.unwrap_or_default();
     assert!(message.contains("FailedCreate: pods"), "{message}");
-}
-
-#[test]
-fn the_longest_idle_daemon_goes_first() {
-    let up = ["team-a", "team-b", "team-c"].map(str::to_owned);
-    let a = run("a", A, Some(Phase::Succeeded), "2026-10-22T07:00:00Z");
-    let b = run("b", A, Some(Phase::Succeeded), "2026-10-22T06:00:00Z");
-    let mut a = a;
-    a.metadata.namespace = Some("team-a".to_owned());
-    let mut b = b;
-    b.metadata.namespace = Some("team-b".to_owned());
-    assert_eq!(
-        idlest(&up, &[&a, &b], "team-c", now(), QUIET),
-        Some("team-b")
-    );
-    assert_eq!(
-        idlest(&up, &[&a, &b], "team-b", now(), QUIET),
-        Some("team-c"),
-        "no runs at all"
-    );
-    assert_eq!(
-        idlest(&up[..2], &[&a, &b], "team-b", now(), QUIET),
-        Some("team-a")
-    );
 }
 
 #[test]
@@ -2569,170 +2612,6 @@ fn run_conditions_follow_the_phase() {
 }
 
 #[test]
-fn a_daemon_with_an_admitted_run_is_not_freed() {
-    let up = ["team-a", "team-b"].map(str::to_owned);
-    let busy = holding("team-a", "a", "2026-10-22T07:00:00Z");
-    let queued = waiting("team-b", "b", "2026-10-22T07:30:00Z");
-    assert_eq!(
-        idlest(&up, &[&busy, &queued], "team-c", now(), QUIET),
-        Some("team-b")
-    );
-    let mut done = run("c", A, Some(Phase::Succeeded), "2026-10-22T07:00:00Z");
-    done.metadata.namespace = Some("team-b".to_owned());
-    let hold = holding("team-b", "d", "2026-10-22T07:40:00Z");
-    assert_eq!(
-        idlest(&up, &[&busy, &done, &hold], "team-c", now(), QUIET),
-        None
-    );
-    assert_eq!(idlest(&[], &[], "team-c", now(), QUIET), None);
-}
-
-#[test]
-fn a_run_gives_its_slot_only_to_a_run_that_can_start() {
-    let grace = Duration::from_mins(1);
-    let since: Timestamp = "2026-10-22T07:58:30Z".parse().unwrap();
-    let mine = holding("team-c", "c", "2026-10-22T07:50:00Z");
-    let other = waiting("team-a", "a", "2026-10-22T07:55:00Z");
-    let ready = BTreeMap::from([("team-a".to_owned(), 1)]);
-    let cold = BTreeMap::new();
-    let release = |runs: &[&BuildRun], ready: &BTreeMap<String, u32>, since: Timestamp| {
-        release_slot(runs, &mine, ready, since, now(), grace)
-    };
-    assert!(release(&[&mine, &other], &ready, since));
-    assert!(
-        !release(&[&mine, &other], &cold, since),
-        "its daemon is down"
-    );
-    assert!(!release(&[&mine], &ready, since), "nobody waits");
-    let recent: Timestamp = "2026-10-22T07:59:30Z".parse().unwrap();
-    assert!(
-        !release(&[&mine, &other], &ready, recent),
-        "within the grace"
-    );
-    let mut credentials = waiting("team-a", "a", "2026-10-22T07:55:00Z");
-    if let Some(status) = credentials.status.as_mut() {
-        status.reason = Some(Reason::RegistryCredentialsMissing);
-    }
-    assert!(!release(&[&mine, &credentials], &ready, since));
-    let running = holding("team-a", "r", "2026-10-22T07:40:00Z");
-    assert!(
-        !release(&[&mine, &other, &running], &ready, since),
-        "its namespace is at its limit"
-    );
-    let roomy = BTreeMap::from([("team-a".to_owned(), 2)]);
-    assert!(release(&[&mine, &other, &running], &roomy, since));
-}
-
-#[test]
-fn a_released_run_does_not_block_the_run_that_took_its_slot() {
-    let mut released = waiting("team-c", "c", "2026-10-22T07:50:00Z");
-    if let Some(status) = released.status.as_mut() {
-        status.reason = Some(Reason::InsufficientResources);
-    }
-    let newer = waiting("team-a", "a", "2026-10-22T07:55:00Z");
-    assert!(admission(std::slice::from_ref(&released), &newer, 1, 1).is_ok());
-    let plain = waiting("team-c", "c", "2026-10-22T07:50:00Z");
-    assert!(admission(&[plain], &newer, 1, 1).is_err());
-    let taken = [started("team-a", "a", "2026-10-22T07:55:00Z")];
-    assert!(admission(&taken, &released, 1, 1).is_err());
-}
-
-#[test]
-fn a_daemon_active_a_moment_ago_is_not_freed() {
-    let up = ["team-a", "team-b"].map(str::to_owned);
-    let mut recent = run("a", A, Some(Phase::Succeeded), "2026-10-22T07:59:30Z");
-    recent.metadata.namespace = Some("team-a".to_owned());
-    let mut quiet = run("b", A, Some(Phase::Succeeded), "2026-10-22T07:58:00Z");
-    quiet.metadata.namespace = Some("team-b".to_owned());
-    assert_eq!(
-        idlest(&up, &[&recent, &quiet], "team-c", now(), QUIET),
-        Some("team-b")
-    );
-    assert_eq!(idlest(&up[..1], &[&recent], "team-c", now(), QUIET), None);
-    let mut new = waiting("team-a", "n", "2026-10-22T07:59:50Z");
-    new.status = None;
-    assert_eq!(idlest(&up[..1], &[&new], "team-c", now(), QUIET), None);
-}
-
-fn given_back(namespace: &str, name: &str, at: &str) -> BuildRun {
-    let mut run = waiting(namespace, name, at);
-    if let Some(status) = run.status.as_mut() {
-        status.reason = Some(Reason::InsufficientResources);
-    }
-    run
-}
-
-#[test]
-fn a_run_that_gave_its_slot_back_does_not_take_it_again() {
-    let released = given_back("team-c", "c", "2026-10-22T07:50:00Z");
-    let newer = waiting("team-a", "a", "2026-10-22T07:55:00Z");
-    assert!(admission(std::slice::from_ref(&newer), &released, 1, 1).is_err());
-    assert!(admission(std::slice::from_ref(&released), &newer, 1, 1).is_ok());
-    assert!(
-        admission(&[newer], &released, 1, 2).is_ok(),
-        "a second slot is free"
-    );
-}
-
-#[test]
-fn a_run_that_keeps_its_slot_while_it_waits_for_resources_keeps_its_place() {
-    let mut waiting_for_memory = holding("team-c", "c", "2026-10-22T07:50:00Z");
-    if let Some(status) = waiting_for_memory.status.as_mut() {
-        status.reason = Some(Reason::InsufficientResources);
-    }
-    let newer = waiting("team-a", "a", "2026-10-22T07:55:00Z");
-    assert!(
-        admission(
-            &[newer, waiting_for_memory.clone()],
-            &waiting_for_memory,
-            1,
-            1
-        )
-        .is_ok(),
-        "the newer run does not come before it"
-    );
-}
-
-#[test]
-fn a_run_gives_its_slot_to_a_run_that_comes_before_it_afterwards() {
-    let grace = Duration::from_mins(1);
-    let since: Timestamp = "2026-10-22T07:58:30Z".parse().unwrap();
-    let mine = holding("team-c", "c", "2026-10-22T07:50:00Z");
-    let ready = BTreeMap::from([("team-a".to_owned(), 1)]);
-    let newer = given_back("team-a", "a", "2026-10-22T07:55:00Z");
-    assert!(
-        release_slot(&[&mine, &newer], &mine, &ready, since, now(), grace),
-        "a run that gave its slot back earlier comes first, even if it is newer"
-    );
-}
-
-#[test]
-fn runs_that_gave_their_slots_back_take_turns() {
-    let released_at = |mut run: BuildRun, at: &str| {
-        if let Some(status) = run.status.as_mut() {
-            status.slot_released_at = Some(ts(at));
-        }
-        run
-    };
-    let early = released_at(
-        given_back("team-a", "a", "2026-10-22T07:55:00Z"),
-        "2026-10-22T07:40:00Z",
-    );
-    let late = released_at(
-        given_back("team-c", "c", "2026-10-22T07:50:00Z"),
-        "2026-10-22T07:58:00Z",
-    );
-    assert!(
-        admission(std::slice::from_ref(&late), &early, 1, 1).is_ok(),
-        "the run that gave its slot back earlier goes first"
-    );
-    assert!(
-        admission(std::slice::from_ref(&early), &late, 1, 1).is_err(),
-        "the other run is older but gave its slot back later"
-    );
-}
-
-#[test]
 fn daemon_out_of_memory_says_when_a_new_limit_applies() {
     let idle = Duration::from_mins(10);
     for (running, wanted, still_old) in [
@@ -2922,37 +2801,6 @@ fn an_early_wake_keeps_the_poll_due_at_the_original_time() {
         next_poll(&status, DEFAULT_POLL, now()),
         Duration::from_secs(5)
     );
-}
-
-#[test]
-fn a_returned_slot_goes_behind_its_own_namespace() {
-    let back = given_back("a", "old", "2026-10-22T07:00:00Z");
-    let next = waiting("a", "new", "2026-10-22T07:10:00Z");
-    assert!(admission(std::slice::from_ref(&back), &next, 1, 1).is_ok());
-    assert!(admission(&[next], &back, 1, 1).is_err());
-
-    let other = waiting("b", "other", "2026-10-22T07:05:00Z");
-    let recent = Turns::from([
-        ("a".to_owned(), ts("2026-10-22T07:20:00Z")),
-        ("b".to_owned(), now()),
-    ]);
-    assert!(admit_with_turns(&[other], &back, 1, 1, &recent).is_ok());
-}
-
-#[test]
-fn a_returned_slot_goes_to_the_namespace_that_waits() {
-    let mut back = given_back("a", "old", "2026-10-22T07:00:00Z");
-    if let Some(status) = back.status.as_mut() {
-        status.slot_released_at = Some(ts("2026-10-22T07:40:00Z"));
-    }
-    let other = waiting("b", "other", "2026-10-22T07:05:00Z");
-    let recent = Turns::from([
-        ("a".to_owned(), ts("2026-10-22T07:20:00Z")),
-        ("b".to_owned(), ts("2026-10-22T07:30:00Z")),
-    ]);
-    let runs = [back, other];
-    assert!(admit_with_turns(&runs, &runs[1], 1, 1, &recent).is_ok());
-    assert!(admit_with_turns(&runs, &runs[0], 1, 1, &recent).is_err());
 }
 
 #[test]

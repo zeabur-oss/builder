@@ -153,8 +153,16 @@ impl Cluster {
         let status = path.strip_suffix("/status");
         let path = status.unwrap_or(path);
         let Some(mut stored) = self.objects.get(path).cloned() else {
-            let collections = ["builds", "buildruns", "configmaps", "jobs", "pods"];
+            let collections = ["builds", "buildruns", "events", "jobs", "pods"];
             let last = path.rsplit('/').next().unwrap_or_default();
+            // A server-side apply creates the object.
+            if *method == Method::PATCH && status.is_none() && !sent["kind"].is_null() {
+                if !sent["metadata"]["uid"].is_null() {
+                    return failure(409, "Conflict");
+                }
+                let collection = path.rsplit_once('/').map_or("", |(up, _)| up);
+                return self.create(collection, sent);
+            }
             return if *method == Method::GET && collections.contains(&last) {
                 self.list(path, query)
             } else {
@@ -191,7 +199,7 @@ impl Cluster {
                 } else {
                     let own = &sent["metadata"]["finalizers"][0];
                     let mut all = meta["finalizers"].as_array().cloned().unwrap_or_default();
-                    if !all.contains(own) {
+                    if !own.is_null() && !all.contains(own) {
                         if !meta["deletionTimestamp"].is_null() {
                             return failure(422, "Invalid");
                         }
@@ -323,7 +331,6 @@ fn settings(namespace: &str, default_registry: &str) -> Settings {
             cpu: None,
             memory: None,
         },
-        pending_grace: Duration::from_mins(1),
         default_registry: default_registry.to_owned(),
         registry_ca: None,
         registry_http: true,
@@ -568,6 +575,38 @@ impl World {
             .unwrap();
         let [run] = <[BuildRun; 1]>::try_from(self.runs().await).unwrap();
         (self.api::<Build>().get(NAME).await.unwrap(), run)
+    }
+
+    /// A run in a Namespace that exists, as a daemon needs.
+    async fn startable_run(&self) -> BuildRun {
+        let (_, run) = self.build_with_run().await;
+        let namespace: Namespace =
+            serde_json::from_value(json!({"metadata": {"name": self.namespace}})).unwrap();
+        write::create_once(&Api::all(self.ctx.client.clone()), &namespace)
+            .await
+            .unwrap();
+        run
+    }
+
+    /// Reconciles `run`, which has no Job, and returns it as stored then.
+    async fn start(&self, run: &BuildRun) -> BuildRun {
+        let runs = self.api::<BuildRun>();
+        let mut run = runs.get(&run.name_any()).await.unwrap();
+        let status = run.status.clone().unwrap_or_default();
+        Box::pin(start(&self.ctx, &mut run, status)).await.unwrap();
+        runs.get(&run.name_any()).await.unwrap()
+    }
+
+    /// Another namespace's run, which waits for a slot.
+    async fn queue_elsewhere(&self) -> BuildRun {
+        let run: BuildRun = serde_json::from_value(json!({
+            "metadata": {"name": "other", "namespace": "team-b"}, "spec": {"buildRef": NAME},
+        }))
+        .unwrap();
+        write::create_once(&Api::all(self.ctx.client.clone()), &run)
+            .await
+            .unwrap();
+        run
     }
 }
 
@@ -1071,6 +1110,71 @@ async fn permission_diagnostics_use_the_configured_role_and_build_namespace() {
     let message = not_allowed(&ctx, &ns, &refusal).await.unwrap().unwrap();
     assert!(message.contains(&format!("create jobs in {ns} (denied)")));
     assert!(message.contains("bind the ClusterRole project-builder"));
+}
+
+#[tokio::test]
+async fn a_run_without_room_gives_its_slot_back_and_queues_once_its_daemon_is_scheduled() {
+    let world = World::in_memory().await;
+    let run = world.startable_run().await;
+    let pod = zeabur_builder_core::daemon::pod(&world.namespace);
+    let unschedulable: Pod = serde_json::from_value(json!({
+        "metadata": {"name": pod, "namespace": world.ctx.settings.daemon.namespace},
+        "status": {"conditions": [{
+            "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+            "message": "1 Insufficient memory.",
+        }]},
+    }))
+    .unwrap();
+    let pods = Api::<Pod>::namespaced(
+        world.ctx.client.clone(),
+        &world.ctx.settings.daemon.namespace,
+    );
+    write::create_once(&pods, &unschedulable).await.unwrap();
+    let next = || world.start(&run);
+    let short = next().await;
+    let status = short.status.clone().unwrap();
+    assert_eq!(status.reason, Some(Reason::InsufficientResources));
+    assert_eq!(status.buildkitd_instance, None);
+    // A write would wake the run at once, over and over.
+    assert_eq!(next().await.metadata, short.metadata);
+
+    // Another namespace's run takes the only slot.
+    let mut other = world.queue_elsewhere().await;
+    let limits = namespace_limits(&world.ctx, &world.namespace)
+        .await
+        .unwrap();
+    let slot = slot_for(&world.ctx, &other, &mut decide::Turns::new(), &limits).await;
+    assert_eq!(slot.unwrap().map_err(|refusal| refusal.message), Ok(()));
+    other.metadata.name = Some("holds".to_owned());
+    other.status = Some(BuildRunStatus {
+        job_ref: Some("holds".to_owned()),
+        ..BuildRunStatus::default()
+    });
+    write::create_once(&Api::all(world.ctx.client.clone()), &other)
+        .await
+        .unwrap();
+
+    pods.delete(&pod, &DeleteParams::default()).await.unwrap();
+    let starting = next().await.status.unwrap();
+    assert_eq!(starting.reason, Some(Reason::BuildkitdStarting));
+    assert_eq!(starting.buildkitd_instance, None);
+    let queued = next().await.status.unwrap();
+    assert_eq!(queued.reason, Some(Reason::QuotaExceeded));
+}
+
+#[tokio::test]
+async fn a_run_keeps_its_slot_while_its_daemon_starts() {
+    let world = World::in_memory().await;
+    let run = world.startable_run().await;
+    let admitted = world.start(&run).await;
+    // It is the turn of the other namespace now.
+    world.queue_elsewhere().await;
+    let waits = world.start(&run).await.status.unwrap();
+    assert_eq!(waits.reason, Some(Reason::BuildkitdStarting));
+    assert_eq!(
+        waits.buildkitd_instance,
+        admitted.status.unwrap().buildkitd_instance
+    );
 }
 
 #[tokio::test]

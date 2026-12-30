@@ -218,10 +218,6 @@ struct ControllerArgs {
     /// Builds all namespaces run at once. Namespaces take turns, oldest build first in each.
     #[arg(long, default_value_t = decide::DEFAULT_MAX_CLUSTER_BUILDS)]
     max_cluster_builds: u32,
-    /// How long a run waits for memory or CPU for its buildkitd before it gives its cluster slot
-    /// to a run that can start now, such as `1m`.
-    #[arg(long, default_value = "1m", value_parser = duration)]
-    buildkitd_pending_grace: Duration,
     /// Where the buildkitd of each namespace runs. Default: the controller's namespace.
     #[arg(long)]
     buildkitd_namespace: Option<String>,
@@ -357,7 +353,6 @@ impl ControllerArgs {
                 cpu: self.buildkitd_cpu_max,
                 memory: self.buildkitd_memory_max,
             },
-            pending_grace: self.buildkitd_pending_grace,
             default_registry: self.default_registry,
             registry_ca: self
                 .registry_ca
@@ -488,7 +483,6 @@ mod tests {
         let Command::Controller(args) = cli.command else {
             panic!("not the controller");
         };
-        assert_eq!(args.buildkitd_pending_grace, Duration::from_secs(60));
         assert_eq!(args.buildkitd_idle, Duration::from_secs(600));
         assert_eq!(args.job_deadline, Duration::from_secs(3600));
         assert_eq!(args.job_ttl, Duration::from_secs(600));

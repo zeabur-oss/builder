@@ -6,6 +6,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::{Method, Request, Response};
 use http_body_util::{BodyExt as _, Full};
+use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec, StatefulSetStatus};
 use k8s_openapi::api::autoscaling::v1::Scale;
 use k8s_openapi::api::core::v1::{
@@ -19,7 +20,9 @@ use kube::core::{ObjectList, TypeMeta};
 use kube::{Client, ResourceExt as _};
 use serde::Serialize;
 use zeabur_builder_api::annotations;
-use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, BuildRunStatus, CachePolicy};
+use zeabur_builder_api::build_run::{
+    BuildRun, BuildRunSpec, BuildRunStatus, CachePolicy, Phase, Reason,
+};
 use zeabur_builder_core::archive::sha256;
 use zeabur_builder_jobspec::buildkitd::Resources;
 use zeabur_builder_jobspec::{JobMemory, Placement};
@@ -831,6 +834,48 @@ async fn the_sweep_keeps_the_daemon_of_a_run_that_its_cache_misses() {
 
     lock(&cluster).runs.clear();
     assert_eq!(sweep().await, Some(0));
+}
+
+#[tokio::test]
+async fn the_sweep_stops_an_idle_daemon_for_a_run_of_another_namespace() {
+    let cluster = daemon_at(1, false).await;
+    let ago = |minutes| Some(Timestamp::now() - SignedDuration::from_mins(minutes));
+    let run = |namespace: &str, reason, completion_time: Option<Timestamp>| -> BuildRun {
+        let mut run: BuildRun = serde_json::from_value(serde_json::json!({
+            "metadata": {"name": "api-x7k2p", "namespace": namespace},
+            "spec": {"buildRef": "api"},
+        }))
+        .unwrap();
+        run.status = Some(BuildRunStatus {
+            phase: Some(completion_time.map_or(Phase::Pending, |_| Phase::Succeeded)),
+            reason,
+            completion_time,
+            ..BuildRunStatus::default()
+        });
+        run
+    };
+    let (cache, mut writer) = kube::runtime::reflector::store();
+    for (reason, replicas) in [
+        (Reason::QuotaExceeded, 1),
+        (Reason::InsufficientResources, 0),
+    ] {
+        for run in [
+            run(NAMESPACE, None, ago(2)),
+            run("other", Some(reason), None),
+        ] {
+            writer.apply_watcher_event(&kube::runtime::watcher::Event::Apply(run));
+        }
+        super::sweep(
+            &client(&cluster),
+            &settings(),
+            &cache,
+            &tokio::sync::Mutex::default(),
+        )
+        .await
+        .unwrap();
+        let set = stored_set(&cluster);
+        assert_eq!(set.spec.and_then(|s| s.replicas), Some(replicas));
+    }
 }
 
 #[tokio::test]

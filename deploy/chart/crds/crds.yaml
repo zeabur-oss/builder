@@ -1675,12 +1675,6 @@
                     "nullable": true,
                     "type": "string"
                   },
-                  "slotReleasedAt": {
-                    "description": "When the run last gave its cluster slot back to a run that could start. The queue puts a\nrun that gave its slot back behind every run that did so earlier.",
-                    "format": "date-time",
-                    "nullable": true,
-                    "type": "string"
-                  },
                   "source": {
                     "description": "What it builds: `spec.revision`, else what the controller found when it looked at the run.",
                     "nullable": true,
