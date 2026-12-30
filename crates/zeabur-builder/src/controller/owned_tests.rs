@@ -1137,6 +1137,7 @@ async fn a_terminal_run_still_owes_its_github_status_after_restart() {
     let pending = BuildRunStatus {
         phase: Some(Phase::Building),
         job_ref: run.metadata.name.clone(),
+        spec_hash: Some(decide::spec_hash(&build)),
         ..BuildRunStatus::default()
     };
     let running = apply_run_status(&runs, &run, pending).await.unwrap();
@@ -1169,19 +1170,20 @@ async fn a_terminal_run_still_owes_its_github_status_after_restart() {
         &next,
         BuildRunStatus {
             phase: Some(Phase::Succeeded),
+            spec_hash: Some(decide::spec_hash(&build)),
             ..BuildRunStatus::default()
         },
     )
     .await
     .unwrap();
     let mut history = [done, new];
-    assert!(!decide::prune(&history, 0, Some(1)).contains(&run.name_any()));
+    assert!(!decide::prune(&history, 0, "").contains(&run.name_any()));
     assert!(
         report_commits(&world.ctx, &build, &runs, &mut history)
             .await
             .unwrap()
     );
-    assert!(decide::prune(&history, 0, Some(1)).contains(&run.name_any()));
+    assert!(decide::prune(&history, 0, "").contains(&run.name_any()));
 }
 
 #[tokio::test]
@@ -1407,7 +1409,7 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
     }
     build.status = Some(BuildStatus {
         last_run_revision: Some(old.spec.revision.clone()),
-        last_run_generation: build.metadata.generation,
+        last_run_spec_hash: Some(decide::spec_hash(&build)),
         last_build_run_ref: old.metadata.name.clone(),
         ..BuildStatus::default()
     });

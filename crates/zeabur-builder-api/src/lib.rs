@@ -68,9 +68,6 @@ pub mod annotations {
     /// On a `Build`: an `http` or `https` URL of the page that shows it, such as a dashboard's.
     /// The commit statuses of its runs link to it as their details.
     pub const DETAILS_URL: &str = "builder.zeabur.com/details-url";
-    /// On a `BuildRun` the controller created: the `Build`'s `metadata.generation` when it was
-    /// created, which the `Build`'s `Ready` condition compares with the current one.
-    pub const BUILD_GENERATION: &str = "builder.zeabur.com/build-generation";
     /// Creation order among a Build's retained runs, to break ties in creation timestamps.
     pub const RUN_SEQUENCE: &str = "builder.zeabur.com/run-sequence";
     /// On a Namespace: overrides the controller's limit of concurrent builds, and with it how many

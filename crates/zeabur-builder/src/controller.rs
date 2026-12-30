@@ -63,7 +63,7 @@ use zeabur_builder_api::build::{
 };
 use zeabur_builder_api::build_run::{
     BuildRun, BuildRunSpec, BuildRunStatus, CommitStatusTarget, Phase, Reason, Trigger,
-    creation_order, recorded_generation,
+    creation_order,
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilder, Credential};
 use zeabur_builder_api::common::{ConditionStatus, ConditionType};
@@ -608,7 +608,8 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         }
     }
     answer_upload_request(&ctx, &build, &mut status, at).await?;
-    decide::summarise(&mut status, &runs, at, generation);
+    let hash = decide::spec_hash(&build);
+    decide::summarise(&mut status, &runs, at, generation, &hash);
     status.observed_generation = generation;
     let unchanged = build.status.as_ref().is_some_and(|old| {
         BuildStatus {
@@ -628,7 +629,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         .history_limit
         .and_then(|l| usize::try_from(l).ok())
         .unwrap_or(decide::DEFAULT_HISTORY);
-    for old in decide::prune(&runs, limit, generation) {
+    for old in decide::prune(&runs, limit, &hash) {
         runs_api
             .delete(&old, &DeleteParams::background())
             .await
@@ -850,10 +851,11 @@ async fn report_commits(
     for run in runs {
         let Some(status) = &run.status else { continue };
         let terminal = decide::is_finished(status.phase);
-        let destination = status
-            .github_status_pending
-            .as_ref()
-            .or_else(|| current.as_ref().filter(|_| same_generation(run, build)));
+        let destination = status.github_status_pending.as_ref().or_else(|| {
+            current
+                .as_ref()
+                .filter(|_| decide::built_from(run, &decide::spec_hash(build)))
+        });
         let Some(target) = destination else { continue };
         let superseded = !newest.insert((target.repository.clone(), run.spec.revision.clone()));
         if terminal && status.github_status_pending.is_some() {
@@ -894,10 +896,6 @@ async fn report_commits(
         }
     }
     Ok(delivered)
-}
-
-fn same_generation(run: &BuildRun, build: &Build) -> bool {
-    recorded_generation(run).is_none_or(|g| Some(g) == build.metadata.generation)
 }
 
 fn commit_target(build: &Build) -> Option<CommitStatusTarget> {
@@ -964,11 +962,7 @@ async fn create_run(
     let owner = build
         .controller_owner_ref(&())
         .ok_or(ControllerError::NoUid)?;
-    let generation = build.metadata.generation.unwrap_or_default().to_string();
-    let recorded = BTreeMap::from([
-        (annotations::BUILD_GENERATION.to_owned(), generation),
-        (annotations::RUN_SEQUENCE.to_owned(), sequence.to_string()),
-    ]);
+    let recorded = BTreeMap::from([(annotations::RUN_SEQUENCE.to_owned(), sequence.to_string())]);
     let annotated: BTreeMap<String, String> = build
         .annotations()
         .get(annotations::REBUILD)
@@ -1005,8 +999,6 @@ async fn create_run(
         && zeabur_builder_api::build_run::sequence(&existing) == Some(sequence)
         && existing.annotations().get(annotations::REBUILD)
             == run.annotations().get(annotations::REBUILD)
-        && existing.annotations().get(annotations::BUILD_GENERATION)
-            == run.annotations().get(annotations::BUILD_GENERATION)
         && existing
             .owner_references()
             .iter()
@@ -1067,7 +1059,7 @@ async fn cancel_run(ctx: &Context, build: &Build, name: &str) -> Result<(), Cont
     status.message = Some("a newer run replaced it".to_owned());
     status.completion_time = Some(now());
     status.github_status_pending = status.github_status_pending.or_else(|| {
-        same_generation(&run, build)
+        decide::built_from(&run, &decide::spec_hash(build))
             .then(|| commit_target(build))
             .flatten()
     });
@@ -1174,6 +1166,7 @@ async fn reconcile_run(
                 job_ref: status.job_ref,
                 buildkitd_instance: status.buildkitd_instance,
                 start_time: status.start_time,
+                spec_hash: status.spec_hash,
                 ..*result
             };
             let mut finished = decide::from_job(finished, &job);
@@ -1240,11 +1233,18 @@ async fn finish(
     let namespace = run.namespace().unwrap_or_default();
     let name = run.name_any();
     status.completion_time = Some(now());
+    // `start` puts the hash on the run before it can fail.
+    if status.spec_hash.is_none() {
+        status.spec_hash = run.status.as_ref().and_then(|s| s.spec_hash.clone());
+    }
     if status.github_status_pending.is_none() {
         status.github_status_pending = Api::<Build>::namespaced(ctx.client.clone(), &namespace)
             .get_opt(&run.spec.build_ref)
             .await?
-            .filter(|b| decide::belongs_to(run, b) && same_generation(run, b))
+            .filter(|b| {
+                decide::belongs_to(run, b)
+                    && status.spec_hash.as_ref() == Some(&decide::spec_hash(b))
+            })
             .and_then(|b| commit_target(&b));
     }
     let status = decide::run_status(run, status, now());
@@ -1832,6 +1832,11 @@ async fn start(
         Ok(found) => found,
         Err(refusal) => return refused(ctx, run, status, refusal).await,
     };
+    status.spec_hash = Some(decide::spec_hash(&build));
+    run.status
+        .get_or_insert_default()
+        .spec_hash
+        .clone_from(&status.spec_hash);
     let (tags, owned) = match static_checks(&ctx.settings, &build, run) {
         Ok(checked) => checked,
         Err(Refusal { message, .. }) => {
@@ -1901,6 +1906,10 @@ async fn start(
         memory: &limits.job_memory,
         saved_plan: saved_plan.as_deref(),
     });
+    // Recorded before the Job exists, so a controller that stops in between still knows what the
+    // Job was built from.
+    let runs = Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace);
+    apply_run_status(&runs, run, status.clone()).await?;
     if let Err(message) = create_job(ctx, &namespace, job).await? {
         return finish(ctx, run, run_failed(Reason::InfraError, message)).await;
     }

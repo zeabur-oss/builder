@@ -43,6 +43,8 @@ pub const MAX_BASE_IMAGES: usize = 10;
 
 /// The most exposed ports a `Build` or `BuildRun` records.
 pub const MAX_EXPOSED_PORTS: usize = 32;
+/// Longest hash of a `Build`'s settings: a SHA-256 in hex.
+pub const MAX_SPEC_HASH: usize = 64;
 /// Most conditions.
 pub const MAX_CONDITIONS: usize = 8;
 /// The longest upload token request the controller answers.
@@ -127,7 +129,7 @@ pub struct BuildSpec {
     #[cfg_attr(feature = "schema", schemars(extend("default" = "Replace")))]
     pub concurrency: Concurrency,
     /// Finished `BuildRun`s to keep. Default 10. Always keep the newest success, the run that
-    /// answered the last rebuild and the newest attempts overall and for the current generation.
+    /// answered the last rebuild and the newest attempts overall and for the current settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 100)))]
     pub history_limit: Option<i32>,
@@ -443,16 +445,17 @@ pub struct BuildStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
     pub last_run_revision: Option<String>,
-    /// The `metadata.generation` the controller last created a `BuildRun` for. A different
-    /// generation builds the revision again; deleting that run does not.
+    /// The `specHash` of the newest `BuildRun`. Settings with another hash build the revision
+    /// again; deleting that run does not.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_run_generation: Option<i64>,
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_SPEC_HASH)))]
+    pub last_run_spec_hash: Option<String>,
     /// The sequence of the last `BuildRun` recorded here. A run with a higher one was created but
     /// not recorded yet. The next run takes the number after it, also when runs were deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_sequence: Option<u64>,
     /// The newest `BuildRun` across all generations, including unfinished attempts. Compare
-    /// creation time, numeric run sequence, recorded Build generation and name in that order.
+    /// creation time, numeric run sequence and name in that order.
     /// Missing or invalid numbers sort before present values.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
@@ -467,10 +470,10 @@ pub struct BuildStatus {
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_EXPOSED_PORTS), inner(length(max = 32))))]
     pub exposed_ports: Vec<String>,
     /// `Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and
-    /// `BuilderReady` as the causes. For the current generation, `Ready` follows the newest
+    /// `BuilderReady` as the causes. For the current settings, `Ready` follows the newest
     /// attempt in the same order as `lastBuildRunRef`. It is `Unknown` while that attempt is
     /// unfinished or absent, `True` on success and `False` on failure or cancellation.
-    /// `Reconciling` names the newest unfinished attempt of this generation while any remain.
+    /// `Reconciling` names the newest unfinished attempt of these settings while any remain.
     /// It is `False` once all finish and absent before the first attempt.
     /// A `Build` with no `observedGeneration` is a
     /// new one, and its first status write marks that the controller has cleared its repositories.
@@ -562,14 +565,14 @@ pub enum ConditionReason {
     Found,
     /// `BuilderReady`: there is no such `ClusterBuilder`.
     BuilderNotFound,
-    /// `Ready`: no attempt exists for the current generation.
+    /// `Ready`: no attempt exists for the current settings.
     NotBuilt,
     /// `Reconciling` is `True` while any current attempt is unfinished.
     /// `Ready` is `Unknown` while the newest current attempt is unfinished.
     Building,
-    /// `Ready`: the newest attempt of the current generation succeeded.
+    /// `Ready`: the newest attempt of the current settings succeeded.
     Succeeded,
-    /// `Ready`: the newest attempt of the current generation failed without a reason.
+    /// `Ready`: the newest attempt of the current settings failed without a reason.
     Failed,
     /// A reason this version does not know.
     #[serde(other)]

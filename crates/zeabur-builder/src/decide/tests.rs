@@ -90,6 +90,11 @@ fn build() -> Build {
     build
 }
 
+/// The hash of the settings of [`build`].
+fn hash() -> String {
+    spec_hash(&build())
+}
+
 fn run(name: &str, revision: &str, phase: Option<Phase>, at: &str) -> BuildRun {
     let mut run = BuildRun::new(
         name,
@@ -101,12 +106,10 @@ fn run(name: &str, revision: &str, phase: Option<Phase>, at: &str) -> BuildRun {
         },
     );
     run.metadata.creation_timestamp = Some(Time(at.parse().unwrap()));
-    run.metadata.annotations = Some(BTreeMap::from([(
-        annotations::BUILD_GENERATION.to_owned(),
-        "1".to_owned(),
-    )]));
+    run.metadata.annotations = Some(BTreeMap::new());
     run.status = Some(BuildRunStatus {
         phase,
+        spec_hash: Some(hash()),
         completion_time: is_finished(phase).then(|| ts(at)),
         ..admitted(BuildRunStatus::default())
     });
@@ -258,7 +261,7 @@ fn a_spec_edit_builds_the_same_commit_again() {
     let mut build = build();
     build.status = Some(BuildStatus {
         last_run_revision: Some(B.to_owned()),
-        last_run_generation: Some(1),
+        last_run_spec_hash: Some(hash()),
         ..BuildStatus::default()
     });
     let runs = [run(
@@ -271,16 +274,18 @@ fn a_spec_edit_builds_the_same_commit_again() {
         next_run(&build, B, &runs, Trigger::Poll),
         NextRun::default()
     );
+    build.spec.builder_ref = "railpack".to_owned();
     build.metadata.generation = Some(2);
     assert_eq!(
         next_run(&build, B, &runs, Trigger::Poll).create,
         Some(Trigger::Manual)
     );
-    build.status.as_mut().unwrap().last_run_generation = Some(2);
+    let edited = Some(spec_hash(&build));
+    build.status.as_mut().unwrap().last_run_spec_hash = edited;
     assert_eq!(
         next_run(&build, B, &[], Trigger::Poll),
         NextRun::default(),
-        "deleting the run of the new generation does not build it again"
+        "deleting the run of the new settings does not build it again"
     );
 }
 
@@ -288,16 +293,14 @@ fn a_spec_edit_builds_the_same_commit_again() {
 fn a_spec_edit_starts_one_run_when_the_status_is_not_written_yet() {
     let mut build = build();
     build.spec.concurrency = Concurrency::Replace;
+    build.spec.builder_ref = "railpack".to_owned();
     build.metadata.generation = Some(2);
     build.status = Some(BuildStatus {
         last_run_revision: Some(B.to_owned()),
-        last_run_generation: Some(1),
+        last_run_spec_hash: Some(hash()),
         ..BuildStatus::default()
     });
-    let mut started = run("api-2", B, None, "2026-10-22T07:05:00Z");
-    started
-        .annotations_mut()
-        .insert(annotations::BUILD_GENERATION.to_owned(), "2".to_owned());
+    let started = run("api-2", B, None, "2026-10-22T07:05:00Z");
     let runs = [
         run("api-1", B, Some(Phase::Succeeded), "2026-10-22T07:00:00Z"),
         started,
@@ -305,7 +308,7 @@ fn a_spec_edit_starts_one_run_when_the_status_is_not_written_yet() {
     assert_eq!(
         next_run(&build, B, &runs, Trigger::Poll),
         NextRun::default(),
-        "the run of this generation is not replaced by another"
+        "the run of these settings is not replaced by another"
     );
 }
 
@@ -462,10 +465,10 @@ fn returning_to_a_previous_commit_is_a_new_attempt_even_if_b_failed() {
         let history = [b, a.clone()];
         let mut status = BuildStatus {
             last_run_revision: Some(B.to_owned()),
-            last_run_generation: Some(1),
+            last_run_spec_hash: Some(hash()),
             ..BuildStatus::default()
         };
-        summarise(&mut status, &history, now(), Some(1));
+        summarise(&mut status, &history, now(), Some(1), &hash());
         build.status = Some(status);
         assert_eq!(
             next_run(&build, A, &history, Trigger::Webhook).create,
@@ -602,7 +605,7 @@ fn pruning_keeps_the_answer_to_the_last_rebuild() {
         run("api-2", A, Some(Phase::Failed), "2026-10-22T02:00:00Z"),
         run("api-3", A, Some(Phase::Failed), "2026-10-22T03:00:00Z"),
     ];
-    assert_eq!(prune(&runs, 1, Some(1)), ["api-2"]);
+    assert_eq!(prune(&runs, 1, &hash()), ["api-2"]);
 }
 
 #[test]
@@ -614,9 +617,9 @@ fn pruning_keeps_the_newest_success() {
         run("api-4", B, Some(Phase::Cancelled), "2026-10-22T04:00:00Z"),
         run("api-5", B, Some(Phase::Building), "2026-10-22T05:00:00Z"),
     ];
-    assert_eq!(prune(&runs, 2, Some(1)), ["api-2"]);
-    assert_eq!(prune(&runs, 1, Some(1)), ["api-2", "api-3"]);
-    assert_eq!(prune(&runs, 10, Some(1)), Vec::<String>::new());
+    assert_eq!(prune(&runs, 2, &hash()), ["api-2"]);
+    assert_eq!(prune(&runs, 1, &hash()), ["api-2", "api-3"]);
+    assert_eq!(prune(&runs, 10, &hash()), Vec::<String>::new());
 }
 
 #[test]
@@ -1033,14 +1036,14 @@ fn summary_points_at_the_newest_success() {
         s.message = Some("exit code: 2".to_owned());
     }
     let mut status = BuildStatus::default();
-    summarise(&mut status, &[ok.clone()], now(), Some(1));
+    summarise(&mut status, &[ok.clone()], now(), Some(1), &hash());
     assert_eq!(
         status.latest_image.as_deref(),
         Some(format!("r/team-a/api:main-1-3e1a9c2@{DIGEST}").as_str())
     );
     assert_eq!(status.conditions[0].status, ConditionStatus::True);
 
-    summarise(&mut status, &[ok, bad], now(), Some(1));
+    summarise(&mut status, &[ok, bad], now(), Some(1), &hash());
     assert_eq!(status.latest_revision.as_deref(), Some(A));
     assert_eq!(status.last_build_run_ref.as_deref(), Some("api-2"));
     assert_eq!(status.conditions[0].status, ConditionStatus::False);
@@ -1102,7 +1105,7 @@ fn an_older_commit_finishing_late_does_not_replace_the_newer_image() {
     let runs = [older, newer];
 
     let mut status = BuildStatus::default();
-    summarise(&mut status, &runs, now(), Some(1));
+    summarise(&mut status, &runs, now(), Some(1), &hash());
     assert_eq!(status.latest_revision.as_deref(), Some(B));
     assert_eq!(
         status.latest_image.as_deref(),
@@ -1117,32 +1120,11 @@ fn an_older_commit_finishing_late_does_not_replace_the_newer_image() {
             .create
             .is_none()
     );
-    assert_eq!(prune(&runs, 0, Some(1)), ["api-1"]);
+    assert_eq!(prune(&runs, 0, &hash()), ["api-1"]);
 }
 
 #[test]
-fn equal_creation_times_keep_the_newer_generation_even_if_it_finished_first() {
-    let at = "2026-10-22T01:00:00Z";
-    let mut older = succeeded("api-z", A, at, &["old"]);
-    older.status.as_mut().unwrap().completion_time = Some(ts("2026-10-22T03:00:00Z"));
-    let mut newer = succeeded("api-a", B, at, &["new"]);
-    newer
-        .metadata
-        .annotations
-        .as_mut()
-        .unwrap()
-        .insert(annotations::BUILD_GENERATION.to_owned(), "2".to_owned());
-    newer.status.as_mut().unwrap().notified_at = Some(now());
-    for runs in [[older.clone(), newer.clone()], [newer, older]] {
-        let mut status = BuildStatus::default();
-        summarise(&mut status, &runs, now(), Some(2));
-        assert_eq!(status.latest_revision.as_deref(), Some(B));
-        assert_eq!(prune(&runs, 0, Some(2)), ["api-z"]);
-    }
-}
-
-#[test]
-fn sequence_orders_runs_from_the_same_generation() {
+fn sequence_orders_runs_created_at_the_same_time() {
     let at = "2026-10-22T01:00:00Z";
     let mut older = succeeded("api-z", A, at, &["old"]);
     let mut newer = succeeded("api-a", B, at, &["new"]);
@@ -1304,10 +1286,10 @@ fn exposed_ports_reach_the_build_status_from_the_newest_success() {
         s.image_digest = Some(DIGEST.to_owned());
     }
     let mut status = BuildStatus::default();
-    summarise(&mut status, &[ok.clone()], now(), Some(1));
+    summarise(&mut status, &[ok.clone()], now(), Some(1), &hash());
     assert_eq!(status.exposed_ports, ["3000/tcp", "53/udp"]);
 
-    summarise(&mut status, &[ok, portless], now(), Some(1));
+    summarise(&mut status, &[ok, portless], now(), Some(1), &hash());
     assert_eq!(status.exposed_ports, Vec::<String>::new());
 }
 
@@ -1336,7 +1318,7 @@ fn the_plan_a_run_saved_stays_until_a_newer_one() {
     }
 
     let mut status = BuildStatus::default();
-    summarise(&mut status, &[planned], now(), Some(1));
+    summarise(&mut status, &[planned], now(), Some(1), &hash());
     let recorded = Some(SavedPlan {
         image: format!("r/team-a/api@{PLAN}"),
         builder: "railpack".to_owned(),
@@ -1347,7 +1329,7 @@ fn the_plan_a_run_saved_stays_until_a_newer_one() {
         Some(format!("r/team-a/api:main-1-3e1a9c2@{DIGEST}").as_str())
     );
 
-    summarise(&mut status, &[replayed], now(), Some(1));
+    summarise(&mut status, &[replayed], now(), Some(1), &hash());
     assert_eq!(status.plan, recorded);
 }
 
@@ -1385,7 +1367,7 @@ fn a_saved_plan_names_the_builder_and_repository_of_its_job() {
     };
     planned.status = Some(from_job(finished, &job_of("agent", "r/team-a/old", None)));
     let mut status = BuildStatus::default();
-    summarise(&mut status, &[planned], now(), Some(1));
+    summarise(&mut status, &[planned], now(), Some(1), &hash());
     let saved = SavedPlan {
         image: format!("r/team-a/old@{PLAN}"),
         builder: "agent".to_owned(),
@@ -1777,6 +1759,8 @@ fn a_run_name_follows_the_build_the_commit_and_the_rebuild_value() {
     assert_ne!(name, run_name(&rebuilt, A, 1), "a rebuild");
     let mut edited = build.clone();
     edited.metadata.generation = Some(2);
+    assert_eq!(name, run_name(&edited, A, 1), "suspended and resumed");
+    edited.spec.builder_ref = "railpack".to_owned();
     assert_ne!(name, run_name(&edited, A, 1), "a spec edit");
     let mut recreated = build;
     recreated.metadata.uid = Some("uid-2".to_owned());
@@ -1903,7 +1887,7 @@ fn a_deleted_run_is_not_created_again() {
     let mut build = build();
     build.status = Some(BuildStatus {
         last_run_revision: Some(B.to_owned()),
-        last_run_generation: Some(1),
+        last_run_spec_hash: Some(hash()),
         ..BuildStatus::default()
     });
     assert_eq!(next_run(&build, B, &[], Trigger::Poll), NextRun::default());
@@ -2302,7 +2286,7 @@ fn the_longest_idle_daemon_goes_first() {
 fn ready_names_the_outcome_of_the_newest_attempt() {
     let ready = |runs: &[BuildRun]| {
         let mut status = BuildStatus::default();
-        summarise(&mut status, runs, now(), Some(1));
+        summarise(&mut status, runs, now(), Some(1), &hash());
         status.conditions[0].reason.clone()
     };
     assert_eq!(ready(&[]), "NotBuilt");
@@ -2327,13 +2311,16 @@ fn ready_names_the_outcome_of_the_newest_attempt() {
 }
 
 #[test]
-fn ready_waits_for_a_run_of_the_current_generation() {
+fn ready_waits_for_a_run_of_the_current_settings() {
+    let mut edited_build = build();
+    edited_build.spec.builder_ref = "railpack".to_owned();
+    let hash = spec_hash(&edited_build);
     let conditions = |runs: &[BuildRun], generation: i64, before: &[Condition]| {
         let mut status = BuildStatus {
             conditions: before.to_vec(),
             ..BuildStatus::default()
         };
-        summarise(&mut status, runs, now(), Some(generation));
+        summarise(&mut status, runs, now(), Some(generation), &hash);
         status.conditions
     };
     let kinds = |c: &[Condition]| {
@@ -2350,12 +2337,14 @@ fn ready_waits_for_a_run_of_the_current_generation() {
         [(ConditionType::Ready, ConditionStatus::Unknown)]
     );
 
-    // A run of the new generation is under way, then succeeds.
+    // A run of the new settings is under way, then succeeds.
     let mut building = run("api-2", A, Some(Phase::Building), "2026-10-22T02:00:00Z");
-    building.metadata.annotations = Some(BTreeMap::from([(
-        annotations::BUILD_GENERATION.to_owned(),
-        "2".to_owned(),
-    )]));
+    let of_edited = BuildRunStatus {
+        job_ref: Some("api-2".to_owned()),
+        spec_hash: Some(hash.clone()),
+        ..building.status.unwrap()
+    };
+    building.status = Some(of_edited.clone());
     let under_way = conditions(&[old.clone(), building.clone()], 2, &edited);
     assert_eq!(
         kinds(&under_way),
@@ -2364,7 +2353,10 @@ fn ready_waits_for_a_run_of_the_current_generation() {
             (ConditionType::Reconciling, ConditionStatus::True)
         ]
     );
-    building.status = run("api-2", A, Some(Phase::Succeeded), "2026-10-22T03:00:00Z").status;
+    building.status = Some(BuildRunStatus {
+        phase: Some(Phase::Succeeded),
+        ..of_edited
+    });
     let done = conditions(&[old, building], 2, &under_way);
     assert_eq!(
         kinds(&done),
@@ -2388,7 +2380,7 @@ fn a_build_is_stalled_while_its_source_or_builder_is_not_ready() {
         now(),
         Some(1),
     );
-    summarise(&mut status, &[], now(), Some(1));
+    summarise(&mut status, &[], now(), Some(1), &hash());
     let stalled = status
         .conditions
         .iter()
@@ -2412,7 +2404,7 @@ fn a_build_is_stalled_while_its_source_or_builder_is_not_ready() {
         now(),
         Some(1),
     );
-    summarise(&mut status, &[], now(), Some(1));
+    summarise(&mut status, &[], now(), Some(1), &hash());
     assert!(
         status
             .conditions
@@ -2833,7 +2825,7 @@ fn newest_attempt_controls_ready_independently_of_the_artifact() {
         }
         for runs in [[first.clone(), second.clone()], [second, first]] {
             let mut status = BuildStatus::default();
-            summarise(&mut status, &runs, now(), Some(1));
+            summarise(&mut status, &runs, now(), Some(1), &hash());
             assert_eq!(status.last_build_run_ref.as_deref(), Some("api-new"));
             let [outcome, work] = status.conditions.as_slice() else {
                 panic!("expected Ready and Reconciling")
@@ -2869,16 +2861,17 @@ fn newest_attempt_controls_ready_independently_of_the_artifact() {
                 notify_due(&build, &runs).unwrap().metadata.name,
                 Some(format!("api-{tag}"))
             );
-            assert!(!prune(&runs, 1, Some(1)).contains(&"api-new".to_owned()));
+            assert!(!prune(&runs, 1, &hash()).contains(&"api-new".to_owned()));
         }
     }
 
-    // The previous generation completes after a spec edit.
+    // A run of the previous settings completes after a spec edit.
+    build.spec.builder_ref = "agent".to_owned();
     let mut status = BuildStatus::default();
     let mut old = old;
     old.status.as_mut().unwrap().completion_time = Some(ts("2026-10-22T03:00:00Z"));
     let runs = [old];
-    summarise(&mut status, &runs, now(), Some(2));
+    summarise(&mut status, &runs, now(), Some(2), &spec_hash(&build));
     assert_eq!(status.last_build_run_ref.as_deref(), Some("api-old"));
     let [ready] = status.conditions.as_slice() else {
         panic!("no current work")
@@ -3033,7 +3026,7 @@ fn pruning_does_not_reset_turns() {
                 .cloned()
                 .collect();
             let limit = limits[round % 3];
-            let remove = prune(&local, limit, Some(1));
+            let remove = prune(&local, limit, &hash());
             if limit == 0 {
                 assert!(remove.contains(&name));
             }
@@ -3099,7 +3092,7 @@ fn an_unrecorded_run_is_recorded_and_a_deleted_one_is_not_forgotten() {
     for runs in [vec![a.clone(), b.clone()], vec![b]] {
         let mut status = BuildStatus {
             last_run_revision: Some(A.to_owned()),
-            last_run_generation: Some(1),
+            last_run_spec_hash: Some(hash()),
             last_run_sequence: Some(1),
             last_build_run_ref: Some("a".to_owned()),
             ..BuildStatus::default()
@@ -3110,12 +3103,12 @@ fn an_unrecorded_run_is_recorded_and_a_deleted_one_is_not_forgotten() {
             NextRun::default()
         );
 
-        summarise(&mut status, &runs, now(), Some(1));
+        summarise(&mut status, &runs, now(), Some(1), &hash());
         assert_eq!(status.last_run_revision.as_deref(), Some(B));
 
         // `b` is deleted.
         let left = std::slice::from_ref(&a);
-        summarise(&mut status, left, now(), Some(1));
+        summarise(&mut status, left, now(), Some(1), &hash());
         let build = build_with_status(&status);
         assert_eq!(next_run(&build, B, left, Trigger::Poll), NextRun::default());
         assert_eq!(
@@ -3131,11 +3124,11 @@ fn a_status_without_a_number_keeps_its_revision_after_the_run_is_deleted() {
     let runs = [numbered("a", A, 1, "2026-10-22T07:00:00Z")];
     let mut status = BuildStatus {
         last_run_revision: Some(B.to_owned()),
-        last_run_generation: Some(1),
+        last_run_spec_hash: Some(hash()),
         last_build_run_ref: Some("b".to_owned()),
         ..BuildStatus::default()
     };
-    summarise(&mut status, &runs, now(), Some(1));
+    summarise(&mut status, &runs, now(), Some(1), &hash());
     assert_eq!(status.last_run_revision.as_deref(), Some(B));
     let build = build_with_status(&status);
     assert_eq!(
@@ -3158,7 +3151,7 @@ fn a_run_started_by_hand_stands_for_its_own_commit_only() {
     let by_hand = run("by-hand", B, None, "2026-10-22T07:01:00Z");
     let build = build_with_status(&BuildStatus {
         last_run_revision: Some(A.to_owned()),
-        last_run_generation: Some(1),
+        last_run_spec_hash: Some(hash()),
         last_run_sequence: Some(1),
         ..BuildStatus::default()
     });
@@ -3188,4 +3181,112 @@ fn a_run_started_by_hand_stands_for_its_own_commit_only() {
 fn a_manual_run_with_no_owner_still_follows_its_build() {
     let manual = run("manual", A, None, "2026-10-22T07:00:00Z");
     assert!(belongs_to(&manual, &build()));
+}
+
+/// A run a person made: the controller put nothing on it.
+fn by_hand(name: &str, revision: &str, phase: Option<Phase>, at: &str) -> BuildRun {
+    let mut run = run(name, revision, phase, at);
+    run.metadata.annotations = None;
+    run
+}
+
+#[test]
+fn a_run_made_by_hand_decides_whether_its_build_is_ready() {
+    let failed = run("api-1", "a", Some(Phase::Failed), "2026-10-22T07:00:00Z");
+    let fixed = by_hand("api-2", "a", Some(Phase::Succeeded), "2026-10-22T07:10:00Z");
+    let mut status = BuildStatus::default();
+    summarise(&mut status, &[failed, fixed], now(), Some(1), &hash());
+    assert_eq!(status.last_build_run_ref.as_deref(), Some("api-2"));
+    let ready = status
+        .conditions
+        .iter()
+        .find(|c| c.kind == ConditionType::Ready)
+        .unwrap();
+    assert_eq!(ready.status, ConditionStatus::True, "{ready:?}");
+}
+
+#[test]
+fn suspending_and_resuming_starts_no_build() {
+    let done = run("api-1", "a", Some(Phase::Succeeded), "2026-10-22T07:00:00Z");
+    let mut build = build();
+    let mut status = BuildStatus {
+        last_run_revision: Some("a".to_owned()),
+        last_run_spec_hash: Some(hash()),
+        ..BuildStatus::default()
+    };
+    summarise(
+        &mut status,
+        std::slice::from_ref(&done),
+        now(),
+        Some(1),
+        &hash(),
+    );
+    build.status = Some(status);
+    // Suspended is generation 2 and resumed is generation 3.
+    build.metadata.generation = Some(3);
+    assert_eq!(
+        next_run(&build, "a", &[done], Trigger::Poll),
+        NextRun::default()
+    );
+}
+
+#[test]
+fn only_settings_that_decide_the_image_change_the_hash() {
+    let before = hash();
+    let edit = |change: fn(&mut BuildSpec)| {
+        let mut build = build();
+        change(&mut build.spec);
+        spec_hash(&build)
+    };
+    for changed in [
+        edit(|s| s.source.context_dir = Some("web".to_owned())),
+        edit(|s| s.builder_ref = "railpack".to_owned()),
+        edit(|s| s.output = Some(OutputSpec::default())),
+        edit(|s| {
+            s.env.push(zeabur_builder_api::build::EnvVar {
+                name: "MODE".to_owned(),
+                value: Some("production".to_owned()),
+                value_from: None,
+            });
+        }),
+    ] {
+        assert_ne!(changed, before);
+    }
+    for same in [
+        edit(|s| s.suspend = true),
+        edit(|s| s.history_limit = Some(3)),
+        edit(|s| s.concurrency = Concurrency::Queue),
+        edit(|s| s.triggers.poll_interval = Some("5m".to_owned())),
+    ] {
+        assert_eq!(same, before);
+    }
+}
+
+#[test]
+fn an_upgrade_keeps_ready_and_starts_no_build() {
+    let mut done = succeeded("api-1", A, "2026-10-22T07:00:00Z", &["old"]);
+    done.status.as_mut().unwrap().spec_hash = None;
+    let runs = [done];
+    let mut build = build();
+    let mut status = BuildStatus {
+        observed_generation: Some(1),
+        last_run_revision: Some(A.to_owned()),
+        ..BuildStatus::default()
+    };
+    build.status = Some(status.clone());
+    assert_eq!(
+        next_run(&build, A, &runs, Trigger::Poll),
+        NextRun::default()
+    );
+    summarise(&mut status, &runs, now(), Some(1), &spec_hash(&build));
+    assert_eq!(status.conditions[0].status, ConditionStatus::True);
+    assert_eq!(status.last_run_spec_hash, Some(spec_hash(&build)));
+
+    // The settings changed while the controller was down.
+    build.spec.builder_ref = "railpack".to_owned();
+    build.metadata.generation = Some(2);
+    assert_eq!(
+        next_run(&build, A, &runs, Trigger::Poll).create,
+        Some(Trigger::Manual)
+    );
 }

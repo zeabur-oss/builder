@@ -628,7 +628,7 @@
                     "type": "array"
                   },
                   "historyLimit": {
-                    "description": "Finished `BuildRun`s to keep. Default 10. Always keep the newest success, the run that\nanswered the last rebuild and the newest attempts overall and for the current generation.",
+                    "description": "Finished `BuildRun`s to keep. Default 10. Always keep the newest success, the run that\nanswered the last rebuild and the newest attempts overall and for the current settings.",
                     "format": "int32",
                     "maximum": 100.0,
                     "minimum": 1.0,
@@ -925,7 +925,7 @@
                     "type": "array"
                   },
                   "conditions": {
-                    "description": "`Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and\n`BuilderReady` as the causes. For the current generation, `Ready` follows the newest\nattempt in the same order as `lastBuildRunRef`. It is `Unknown` while that attempt is\nunfinished or absent, `True` on success and `False` on failure or cancellation.\n`Reconciling` names the newest unfinished attempt of this generation while any remain.\nIt is `False` once all finish and absent before the first attempt.\nA `Build` with no `observedGeneration` is a\nnew one, and its first status write marks that the controller has cleared its repositories.",
+                    "description": "`Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and\n`BuilderReady` as the causes. For the current settings, `Ready` follows the newest\nattempt in the same order as `lastBuildRunRef`. It is `Unknown` while that attempt is\nunfinished or absent, `True` on success and `False` on failure or cancellation.\n`Reconciling` names the newest unfinished attempt of these settings while any remain.\nIt is `False` once all finish and absent before the first attempt.\nA `Build` with no `observedGeneration` is a\nnew one, and its first status write marks that the controller has cleared its repositories.",
                     "items": {
                       "description": "A status condition, as `metav1.Condition`.",
                       "properties": {
@@ -995,7 +995,7 @@
                     "type": "array"
                   },
                   "lastBuildRunRef": {
-                    "description": "The newest `BuildRun` across all generations, including unfinished attempts. Compare\ncreation time, numeric run sequence, recorded Build generation and name in that order.\nMissing or invalid numbers sort before present values.",
+                    "description": "The newest `BuildRun` across all generations, including unfinished attempts. Compare\ncreation time, numeric run sequence and name in that order.\nMissing or invalid numbers sort before present values.",
                     "maxLength": 253,
                     "nullable": true,
                     "type": "string"
@@ -1005,12 +1005,6 @@
                     "format": "date-time",
                     "nullable": true,
                     "type": "string"
-                  },
-                  "lastRunGeneration": {
-                    "description": "The `metadata.generation` the controller last created a `BuildRun` for. A different\ngeneration builds the revision again; deleting that run does not.",
-                    "format": "int64",
-                    "nullable": true,
-                    "type": "integer"
                   },
                   "lastRunRevision": {
                     "description": "The revision the controller last created a `BuildRun` for. Deleting that run does not\nbuild the revision again.",
@@ -1025,6 +1019,12 @@
                     "minimum": 0.0,
                     "nullable": true,
                     "type": "integer"
+                  },
+                  "lastRunSpecHash": {
+                    "description": "The `specHash` of the newest `BuildRun`. Settings with another hash build the revision\nagain; deleting that run does not.",
+                    "maxLength": 64,
+                    "nullable": true,
+                    "type": "string"
                   },
                   "lastWebhookAt": {
                     "description": "When a webhook last woke this `Build`; written by the receiver only. Later than\n`lastResolvedAt`: the ref is asked again.",
@@ -1669,6 +1669,12 @@
                   "slotReleasedAt": {
                     "description": "When the run last gave its cluster slot back to a run that could start. The queue puts a\nrun that gave its slot back behind every run that did so earlier.",
                     "format": "date-time",
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "specHash": {
+                    "description": "A hash of the `Build`'s settings the run built with: `source`, `builderRef`, `output` and\n`env`. The run counts for the `Build`'s `Ready` condition while the `Build` has the same.",
+                    "maxLength": 64,
                     "nullable": true,
                     "type": "string"
                   },

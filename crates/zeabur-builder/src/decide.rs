@@ -11,12 +11,11 @@ use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use serde::Serialize;
 use zeabur_builder_api::build::{
-    ArchiveSource, Build, BuildStatus, Concurrency, ConditionReason, SavedPlan,
+    ArchiveSource, Build, BuildSpec, BuildStatus, Concurrency, ConditionReason, SavedPlan,
 };
 use zeabur_builder_api::build_run::{
     self as run_api, BuildRun, BuildRunStatus, CacheStats, DockerfileSource, Phase, PlanReport,
-    PlanSource, PlanStop, Reason, StepState, Trigger, creation_order, recorded_generation,
-    sequence,
+    PlanSource, PlanStop, Reason, StepState, Trigger, creation_order, sequence,
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilderSpec, ModelAuth, Planner};
 use zeabur_builder_api::common::{Condition, ConditionStatus, ConditionType, SecretKeyRef};
@@ -402,13 +401,13 @@ pub(crate) fn run_prefix(build: &Build) -> String {
 }
 
 /// The name of the run the `Build` reconciler creates for `revision`: [`run_prefix`] and five
-/// characters from a SHA-256 of the `Build`'s UID and generation, sequence, commit and `rebuild`
+/// characters from a SHA-256 of the `Build`'s UID and [`spec_hash`], sequence, commit and `rebuild`
 /// value, so a controller that decides the same run again gives it the same name and the second
 /// create gets `409 Conflict`.
 pub(crate) fn run_name(build: &Build, revision: &str, attempt: u64) -> String {
     let input: Vec<u8> = [
         build.metadata.uid.as_deref().unwrap_or_default(),
-        &build.metadata.generation.unwrap_or_default().to_string(),
+        &spec_hash(build),
         &attempt.to_string(),
         revision,
         rebuild_value(&build.metadata).unwrap_or_default(),
@@ -463,8 +462,8 @@ fn built_by_hand(runs: &[BuildRun], remote: &str, attempt: Option<&str>) -> bool
 ///
 /// Only the latest attempt suppresses a repeat, even on failure, and so does a newer run that a
 /// person started for the same commit. A spec edit is the exception:
-/// when the last run was created for another
-/// generation and no run in `runs` records this one, the commit builds again, as `Manual`. The
+/// when the last run was built from other
+/// settings and no run in `runs` has the current ones, the commit builds again, as `Manual`. The
 /// check of `runs` matters because the cached `Build` can lag the status this reconciler wrote. A
 /// [pending rebuild](pending_rebuild) does the same. A new commit is built with `found_by`.
 pub(crate) fn next_run(
@@ -489,11 +488,11 @@ pub(crate) fn next_run(
         })
         .or(latest);
     let new_commit = attempt != Some(remote) && !built_by_hand(runs, remote, attempt);
+    let hash = spec_hash(build);
+    let recorded = status.and_then(|s| recorded_hash(s, build.metadata.generation, &hash));
     let spec_changed = last_run.is_some()
-        && status.and_then(|s| s.last_run_generation) != build.metadata.generation
-        && !runs
-            .iter()
-            .any(|r| built_from(r, build.metadata.generation));
+        && recorded.as_deref() != Some(&hash)
+        && !runs.iter().any(|r| built_from(r, &hash));
     let trigger = if new_commit {
         found_by
     } else if spec_changed || pending_rebuild(build, runs).is_some() {
@@ -546,20 +545,62 @@ pub(crate) fn latest_success(runs: &[BuildRun]) -> Option<&BuildRun> {
         .max_by_key(|r| creation_order(r))
 }
 
-/// Whether `run` was created for the `Build`'s `generation`.
-fn built_from(run: &BuildRun, generation: Option<i64>) -> bool {
-    recorded_generation(run) == generation
+/// A SHA-256 of the settings that decide a `Build`'s image. The other settings can change without
+/// a new build.
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "a new setting must be put on one side"
+)]
+pub(crate) fn spec_hash(build: &Build) -> String {
+    let BuildSpec {
+        source,
+        builder_ref,
+        output,
+        env,
+        triggers: _,
+        concurrency: _,
+        history_limit: _,
+        notify: _,
+        suspend: _,
+    } = &build.spec;
+    let settings = serde_json::json!([source, builder_ref, output, env]).to_string();
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, settings.as_bytes());
+    zeabur_builder_core::archive::hex(digest.as_ref())
+}
+
+/// The hash of the settings `run` builds with. A run without a Job reads the settings when it
+/// starts, so it has the `current` ones. `None`: a run that ended before it read them.
+fn run_hash<'a>(run: &'a BuildRun, current: &'a str) -> Option<&'a str> {
+    let status = run.status.as_ref();
+    if !is_finished(phase(run)) && status.is_none_or(|s| s.job_ref.is_none()) {
+        return Some(current);
+    }
+    status.and_then(|s| s.spec_hash.as_deref())
+}
+
+/// Whether `run` builds with the settings whose [`spec_hash`] is `current`.
+pub(crate) fn built_from(run: &BuildRun, current: &str) -> bool {
+    run_hash(run, current) == Some(current)
+}
+
+/// The [`spec_hash`] of the `Build`'s last run. Builder v0.4.1 and earlier recorded none: settings
+/// that it already acted on count as built, so an upgrade starts no build.
+fn recorded_hash(status: &BuildStatus, generation: Option<i64>, current: &str) -> Option<String> {
+    status.last_run_spec_hash.clone().or_else(|| {
+        (status.last_run_revision.is_some() && status.observed_generation == generation)
+            .then(|| current.to_owned())
+    })
 }
 
 /// Prune oldest completions first, preserving the evidence for the run reference,
 /// current conditions, latest image and last answered rebuild.
-pub(crate) fn prune(runs: &[BuildRun], limit: usize, generation: Option<i64>) -> Vec<String> {
+pub(crate) fn prune(runs: &[BuildRun], limit: usize, hash: &str) -> Vec<String> {
     let keep = [
         latest_success(runs),
         answered_rebuild(runs),
         runs.iter().max_by_key(|r| creation_order(r)),
         runs.iter()
-            .filter(|r| built_from(r, generation))
+            .filter(|r| built_from(r, hash))
             .max_by_key(|r| creation_order(r)),
     ]
     .map(|r| r.and_then(|r| r.metadata.name.as_deref()));
@@ -1379,17 +1420,51 @@ pub(crate) fn unrecorded<'a>(
         .filter(|r| sequence(r) > recorded)
 }
 
-fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun]) {
+fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun], hash: &str) {
     status.last_run_sequence = recorded_sequence(status, runs);
     if let Some(run) = unrecorded(Some(status), runs) {
         status.last_run_revision = Some(run.spec.revision.clone());
-        status.last_run_generation = recorded_generation(run);
         status.last_run_sequence = sequence(run);
     }
-    status.last_build_run_ref = runs
-        .iter()
-        .max_by_key(|r| creation_order(r))
-        .and_then(|r| r.metadata.name.clone());
+    let newest = runs.iter().max_by_key(|r| creation_order(r));
+    if let Some(built) = newest.and_then(|r| run_hash(r, hash)) {
+        status.last_run_spec_hash = Some(built.to_owned());
+    }
+    status.last_build_run_ref = newest.and_then(|r| r.metadata.name.clone());
+}
+
+/// The `Ready` condition the newest run of the current settings gives.
+fn readiness(newest: Option<&BuildRun>) -> (ConditionStatus, String, String) {
+    let Some(run) = newest else {
+        return (
+            ConditionStatus::Unknown,
+            ConditionReason::NotBuilt.to_string(),
+            String::new(),
+        );
+    };
+    let status = run.status.clone().unwrap_or_default();
+    let name = run.metadata.name.as_deref().unwrap_or_default();
+    if !is_finished(status.phase) {
+        (
+            ConditionStatus::Unknown,
+            ConditionReason::Building.to_string(),
+            format!("{name} is in progress"),
+        )
+    } else if status.phase == Some(Phase::Succeeded) {
+        (
+            ConditionStatus::True,
+            ConditionReason::Succeeded.to_string(),
+            format!("{name} built {}", run.spec.revision),
+        )
+    } else {
+        (
+            ConditionStatus::False,
+            status
+                .reason
+                .map_or_else(|| ConditionReason::Failed.to_string(), |r| r.to_string()),
+            format!("{name}: {}", status.message.unwrap_or_default()),
+        )
+    }
 }
 
 /// `Build.status` fields that follow from its runs. The image and the plan name the repository
@@ -1399,7 +1474,11 @@ pub(crate) fn summarise(
     runs: &[BuildRun],
     now: Timestamp,
     generation: Option<i64>,
+    hash: &str,
 ) {
+    // The runs of Builder v0.4.1 and earlier have no hash. They count as the last one recorded.
+    let recorded = recorded_hash(status, generation, hash);
+    status.last_run_spec_hash.clone_from(&recorded);
     if let Some(run) = latest_success(runs) {
         let run_status = run.status.clone().unwrap_or_default();
         status.latest_revision = Some(run.spec.revision.clone());
@@ -1419,42 +1498,13 @@ pub(crate) fn summarise(
         }
         status.exposed_ports = run_status.exposed_ports;
     }
-    summarise_attempt(status, runs);
-    let current = || runs.iter().filter(|r| built_from(r, generation));
+    summarise_attempt(status, runs, hash);
+    let current = || {
+        runs.iter()
+            .filter(|r| run_hash(r, hash).or(recorded.as_deref()) == Some(hash))
+    };
     let newest = current().max_by_key(|r| creation_order(r));
-    let (ready, reason, message) = newest.map_or_else(
-        || {
-            (
-                ConditionStatus::Unknown,
-                ConditionReason::NotBuilt.to_string(),
-                String::new(),
-            )
-        },
-        |run| {
-            let s = run.status.clone().unwrap_or_default();
-            let name = run.metadata.name.clone().unwrap_or_default();
-            if !is_finished(s.phase) {
-                (
-                    ConditionStatus::Unknown,
-                    ConditionReason::Building.to_string(),
-                    format!("{name} is in progress"),
-                )
-            } else if s.phase == Some(Phase::Succeeded) {
-                (
-                    ConditionStatus::True,
-                    ConditionReason::Succeeded.to_string(),
-                    format!("{name} built {}", run.spec.revision),
-                )
-            } else {
-                (
-                    ConditionStatus::False,
-                    s.reason
-                        .map_or_else(|| ConditionReason::Failed.to_string(), |r| r.to_string()),
-                    format!("{name}: {}", s.message.unwrap_or_default()),
-                )
-            }
-        },
-    );
+    let (ready, reason, message) = readiness(newest);
     set_condition(
         &mut status.conditions,
         ConditionType::Ready,
