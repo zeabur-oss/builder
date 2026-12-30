@@ -8,7 +8,6 @@ mod decide;
 mod error_chain;
 mod github;
 mod github_app;
-mod leader;
 mod notify;
 mod output;
 mod record;

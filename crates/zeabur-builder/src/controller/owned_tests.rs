@@ -309,7 +309,6 @@ fn context(client: &Client, namespace: &str, default_registry: &str) -> Arc<Cont
     );
     Arc::new(Context {
         client: client.clone(),
-        leader: Leader::held(),
         resolver: Resolver::new(connector, http.clone()),
         http,
         registry_ca: None,

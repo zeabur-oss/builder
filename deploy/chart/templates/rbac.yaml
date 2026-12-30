@@ -11,13 +11,16 @@ metadata:
   labels: {{- include "builder.labels" . | nindent 4 }}
 rules:
   - apiGroups: [builder.zeabur.com]
-    resources: [builds, clusterbuilders]
+    resources: [builds]
     verbs: [get, list, watch]
+  - apiGroups: [builder.zeabur.com]
+    resources: [clusterbuilders]
+    verbs: [get]
   - apiGroups: [builder.zeabur.com]
     resources: [buildruns]
     verbs: [get, list, watch, create, delete]
   - apiGroups: [builder.zeabur.com]
-    resources: [builds/status, buildruns/status, clusterbuilders/status]
+    resources: [builds/status, buildruns/status]
     verbs: [get, patch]
   # Jobs are watched in every namespace by label, which RBAC cannot narrow. Creating and deleting
   # them is in the {{ .Release.Name }}-zeabur-builder-namespace role below.
@@ -97,8 +100,8 @@ subjects:
   - {kind: ServiceAccount, name: zeabur-builder, namespace: {{ .Release.Namespace }}}
 {{- end }}
 ---
-# Each namespace's buildkitd, the GitHub App's installation grants, the records of the
-# repositories pushed for each Build and the leader election Lease, in this namespace only.
+# Each namespace's buildkitd, the GitHub App's installation grants and the records of
+# the repositories pushed for each Build, in this namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -125,14 +128,6 @@ rules:
   - apiGroups: [""]
     resources: [configmaps]
     verbs: [get, list, create, update, delete]
-  # The leader election Lease. `create` cannot be limited to one name.
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
-    verbs: [create]
-  - apiGroups: [coordination.k8s.io]
-    resources: [leases]
-    resourceNames: [zeabur-builder]
-    verbs: [get, patch]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

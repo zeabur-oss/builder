@@ -4,7 +4,7 @@ metadata:
   name: zeabur-builder
   labels: {{- include "builder.labels" . | nindent 4 }}
 spec:
-  # Only the holder of the Lease `zeabur-builder` reconciles. Another replica waits for it.
+  # Not more than one: the controller keeps the order of waiting builds in memory.
   replicas: 1
   strategy: {type: Recreate}
   selector:

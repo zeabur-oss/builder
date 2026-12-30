@@ -89,7 +89,11 @@ Zeabur Builder 使用 `Build`、`BuildRun` 与 `ClusterBuilder` 三种自定义�
 
 `Build` 指定 Git 仓库与构建器。控制器每次尝试构建时都会创建一个 `BuildRun`，记录该次构建的状态与结果。
 
-每个 `ClusterBuilder` 的状态列出控制器给每次构建的设置，所有构建器都相同：`buildDefaults` 是一次构建的 `requests` 和 `limits`，各有 `cpu` 与 `memory`；`buildCeiling` 是一次构建最多能获得的 CPU 与内存，无论命名空间的注解要求多少都不会超过，没有这个值表示没有上限；`defaultConcurrentBuilds` 是命名空间没有用注解另行设置时，同时能运行的构建数。buildkitd 容器请求的资源是每次构建的值乘以命名空间的同时构建数。
+每次构建可用的资源和同时构建数，来自 chart 的 `buildkitd.resources` 和 `maxConcurrentBuilds`。buildkitd 容器请求的资源是每次构建的值乘以命名空间的同时构建数。运行以下命令查看当前的设置值：
+
+```sh
+helm -n builder-system get values builder --all
+```
 
 集群按命名空间轮流分配构建名额。名额已满的命名空间暂时跳过。没有分配记录的命名空间优先，接着看各个命名空间上次分到名额的时间，时间越早越靠前。
 
@@ -98,10 +102,6 @@ Zeabur Builder 使用 `Build`、`BuildRun` 与 `ClusterBuilder` 三种自定义�
 假设 A 先提交了十个构建，B 随后提交了一个。两边都没有分配记录时，A 拿到第一个名额，B 拿到第二个。有多个名额时，构建会一起开始。等待集群名额时，提示消息会显示按此顺序能先开始的构建数量。
 
 只要命名空间里还有未完成的构建，控制器就会在内存中记住上次分配名额的时间，清理历史记录不会改变排队顺序。控制器重启后，会根据剩余 BuildRun 中的 Job 开始时间和让出名额的时间来排序。
-
-```sh
-kubectl get clusterbuilder dockerfile -o jsonpath='{.status}'
-```
 
 ## 确认结果
 

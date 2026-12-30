@@ -218,10 +218,10 @@ mod tests {
                 .open_api_v3_schema
                 .as_ref()
                 .unwrap();
-            for part in ["spec", "status"] {
+            for (part, properties) in schema.properties.iter().flatten() {
                 walk(
                     &format!("{}.{part}", crd.spec.names.kind),
-                    &schema.properties.as_ref().unwrap()[part],
+                    properties,
                     &mut unbounded,
                 );
             }

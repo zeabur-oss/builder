@@ -27,7 +27,6 @@ use zeabur_builder_jobspec::Placement;
 use zeabur_builder_jobspec::buildkitd::{self, DaemonInputs, Resources};
 
 use crate::decide;
-use crate::leader::Leader;
 use crate::tls::{self, Pems};
 use crate::write::MANAGER;
 
@@ -487,14 +486,13 @@ async fn sweep(
     Ok(())
 }
 
-/// Sweeps every 30 seconds while this replica is the leader, until the process ends. The first
-/// sweep waits for the cache of runs: an empty cache would make every daemon look idle.
+/// Sweeps every 30 seconds until the process ends. The first sweep waits for the cache of runs: an
+/// empty cache would make every daemon look idle.
 #[expect(clippy::infinite_loop, reason = "runs for the life of the process")]
 pub(crate) async fn sweep_forever(
     client: Client,
     settings: Arc<Settings>,
     runs: Store<BuildRun>,
-    leader: Leader,
     admitting: Arc<tokio::sync::Mutex<decide::Turns>>,
 ) {
     if runs.wait_until_ready().await.is_err() {
@@ -504,9 +502,6 @@ pub(crate) async fn sweep_forever(
     interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
         interval.tick().await;
-        if !leader.is_leader() {
-            continue;
-        }
         if let Err(e) = sweep(&client, &settings, &runs, &admitting).await {
             tracing::warn!(error = %e, "buildkitd sweep");
         }

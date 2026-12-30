@@ -101,17 +101,17 @@ Expected output:
 deployment "zeabur-builder" successfully rolled out
 ```
 
-Then check that the controller has picked up both builders:
+Then check that both builders are there:
 
 ```sh
-kubectl wait --for=condition=Ready clusterbuilder/dockerfile clusterbuilder/railpack --timeout=2m
+kubectl get clusterbuilder dockerfile railpack -o name
 ```
 
 Expected output:
 
 ```text
-clusterbuilder.builder.zeabur.com/dockerfile condition met
-clusterbuilder.builder.zeabur.com/railpack condition met
+clusterbuilder.builder.zeabur.com/dockerfile
+clusterbuilder.builder.zeabur.com/railpack
 ```
 
 If either command times out, read the controller's log with `kubectl -n builder-system logs deployment/zeabur-builder`.

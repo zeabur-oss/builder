@@ -86,7 +86,7 @@ kubectl -n builder-system rollout status deployment/zeabur-builder --timeout=5m
 The ClusterBuilder is still there:
 
 ```sh
-kubectl wait --for=condition=Ready clusterbuilder/agent --timeout=2m
+kubectl get clusterbuilder agent
 ```
 
 Choose a Build that uses `agent` and has no `Dockerfile` at the root of its build context. Watch for the row whose `REBUILD` matches the printed timestamp. Press Ctrl+C when that run ends or waits with `ModelKeyMissing`.

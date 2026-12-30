@@ -212,7 +212,6 @@ if ! {
     team-a/whoami team-a/hello-python team-b/whoami &&
     kubectl -n team-a wait build/whoami --timeout 60s \
       --for 'jsonpath={.status.exposedPorts[0]}=80/tcp' &&
-    kubectl wait clusterbuilder --all --timeout 60s --for condition=Ready &&
     kubectl -n team-a wait build/no-such-ref --timeout 120s \
       --for 'jsonpath={.status.conditions[?(@.type=="SourceReady")].reason}=RefNotFound' &&
     kubectl -n team-a wait buildrun -l builder.zeabur.com/build=no-such-dockerfile --timeout 600s \

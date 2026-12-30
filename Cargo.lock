@@ -1716,20 +1716,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "kube-lease-manager"
-version = "0.13.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3d17ac86ad77e7e68aad459bfa2c8f7ce41458972a02343f65178b534d4c31e9"
-dependencies = [
- "k8s-openapi",
- "kube",
- "rand 0.10.5",
- "thiserror",
- "tokio",
- "tracing",
-]
-
-[[package]]
 name = "kube-runtime"
 version = "5.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4065,7 +4051,6 @@ dependencies = [
  "jiff",
  "k8s-openapi",
  "kube",
- "kube-lease-manager",
  "rcgen",
  "regex",
  "russh",

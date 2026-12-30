@@ -440,7 +440,7 @@ async fn deliveries_without_a_push_wake_nothing() {
 }
 
 /// GitHub's "Redeliver" sends the delivery again with its id; only the first one wakes. A copy
-/// that reaches another replica only asks the Git server once more, and
+/// that comes after a restart only asks the Git server once more, and
 /// [`crate::decide::next_run`] builds no commit twice.
 #[tokio::test]
 async fn app_redeliveries_wake_once() {
@@ -899,7 +899,7 @@ async fn each_new_delivery_writes_the_wake_again() {
     assert_eq!(
         w.woken(),
         ["team-a/api", "team-a/api", "team-a/head", "team-a/head"],
-        "the wake lives in status, not in this replica"
+        "the wake lives in status, not in memory"
     );
 }
 

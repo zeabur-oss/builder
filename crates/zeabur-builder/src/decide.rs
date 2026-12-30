@@ -8,7 +8,6 @@ use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
-use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use serde::Serialize;
 use zeabur_builder_api::build::{
@@ -19,10 +18,7 @@ use zeabur_builder_api::build_run::{
     PlanSource, PlanStop, Reason, StepState, Trigger, creation_order, recorded_generation,
     sequence,
 };
-use zeabur_builder_api::cluster_builder::{
-    BuildCeiling, BuildDefaults, BuildQuantities, ClusterBuilder, ClusterBuilderSpec,
-    ClusterBuilderStatus, ModelAuth, Planner,
-};
+use zeabur_builder_api::cluster_builder::{ClusterBuilderSpec, ModelAuth, Planner};
 use zeabur_builder_api::common::{Condition, ConditionStatus, ConditionType, SecretKeyRef};
 use zeabur_builder_api::{annotations, labels};
 use zeabur_builder_core::plan::{self, Info};
@@ -70,7 +66,7 @@ pub(crate) enum Wake {
 
 /// Reads the wake from status alone: a `lastWebhookAt` later than `lastResolvedAt` is pending.
 ///
-/// Any replica's receiver may write `lastWebhookAt`, and the reconcile that resolves writes
+/// The receiver writes `lastWebhookAt`, and the reconcile that resolves writes
 /// `lastResolvedAt`, so nothing lives in one process's memory. A delivery that arrives while the
 /// ref is being resolved is stamped later than the reconcile's time and stays pending. A failed
 /// resolve leaves it pending, retried by later reconciles.
@@ -407,8 +403,8 @@ pub(crate) fn run_prefix(build: &Build) -> String {
 
 /// The name of the run the `Build` reconciler creates for `revision`: [`run_prefix`] and five
 /// characters from a SHA-256 of the `Build`'s UID and generation, sequence, commit and `rebuild`
-/// value, so two replicas that decide the same run give it the same name and the second create
-/// gets `409 Conflict`.
+/// value, so a controller that decides the same run again gives it the same name and the second
+/// create gets `409 Conflict`.
 pub(crate) fn run_name(build: &Build, revision: &str, attempt: u64) -> String {
     let input: Vec<u8> = [
         build.metadata.uid.as_deref().unwrap_or_default(),
@@ -617,54 +613,6 @@ pub(crate) struct Limits {
 pub(crate) struct Ceiling {
     pub(crate) cpu: Option<String>,
     pub(crate) memory: Option<String>,
-}
-
-/// A `ClusterBuilder`'s status: the per-build `defaults`, the `ceiling` and the per-namespace
-/// `concurrent` builds that [`limits`] starts from, the same for every builder. `Ready` keeps its
-/// transition time from the status stored on `builder`.
-pub(crate) fn cluster_builder_status(
-    builder: &ClusterBuilder,
-    defaults: &Resources,
-    ceiling: &Ceiling,
-    concurrent: u32,
-    now: Timestamp,
-) -> ClusterBuilderStatus {
-    let quantity = |value: &Option<String>| value.clone().map(Quantity);
-    let non_empty = |quantities: BuildQuantities| {
-        (quantities != BuildQuantities::default()).then_some(quantities)
-    };
-    let build_ceiling = BuildCeiling {
-        cpu: quantity(&ceiling.cpu),
-        memory: quantity(&ceiling.memory),
-    };
-    let mut conditions = builder
-        .status
-        .as_ref()
-        .map_or_default(|stored| stored.conditions.clone());
-    set_condition(
-        &mut conditions,
-        ConditionType::Ready,
-        ConditionStatus::True,
-        ConditionReason::Published,
-        "the status holds the controller's build settings",
-        now,
-        builder.metadata.generation,
-    );
-    ClusterBuilderStatus {
-        build_defaults: Some(BuildDefaults {
-            requests: non_empty(BuildQuantities {
-                cpu: quantity(&defaults.cpu_request),
-                memory: quantity(&defaults.memory_request),
-            }),
-            limits: non_empty(BuildQuantities {
-                cpu: quantity(&defaults.cpu_limit),
-                memory: quantity(&defaults.memory_limit),
-            }),
-        }),
-        build_ceiling: (build_ceiling != BuildCeiling::default()).then_some(build_ceiling),
-        default_concurrent_builds: Some(concurrent),
-        conditions,
-    }
 }
 
 /// A namespace's [`Limits`]: the controller's, with each value its annotations set to a valid one
