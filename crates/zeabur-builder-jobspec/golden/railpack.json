@@ -228,7 +228,7 @@
                   }
                 }
               ],
-              "image": "ghcr.io/zeabur-oss/builder-railpack:v0.43.0",
+              "image": "ghcr.io/zeabur-oss/builder-railpack:v0.46.2",
               "name": "plan",
               "resources": {
                 "limits": {
@@ -352,7 +352,7 @@
           "--frontend",
           "gateway.v0",
           "--opt",
-          "source=ghcr.io/railwayapp/railpack-frontend:v0.43.0",
+          "source=ghcr.io/railwayapp/railpack-frontend:v0.46.2",
           "--local",
           "dockerfile=/workspace/out/non-root",
           "--opt",

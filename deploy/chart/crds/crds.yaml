@@ -354,7 +354,7 @@
                         ]
                       },
                       "source": {
-                        "description": "The frontend image, such as `ghcr.io/railwayapp/railpack-frontend:v0.43.0` for\n`railpack`, whose version must match the planner's, or `docker/dockerfile:1`.",
+                        "description": "The frontend image, such as `ghcr.io/railwayapp/railpack-frontend:v0.46.2` for\n`railpack`, whose version must match the planner's, or `docker/dockerfile:1`.",
                         "maxLength": 512,
                         "minLength": 1,
                         "type": "string"

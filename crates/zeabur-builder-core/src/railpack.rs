@@ -16,7 +16,7 @@
 //!
 //! `HOME` stays `/root`: Railpack's layers put mise's state and the build's `~/.cache` there.
 //!
-//! [`convert.go`]: https://github.com/railwayapp/railpack/blob/v0.43.0/buildkit/convert.go
+//! [`convert.go`]: https://github.com/railwayapp/railpack/blob/v0.46.2/buildkit/convert.go
 //! [`backend_unix.go`]: https://github.com/moby/buildkit/blob/v0.33.1/solver/llbsolver/file/backend_unix.go
 
 use serde::{Deserialize, Serialize};
@@ -30,7 +30,7 @@ type Unread = serde_json::Map<String, serde_json::Value>;
 
 /// A Railpack build plan ([`plan.go`]), with the fields this crate reads. The rest stays as it is.
 ///
-/// [`plan.go`]: https://github.com/railwayapp/railpack/blob/v0.43.0/core/plan/plan.go
+/// [`plan.go`]: https://github.com/railwayapp/railpack/blob/v0.46.2/core/plan/plan.go
 #[derive(Debug, Clone, PartialEq, Deserialize, Serialize)]
 pub struct Plan {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
