@@ -44,6 +44,10 @@ pub(crate) const APP_POLL: Duration = Duration::from_mins(10);
 /// requests to the Git server.
 pub(crate) const MIN_POLL: Duration = Duration::from_secs(5);
 
+/// How long a daemon is idle at least before it scales to zero for a run that waits for room, so
+/// builds that follow each other find it running.
+pub(crate) const QUIET: Duration = Duration::from_mins(1);
+
 /// The polling interval of a `Build`: its own, [`MIN_POLL`] at the least, or the default.
 pub(crate) fn poll_interval(build: &Build, receiving: bool) -> Duration {
     let own = build.spec.triggers.poll_interval.as_deref();
@@ -742,77 +746,40 @@ pub(crate) fn holds_slot(run: &BuildRun) -> bool {
     !is_finished(phase(run)) && run.status.as_ref().is_some_and(admitted)
 }
 
+/// Whether `run` waits for memory or CPU for its daemon. It takes no slot and holds up no other
+/// run. Once its daemon is scheduled, it queues for a slot.
+pub(crate) fn waits_for_room(run: &BuildRun) -> bool {
+    !is_finished(phase(run))
+        && run
+            .status
+            .as_ref()
+            .is_some_and(|s| s.reason == Some(Reason::InsufficientResources))
+}
+
 /// Whether `run` waits for a slot, as opposed to waiting on something else, such as credentials.
 fn queued(run: &BuildRun) -> bool {
-    let status = run.status.as_ref();
     !is_finished(phase(run))
-        && status.is_none_or(|s| !admitted(s))
-        && status.is_none_or(|s| {
-            s.reason.is_none_or(|r| {
-                matches!(
-                    r,
-                    Reason::QuotaExceeded
-                        | Reason::PreviousRunRunning
-                        | Reason::InsufficientResources
+        && run.status.as_ref().is_none_or(|s| {
+            !admitted(s)
+                && matches!(
+                    s.reason,
+                    None | Some(Reason::QuotaExceeded | Reason::PreviousRunRunning)
                 )
-            })
         })
-}
-
-/// Whether `run` gave its slot back because its daemon could not be scheduled. A run that still
-/// holds its slot while it waits for resources has not given it back.
-fn released(run: &BuildRun) -> bool {
-    run.status
-        .as_ref()
-        .is_some_and(|s| s.reason == Some(Reason::InsufficientResources) && !admitted(s))
-}
-
-/// When `run` gave its slot back, if it has and does not hold one now.
-fn released_at(run: &BuildRun) -> Option<Timestamp> {
-    if !released(run) {
-        return None;
-    }
-    run.status.as_ref().and_then(|s| s.slot_released_at)
-}
-
-type QueueKey<'a> = (
-    bool,
-    Option<Timestamp>,
-    Option<Timestamp>,
-    Option<&'a str>,
-    Option<&'a str>,
-);
-
-/// The order within a namespace: oldest first, but a run that gave its slot back
-/// comes after every run that did not, and after every run that gave its slot back earlier. So
-/// the runs that cannot start take turns, and none takes back the slot it just gave.
-fn queue_key(run: &BuildRun) -> QueueKey<'_> {
-    (
-        released(run),
-        released_at(run),
-        run.metadata.creation_timestamp.as_ref().map(|t| t.0),
-        run.metadata.name.as_deref(),
-        run.metadata.namespace.as_deref(),
-    )
 }
 
 /// The last grant in each namespace. A Job can start long after its grant.
 pub(crate) type Turns = BTreeMap<String, Timestamp>;
 
-/// When each namespace last had its turn: its last grant, or the last slot it gave back when that
-/// is later. A Job's start stands for a grant that this replica did not see.
-fn turns<'a>(
-    watched: impl Iterator<Item = &'a BuildRun>,
-    recent: &'a Turns,
-) -> BTreeMap<&'a str, Timestamp> {
-    let mut last: BTreeMap<&str, Timestamp> =
-        recent.iter().map(|(ns, &at)| (ns.as_str(), at)).collect();
+/// When each namespace last got a slot. A Job's start stands for a grant that this replica did not
+/// see.
+pub(crate) fn turns<'a>(watched: impl Iterator<Item = &'a BuildRun>, recent: &Turns) -> Turns {
+    let mut last = recent.clone();
     for run in watched {
-        let (Some(ns), Some(status)) = (run.metadata.namespace.as_deref(), &run.status) else {
-            continue;
-        };
-        let started = status.start_time.filter(|_| !recent.contains_key(ns));
-        if let Some(at) = started.max(status.slot_released_at) {
+        if let Some(ns) = run.namespace()
+            && !recent.contains_key(&ns)
+            && let Some(at) = run.status.as_ref().and_then(|s| s.start_time)
+        {
             let turn = last.entry(ns).or_insert(at);
             *turn = (*turn).max(at);
         }
@@ -820,111 +787,106 @@ fn turns<'a>(
     last
 }
 
-/// Count reservations and the runs ahead of this run, before namespace limits apply.
-pub(crate) fn contenders<'a: 'b, 'b>(
-    runs: &'a [BuildRun],
-    run: &'b BuildRun,
-    watched: impl Iterator<Item = &'b BuildRun>,
-    recent: &'b Turns,
-) -> BTreeMap<&'a str, (usize, usize)> {
-    let mut counts = BTreeMap::new();
-    let mut heads = BTreeMap::new();
-    let mine = run.metadata.namespace.as_deref().unwrap_or_default();
-    let reserved = holds_slot(run);
-    let key = queue_key(run);
-    let mut head = key;
-    for other in runs {
-        let Some(ns) = other.metadata.namespace.as_deref() else {
-            continue;
-        };
-        if ns == mine && other.metadata.name == run.metadata.name {
-            continue;
-        }
-        let (running, waiting) = counts.entry(ns).or_insert((0, 0));
-        if holds_slot(other) {
-            *running += 1;
-        } else if !reserved && queued(other) {
-            let other_key = queue_key(other);
-            if ns == mine {
-                head = head.min(other_key);
-                *waiting += usize::from(other_key < key);
-            } else {
-                let first = heads.entry(ns).or_insert(other_key);
-                *first = (*first).min(other_key);
-                *waiting += 1;
-            }
-        }
-    }
-    if heads.is_empty() {
-        return counts;
-    }
-    let last = turns(watched.chain(runs).chain(std::iter::once(run)), recent);
-    // Each other namespace gets one slot per prior round, then at most one in this round.
-    let round = counts.get(mine).map_or(0, |c| c.1);
-    for (&ns, (_, waiting)) in &mut counts {
-        if let Some(&first) = heads.get(ns) {
-            let earlier = (last.get(ns), first) < (last.get(mine), head);
-            *waiting = (*waiting).min(round + usize::from(earlier));
-        }
-    }
-    counts
+fn same(a: &BuildRun, b: &BuildRun) -> bool {
+    a.metadata.name == b.metadata.name && a.metadata.namespace == b.metadata.namespace
 }
 
-/// Whether `run` may start, given every unfinished run in the cluster, or why it waits.
+/// How many runs other than `run` hold a slot in each namespace.
+pub(crate) fn holders<'a>(unfinished: &'a [BuildRun], run: &BuildRun) -> BTreeMap<&'a str, usize> {
+    let mut held = BTreeMap::new();
+    for run in unfinished.iter().filter(|r| !same(r, run) && holds_slot(r)) {
+        *held
+            .entry(run.metadata.namespace.as_deref().unwrap_or_default())
+            .or_default() += 1;
+    }
+    held
+}
+
+/// The runs that wait for a slot in each namespace, `run` among them, oldest first.
+pub(crate) fn waiting<'a>(
+    unfinished: &'a [BuildRun],
+    run: &'a BuildRun,
+) -> BTreeMap<&'a str, Vec<&'a BuildRun>> {
+    let mut waiting: BTreeMap<&str, Vec<&BuildRun>> = BTreeMap::new();
+    for one in unfinished
+        .iter()
+        .filter(|r| !same(r, run) && queued(r))
+        .chain([run])
+    {
+        waiting
+            .entry(one.metadata.namespace.as_deref().unwrap_or_default())
+            .or_default()
+            .push(one);
+    }
+    for runs in waiting.values_mut() {
+        runs.sort_by_key(|r| (created_at(r), r.metadata.name.as_deref()));
+    }
+    waiting
+}
+
+/// Whether `run` may start, or why it waits. `held` and `waiting` are [`holders`] and [`waiting`],
+/// and `limits` the builds each of those namespaces may run at once.
 ///
-/// A run holds a slot from the moment it is admitted until it finishes, through its daemon's
-/// start and its Job's creation. A run starts when the free slots outnumber the runs ahead of it,
-/// so a run ahead that makes no progress keeps one slot free, not all.
+/// There is one order. Namespaces take turns, first the one that got a slot longest ago, and each
+/// gives its turn to its oldest run. A run that its namespace's limit keeps back is not in line. A
+/// run starts when the free slots outnumber the runs ahead of it, so a run ahead that makes no
+/// progress keeps one slot free, not all.
 ///
 /// This queue stays in the controller: a `ResourceQuota` on Jobs limits one namespace but cannot
 /// share a cluster's slots fairly across namespaces, and Pod priority does not scale a buildkitd
 /// down.
 pub(crate) fn admission(
-    counts: &BTreeMap<&str, (usize, usize)>,
-    namespace: &str,
-    namespace_limit: u32,
-    cluster_limit: u32,
+    run: &BuildRun,
+    held: &BTreeMap<&str, usize>,
+    waiting: &BTreeMap<&str, Vec<&BuildRun>>,
+    turns: &Turns,
     limits: &BTreeMap<&str, u32>,
+    cluster_limit: u32,
 ) -> Result<(), Refusal<Reason>> {
-    let in_namespace = counts.get(namespace).map_or(0, |c| c.0);
-    if in_namespace >= usize::try_from(namespace_limit).unwrap_or(usize::MAX) {
-        return Err(Refusal::new(
-            Reason::QuotaExceeded,
-            format!("{in_namespace} of the namespace's {namespace_limit} builds are running"),
+    let full = |message| Err(Refusal::new(Reason::QuotaExceeded, message));
+    let count = |limit: u32| usize::try_from(limit).unwrap_or(usize::MAX);
+    let namespace = run.metadata.namespace.as_deref().unwrap_or_default();
+    let limit = limits.get(namespace).copied().unwrap_or(1);
+    let running = held.get(namespace).copied().unwrap_or(0);
+    if running >= count(limit) {
+        return full(format!(
+            "{running} of the namespace's {limit} builds are running"
         ));
     }
-    let running: usize = counts.values().map(|c| c.0).sum();
-    let mut ahead = 0;
-    for (&ns, &(held, waiting)) in counts {
-        let limit = if ns == namespace {
-            namespace_limit
-        } else {
-            limits.get(ns).copied().unwrap_or(1)
-        };
-        let available = usize::try_from(limit)
-            .unwrap_or(usize::MAX)
-            .saturating_sub(held);
-        if ns == namespace && waiting >= available {
-            return Err(Refusal::new(
-                Reason::QuotaExceeded,
-                format!("{waiting} earlier builds are waiting in this namespace"),
+    let mut line = Vec::new();
+    for (&ns, runs) in waiting {
+        let free = count(limits.get(ns).copied().unwrap_or(1))
+            .saturating_sub(held.get(ns).copied().unwrap_or(0));
+        let first = runs.first().and_then(|r| created_at(r));
+        for (round, one) in runs.iter().take(free).enumerate() {
+            line.push((
+                round,
+                turns.get(ns),
+                first,
+                ns,
+                one.metadata.name.as_deref(),
             ));
         }
-        ahead += waiting.min(available);
     }
-    if running + ahead >= usize::try_from(cluster_limit).unwrap_or(usize::MAX) {
-        return Err(Refusal::new(
-            Reason::QuotaExceeded,
-            format!(
-                "{running} of the cluster's {cluster_limit} builds are running, {ahead} wait ahead"
-            ),
+    line.sort_unstable();
+    let me = (namespace, run.metadata.name.as_deref());
+    let Some(ahead) = line
+        .iter()
+        .position(|&(_, _, _, ns, name)| (ns, name) == me)
+    else {
+        return full("earlier builds are waiting in this namespace".to_owned());
+    };
+    let running: usize = held.values().sum();
+    if running + ahead >= count(cluster_limit) {
+        return full(format!(
+            "{running} of the cluster's {cluster_limit} builds are running, {ahead} wait ahead"
         ));
     }
     Ok(())
 }
 
-/// Since when the scheduler has found no node for the daemon's Pod, and what it says.
-pub(crate) fn unschedulable(pod: &Pod) -> Option<(Timestamp, String)> {
+/// Why the scheduler finds no node for the daemon's Pod, if it finds none.
+pub(crate) fn unschedulable(pod: &Pod) -> Option<String> {
     pod.status
         .as_ref()?
         .conditions
@@ -935,10 +897,7 @@ pub(crate) fn unschedulable(pod: &Pod) -> Option<(Timestamp, String)> {
                 && c.status == "False"
                 && c.reason.as_deref() == Some("Unschedulable")
         })
-        .and_then(|c| {
-            let since = c.last_transition_time.as_ref()?.0;
-            Some((since, c.message.clone().unwrap_or_default()))
-        })
+        .map(|c| c.message.clone().unwrap_or_default())
 }
 
 /// Since when the daemon's Pod has not been ready: the last transition of its `Ready` condition,
@@ -1102,71 +1061,6 @@ fn friendly(duration: Duration) -> String {
         .map_or_else(|_| format!("{}s", duration.as_secs()), |d| format!("{d:#}"))
 }
 
-/// Whether a run whose daemon has been short of resources since `since` gives its slot back:
-/// it has waited `grace`, and another queued run that comes before it once it gives the slot back
-/// has a ready daemon and room under its namespace's limit, so it can start now. `ready` maps the
-/// namespaces whose daemon is ready to their limit of concurrent builds.
-pub(crate) fn release_slot(
-    runs: &[&BuildRun],
-    run: &BuildRun,
-    ready: &BTreeMap<String, u32>,
-    since: Timestamp,
-    now: Timestamp,
-    grace: Duration,
-) -> bool {
-    if now.duration_since(since).unsigned_abs() < grace {
-        return false;
-    }
-    let me = (
-        run.metadata.namespace.as_deref(),
-        run.metadata.name.as_deref(),
-    );
-    let (_, _, created, name, namespace) = queue_key(run);
-    let given_back: QueueKey<'_> = (true, Some(now), created, name, namespace);
-    runs.iter().any(|other| {
-        let namespace = other.metadata.namespace.as_deref();
-        if (namespace, other.metadata.name.as_deref()) == me
-            || !queued(other)
-            || queue_key(other) >= given_back
-        {
-            return false;
-        }
-        let Some(limit) = namespace.and_then(|n| ready.get(n)) else {
-            return false;
-        };
-        let holding = runs
-            .iter()
-            .filter(|held| held.metadata.namespace.as_deref() == namespace && holds_slot(held))
-            .count();
-        u32::try_from(holding).is_ok_and(|holding| holding < *limit)
-    })
-}
-
-/// The namespace whose daemon is up, not `mine`, and has no admitted run, that has gone longest
-/// without activity and none within `quiet`, so the daemon to scale to zero when another one cannot
-/// be scheduled.
-pub(crate) fn idlest<'a>(
-    up: &'a [String],
-    runs: &[&BuildRun],
-    mine: &str,
-    now: Timestamp,
-    quiet: Duration,
-) -> Option<&'a str> {
-    up.iter()
-        .filter(|namespace| *namespace != mine)
-        .filter_map(|namespace| {
-            let own = || {
-                runs.iter()
-                    .filter(|run| run.metadata.namespace.as_deref() == Some(namespace.as_str()))
-            };
-            let last = own().map(|run| last_activity(run)).max().flatten();
-            let fresh = last.is_some_and(|l| now.duration_since(l).unsigned_abs() < quiet);
-            (!own().any(|run| holds_slot(run)) && !fresh).then_some((namespace.as_str(), last))
-        })
-        .min_by_key(|&(_, last)| last)
-        .map(|(namespace, _)| namespace)
-}
-
 /// A run other than `except` that still has a Job, or a Pod that has not stopped. A new run waits
 /// for it: a replaced build never overlaps the one that replaced it.
 pub(crate) fn running_run(jobs: &[Job], pods: &[Pod], except: Option<&str>) -> Option<String> {
@@ -1248,21 +1142,59 @@ fn last_activity(run: &BuildRun) -> Option<Timestamp> {
     created.max(completed)
 }
 
-/// Whether a namespace's buildkitd may scale to zero: none of its runs is unfinished, and none
-/// was created or finished within `after`. A run created a moment ago counts, so a build that is
-/// starting keeps the daemon it is about to use.
-pub(crate) fn idle<'a>(
-    runs: impl IntoIterator<Item = &'a BuildRun>,
+/// Whether `run` needs its namespace's daemon: it holds a slot, or it waits for the daemon's room.
+pub(crate) fn needs_daemon(run: &BuildRun) -> bool {
+    holds_slot(run) || waits_for_room(run)
+}
+
+/// How long the daemon of a namespace with these `runs` has been idle: since a run was last created
+/// or finished. `None` while a run needs it.
+fn idle_for(runs: &[&BuildRun], now: Timestamp) -> Option<Duration> {
+    if runs.iter().any(|run| needs_daemon(run)) {
+        return None;
+    }
+    let last = runs.iter().filter_map(|run| last_activity(run)).max();
+    Some(last.map_or(Duration::MAX, |last| {
+        now.duration_since(last).unsigned_abs()
+    }))
+}
+
+/// The namespaces of `up`, whose daemons run, to scale to zero: the ones idle for `after`. While a
+/// run waits for memory or CPU and none of them is, the one idle longest, if for [`QUIET`].
+pub(crate) fn to_stop<'a>(
+    up: impl IntoIterator<Item = &'a str>,
+    runs: &[&BuildRun],
     now: Timestamp,
     after: Duration,
-) -> bool {
-    runs.into_iter()
-        .try_fold(None, |last, run| {
-            is_finished(phase(run)).then(|| last.max(last_activity(run)))
+) -> Vec<&'a str> {
+    let mut by_namespace: BTreeMap<&str, Vec<&BuildRun>> = BTreeMap::new();
+    for run in runs {
+        by_namespace
+            .entry(run.metadata.namespace.as_deref().unwrap_or_default())
+            .or_default()
+            .push(run);
+    }
+    let idle: Vec<(Duration, &str)> = up
+        .into_iter()
+        .filter_map(|ns| {
+            let own = by_namespace.get(ns).map_or(&[][..], Vec::as_slice);
+            Some((idle_for(own, now)?, ns))
         })
-        .is_some_and(|last| {
-            last.is_none_or(|last| now.duration_since(last).unsigned_abs() >= after)
-        })
+        .collect();
+    let stop: Vec<&str> = idle
+        .iter()
+        .filter(|(idle, _)| *idle >= after)
+        .map(|&(_, ns)| ns)
+        .collect();
+    if !stop.is_empty() || !runs.iter().any(|run| waits_for_room(run)) {
+        return stop;
+    }
+    idle.into_iter()
+        .filter(|(idle, _)| *idle >= QUIET)
+        .max()
+        .map(|(_, ns)| ns)
+        .into_iter()
+        .collect()
 }
 
 /// The image repository a `Build` pushes to.

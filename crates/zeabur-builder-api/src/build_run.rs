@@ -280,11 +280,6 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
     pub completion_time: Option<Timestamp>,
-    /// When the run last gave its cluster slot back to a run that could start. The queue puts a
-    /// run that gave its slot back behind every run that did so earlier.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
-    pub slot_released_at: Option<Timestamp>,
     /// When the `Build`'s notify targets were sent this run's image, whatever they answered.
     /// Set once; a run with it is not sent again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -401,9 +396,8 @@ pub enum Reason {
     WaitingForUpload,
     /// The `Build`'s previous run has not stopped yet.
     PreviousRunRunning,
-    /// The cluster has no free memory or CPU for the namespace's buildkitd. The controller
-    /// frees an idle buildkitd in another namespace, and the run gives its slot back to another
-    /// that can start now.
+    /// The cluster has no free memory or CPU for the namespace's buildkitd. Other builds start
+    /// meanwhile, and the controller scales an idle buildkitd of another namespace to zero.
     InsufficientResources,
     /// The namespace's buildkitd is starting, from zero replicas or after a restart.
     BuildkitdStarting,

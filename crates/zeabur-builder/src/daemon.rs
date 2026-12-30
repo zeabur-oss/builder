@@ -1,6 +1,7 @@
 //! The buildkitd of each build namespace: applied when a run starts and scaled to zero when the
-//! namespace has been idle a while. Its objects name the namespace as their owner, so Kubernetes
-//! garbage collection deletes them with the namespace.
+//! namespace has been idle a while, or sooner when a run waits for the room it takes. Its objects
+//! name the namespace as their owner, so Kubernetes garbage collection deletes them with the
+//! namespace.
 //!
 //! The objects are [`zeabur_builder_jobspec::buildkitd`]'s, applied with server-side apply.
 //! Scaling down goes through the `scale` subresource; the next apply takes `replicas` back. The
@@ -9,7 +10,7 @@
 //! scaled to zero, the next wake deletes it with its cache and creates it again. A new registry CA
 //! is the exception: it is outside the spec hash, so the apply rolls the running Pod at once.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -151,12 +152,8 @@ pub(crate) enum Wake {
         since: Timestamp,
         cause: Option<String>,
     },
-    /// The scheduler finds no node for the daemon's Pod, since the given time, and says why.
-    Short {
-        pod: String,
-        since: Timestamp,
-        message: String,
-    },
+    /// The scheduler finds no node for the daemon's Pod, and says why.
+    Short { pod: String, message: String },
 }
 
 /// Makes the namespace's certificates and applies its daemon with one replica. A daemon that
@@ -257,10 +254,9 @@ async fn not_ready(
     set: &StatefulSet,
     pod_name: String,
 ) -> Result<Wake, kube::Error> {
-    if let Some((since, message)) = pod.and_then(decide::unschedulable) {
+    if let Some(message) = pod.and_then(decide::unschedulable) {
         return Ok(Wake::Short {
             pod: pod_name,
-            since,
             message,
         });
     }
@@ -357,7 +353,7 @@ fn selector() -> String {
     )
 }
 
-/// Scales the daemon of `namespace` to zero, unless a live list shows an admitted run there: the
+/// Scales the daemon of `namespace` to zero, unless a live list shows a run that needs it: the
 /// cache that made it look idle can lag. Returns whether it did.
 async fn scale_to_zero(
     client: &Client,
@@ -368,7 +364,7 @@ async fn scale_to_zero(
     let live = Api::<BuildRun>::namespaced(client.clone(), namespace)
         .list(&ListParams::default())
         .await?;
-    if live.items.iter().any(decide::holds_slot) {
+    if live.items.iter().any(decide::needs_daemon) {
         return Ok(false);
     }
     let (Some(uid), Some(version)) = (&set.metadata.uid, &set.metadata.resource_version) else {
@@ -392,57 +388,6 @@ async fn scale_to_zero(
     }
 }
 
-/// Scales to zero the daemon of the namespace that has been idle longest, other than `mine`, and
-/// returns the namespace. Called while `mine` waits for memory or CPU.
-pub(crate) async fn free_one(
-    client: &Client,
-    settings: &Settings,
-    runs: &[&BuildRun],
-    mine: &str,
-    quiet: Duration,
-) -> Result<Option<String>, kube::Error> {
-    let sets: Api<StatefulSet> = Api::namespaced(client.clone(), &settings.namespace);
-    let sets = sets
-        .list(&ListParams::default().labels(&selector()))
-        .await?;
-    let up: Vec<String> = sets
-        .items
-        .iter()
-        .filter(|set| set.spec.as_ref().and_then(|s| s.replicas).unwrap_or(0) > 0)
-        .filter_map(|set| set.labels().get(labels::NAMESPACE).cloned())
-        .collect();
-    let Some(namespace) = decide::idlest(&up, runs, mine, Timestamp::now(), quiet) else {
-        return Ok(None);
-    };
-    let mut freed = None;
-    for set in &sets.items {
-        if set.labels().get(labels::NAMESPACE).map(String::as_str) == Some(namespace)
-            && scale_to_zero(client, settings, set, namespace).await?
-        {
-            tracing::info!(%namespace, waiting = %mine, "buildkitd scaled to zero to free memory");
-            freed = Some(namespace.to_owned());
-        }
-    }
-    Ok(freed)
-}
-
-/// The namespaces whose daemon Pod is ready.
-pub(crate) async fn ready_namespaces(
-    client: &Client,
-    settings: &Settings,
-) -> Result<BTreeSet<String>, kube::Error> {
-    let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
-    let pods = pods
-        .list(&ListParams::default().labels(&selector()))
-        .await?;
-    Ok(pods
-        .items
-        .iter()
-        .filter(|pod| pod_ready(pod))
-        .filter_map(|pod| pod.labels().get(labels::NAMESPACE).cloned())
-        .collect())
-}
-
 /// One pass: scales idle daemons to zero. The runs come from the `BuildRun` reconciler's cache.
 async fn sweep(
     client: &Client,
@@ -454,29 +399,24 @@ async fn sweep(
     let sets = sets
         .list(&ListParams::default().labels(&selector()))
         .await?;
-    if sets.items.is_empty() {
-        return Ok(());
-    }
-    let mut runs_by_namespace: BTreeMap<String, Vec<Arc<BuildRun>>> = BTreeMap::new();
-    for run in runs.state() {
-        runs_by_namespace
-            .entry(run.namespace().unwrap_or_default())
-            .or_default()
-            .push(run);
-    }
-    let now = Timestamp::now();
-    for set in &sets.items {
-        let Some(namespace) = set.labels().get(labels::NAMESPACE) else {
+    let runs = runs.state();
+    let runs: Vec<&BuildRun> = runs.iter().map(AsRef::as_ref).collect();
+    let up: BTreeMap<&str, &StatefulSet> = sets
+        .items
+        .iter()
+        .filter(|set| set.spec.as_ref().and_then(|s| s.replicas).unwrap_or(0) > 0)
+        .filter_map(|set| Some((set.labels().get(labels::NAMESPACE)?.as_str(), set)))
+        .collect();
+    let stop = decide::to_stop(
+        up.keys().copied(),
+        &runs,
+        Timestamp::now(),
+        settings.idle_after,
+    );
+    for namespace in stop {
+        let Some(set) = up.get(namespace) else {
             continue;
         };
-        let replicas = set.spec.as_ref().and_then(|s| s.replicas).unwrap_or(0);
-        let runs = runs_by_namespace
-            .get(namespace)
-            .map_or(&[][..], Vec::as_slice);
-        if replicas <= 0 || !decide::idle(runs.iter().map(AsRef::as_ref), now, settings.idle_after)
-        {
-            continue;
-        }
         // A new reservation need not change the StatefulSet.
         let _admitting = admitting.lock().await;
         if scale_to_zero(client, settings, set, namespace).await? {

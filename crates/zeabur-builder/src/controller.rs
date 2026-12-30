@@ -115,8 +115,6 @@ pub(crate) struct Settings {
     pub(crate) max_cluster_builds: u32,
     /// The most CPU and memory one build may get, whatever a Namespace annotation asks.
     pub(crate) ceiling: decide::Ceiling,
-    /// How long a run waits for memory or CPU for its daemon before it may give its slot back.
-    pub(crate) pending_grace: Duration,
     /// The registry for `Build`s without `spec.output.image`.
     pub(crate) default_registry: String,
     /// The Secret key that holds the default registry's CA, when a public CA did not sign the
@@ -487,7 +485,9 @@ fn run_controller(
             {
                 let store = store.clone();
                 move |run| {
-                    if decide::is_finished(run.status.as_ref().and_then(|s| s.phase)) {
+                    // Either gives a slot back.
+                    let finished = decide::is_finished(run.status.as_ref().and_then(|s| s.phase));
+                    if finished || decide::waits_for_room(&run) {
                         waiting_in(&store, None)
                     } else {
                         Vec::new()
@@ -1560,7 +1560,7 @@ async fn basic_auth(
 }
 
 /// The runs that wait for a daemon or a slot, in `namespace` or in all namespaces: the ones to look
-/// at again when a daemon changes or another run finishes.
+/// at again when a daemon changes or another run gives its slot back.
 fn waiting_in(store: &Store<BuildRun>, namespace: Option<&String>) -> Vec<ObjectRef<BuildRun>> {
     store
         .state()
@@ -1707,8 +1707,55 @@ async fn namespace_limits(
     ))
 }
 
-/// Whether the run may start: a free slot in its namespace and the cluster, no Job or Pod of the
-/// `Build`'s previous run left, and push credentials, which it returns; otherwise why it waits.
+/// Every unfinished run in the cluster.
+async fn unfinished_runs(ctx: &Context) -> Result<Vec<BuildRun>, ControllerError> {
+    let api = Api::<BuildRun>::all(ctx.client.clone());
+    let mut params = ListParams::default().fields(decide::UNFINISHED).limit(PAGE);
+    let mut runs = Vec::new();
+    loop {
+        let page = api.list(&params).await?;
+        runs.extend(page.items);
+        match page.metadata.continue_ {
+            Some(next) if !next.is_empty() => params = params.continue_token(&next),
+            _ => return Ok(runs),
+        }
+    }
+}
+
+/// Whether a slot is free for `run`, which holds none, or why it waits.
+async fn slot_for(
+    ctx: &Context,
+    run: &BuildRun,
+    recent: &mut decide::Turns,
+    limits: &decide::Limits,
+) -> Result<Result<(), Refusal<Reason>>, ControllerError> {
+    let namespace = run.namespace().unwrap_or_default();
+    let unfinished = unfinished_runs(ctx).await?;
+    let held = decide::holders(&unfinished, run);
+    let waiting = decide::waiting(&unfinished, run);
+    // Pruning can remove every grant while the namespace still has runs in the queue.
+    recent.retain(|ns, _| held.contains_key(ns.as_str()) || waiting.contains_key(ns.as_str()));
+    let turns = decide::turns(ctx.runs.state().iter().map(AsRef::as_ref), recent);
+    let mut all_limits = BTreeMap::from([(namespace.as_str(), limits.concurrent)]);
+    for (&ns, runs) in &waiting {
+        // One build fits under any limit.
+        if ns != namespace && held.get(ns).copied().unwrap_or(0) + runs.len() > 1 {
+            all_limits.insert(ns, namespace_limits(ctx, ns).await?.concurrent);
+        }
+    }
+    let cluster = ctx.settings.max_cluster_builds;
+    Ok(decide::admission(
+        run,
+        &held,
+        &waiting,
+        &turns,
+        &all_limits,
+        cluster,
+    ))
+}
+
+/// Whether the run may start: it has a slot or gets one, no Job or Pod of the `Build`'s previous
+/// run is left, and there are push credentials, which it returns; otherwise why it waits.
 async fn admit(
     ctx: &Context,
     run: &BuildRun,
@@ -1717,46 +1764,9 @@ async fn admit(
     recent: &mut decide::Turns,
     limits: &decide::Limits,
 ) -> Result<Result<ByteString, Refusal<Reason>>, ControllerError> {
-    let namespace = build.namespace().unwrap_or_default();
-    let runs = Api::<BuildRun>::all(ctx.client.clone());
-    let mut params = ListParams::default().fields(decide::UNFINISHED).limit(PAGE);
-    let mut unfinished = Vec::new();
-    loop {
-        let page = runs.list(&params).await?;
-        unfinished.extend(page.items);
-        match page.metadata.continue_ {
-            Some(next) if !next.is_empty() => params = params.continue_token(&next),
-            _ => break,
-        }
-    }
-    let counts = decide::contenders(
-        &unfinished,
-        run,
-        ctx.runs.state().iter().map(AsRef::as_ref),
-        recent,
-    );
-    // Pruning can remove every grant while the namespace still has runs in the queue.
-    recent.retain(|ns, _| ns == &namespace || counts.contains_key(ns.as_str()));
-    let mut overrides = BTreeMap::new();
-    if counts
-        .get(namespace.as_str())
-        .is_none_or(|&(held, waiting)| {
-            held + waiting < usize::try_from(limits.concurrent).unwrap_or(usize::MAX)
-        })
+    if !decide::holds_slot(run)
+        && let Err(full) = slot_for(ctx, run, recent, limits).await?
     {
-        for (&ns, &(held, waiting)) in &counts {
-            if ns != namespace && waiting > 0 && held + waiting > 1 {
-                overrides.insert(ns, namespace_limits(ctx, ns).await?.concurrent);
-            }
-        }
-    }
-    if let Err(full) = decide::admission(
-        &counts,
-        &namespace,
-        limits.concurrent,
-        ctx.settings.max_cluster_builds,
-        &overrides,
-    ) {
         return Ok(Err(full));
     }
     if let Some(previous) = running_run(ctx, build, Some(&run.name_any())).await? {
@@ -1899,57 +1909,6 @@ async fn record_clamps(ctx: &Context, run: &BuildRun, limits: &decide::Limits) {
     }
 }
 
-/// The run's daemon cannot be scheduled. Frees an idle daemon of another namespace, and after the
-/// grace period gives the slot back if another queued run can start now.
-async fn short_of_resources(
-    ctx: &Context,
-    run: &BuildRun,
-    mut status: BuildRunStatus,
-    pod: &str,
-    since: Timestamp,
-    scheduler: &str,
-) -> Result<Action, ControllerError> {
-    let namespace = run.namespace().unwrap_or_default();
-    let message = format!("{pod} cannot be scheduled: {scheduler}");
-    if ctx.runs.wait_until_ready().await.is_err() {
-        return pending(ctx, run, status, Reason::InsufficientResources, message).await;
-    }
-    let state = ctx.runs.state();
-    let runs: Vec<&BuildRun> = state.iter().map(AsRef::as_ref).collect();
-    let quiet = ctx.settings.pending_grace;
-    {
-        // Eviction and admission take turns, so no run is admitted to a daemon being scaled down.
-        let _admitting = ctx.admitting.lock().await;
-        daemon::free_one(&ctx.client, &ctx.settings.daemon, &runs, &namespace, quiet).await?;
-    }
-    if now().duration_since(since).unsigned_abs() < quiet {
-        return pending(ctx, run, status, Reason::InsufficientResources, message).await;
-    }
-    let mut ready = BTreeMap::new();
-    for ready_namespace in daemon::ready_namespaces(&ctx.client, &ctx.settings.daemon).await? {
-        let limit = namespace_limits(ctx, &ready_namespace).await?.concurrent;
-        ready.insert(ready_namespace, limit);
-    }
-    if decide::release_slot(&runs, run, &ready, since, now(), ctx.settings.pending_grace) {
-        status.buildkitd_instance = None;
-        status.slot_released_at = Some(now());
-        let message = format!("{message}. Its slot went to a run that can start now");
-        return pending(ctx, run, status, Reason::InsufficientResources, message).await;
-    }
-    pending(ctx, run, status, Reason::InsufficientResources, message).await
-}
-
-/// A run that gave its slot back stays marked while it waits for one.
-fn still_released(run: &BuildRun, reason: Reason) -> Reason {
-    let released =
-        run.status.as_ref().and_then(|s| s.reason) == Some(Reason::InsufficientResources);
-    if released && matches!(reason, Reason::QuotaExceeded | Reason::PreviousRunRunning) {
-        Reason::InsufficientResources
-    } else {
-        reason
-    }
-}
-
 /// The run's ready daemon, or what the run does while there is none.
 async fn daemon_for(
     ctx: &Context,
@@ -1980,11 +1939,15 @@ async fn daemon_for(
                 Err(failed) => finish(ctx, run, *failed).await?,
             }
         }
-        Ok(daemon::Wake::Short {
-            pod,
-            since,
-            message,
-        }) => short_of_resources(ctx, run, status, &pod, since, &message).await?,
+        Ok(daemon::Wake::Short { pod, message }) => {
+            // The run gives its slot back. The sweep scales an idle daemon to zero for it.
+            let status = BuildRunStatus {
+                buildkitd_instance: None,
+                ..status
+            };
+            let message = format!("{pod} cannot be scheduled: {message}");
+            pending(ctx, run, status, Reason::InsufficientResources, message).await?
+        }
         // The controller's settings make a buildkitd the API server refuses.
         Err(kube::Error::Api(e)) if e.code == 422 => {
             let failed = BuildRunStatus {
@@ -2043,10 +2006,15 @@ async fn start(
 
     let settings = &ctx.settings;
     let limits = namespace_limits(ctx, &namespace).await?;
+    if decide::waits_for_room(run)
+        && let Err(action) = daemon_for(ctx, run, status.clone(), &limits).await?
+    {
+        // The daemon still has no room, or has just got it.
+        return Ok(action);
+    }
     let registry_auth = match reserve(ctx, run, &build, &owned, &limits, &mut status).await? {
         Ok(auth) => auth,
         Err(Refusal { reason, message }) => {
-            let reason = still_released(run, reason);
             return pending(ctx, run, status, reason, message).await;
         }
     };

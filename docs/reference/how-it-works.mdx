@@ -67,13 +67,15 @@ Each Namespace that runs builds has its own buildkitd, cache, certificate author
 
 The cache persists on the buildkitd volume between builds, so the contents of `RUN --mount=type=cache` can persist. These caches aren't pushed to the registry.
 
-After 10 idle minutes, the controller checks for active runs again before scaling buildkitd to zero. If the StatefulSet changed or another one took its place, the controller skips it.
+After 10 idle minutes, the controller checks for active runs again before scaling buildkitd to zero. If the StatefulSet changed or another one took its place, the controller skips it. If the cluster has no room for a build's buildkitd, the controller doesn't wait 10 minutes: it stops the buildkitd that has been idle the longest in another Namespace, if that is at least 1 minute. The stopped buildkitd keeps its cache.
 
 When you delete the Namespace, Kubernetes garbage collection deletes its buildkitd, cache and CA.
 
 A running buildkitd normally keeps its settings. A registry CA change alone restarts the Pod and preserves the cache. If other settings have also changed and buildkitd no longer trusts the registry CA, the controller can replace the StatefulSet and delete its cache without waiting for it to become idle. If you change the cache size, storage class, build nodes or a Namespace's build limits, the first build after the Namespace's buildkitd has scaled to zero deletes it with its cache and creates it again with the new settings. If the API server rejects the StatefulSet as invalid (HTTP 422), the run fails with `InfraError` and the API server’s message.
 
-While a build waits for buildkitd to start, its message gives the cause, such as a volume that cannot attach or an image that cannot be pulled. Once the controller can determine how long buildkitd has been unready, it applies the build deadline (1 hour by default). If that time reaches the deadline, the build fails with `BuildkitdNotStarted` and reports any known cause. If the Pod cannot be scheduled, the build can instead remain pending with `InsufficientResources`.
+While a build waits for buildkitd to start, its message gives the cause, such as a volume that cannot attach or an image that cannot be pulled. Once the controller can determine how long buildkitd has been unready, it applies the build deadline (1 hour by default). If that time reaches the deadline, the build fails with `BuildkitdNotStarted` and reports any known cause.
+
+`maxConcurrentBuilds` limits how many builds run at once. Namespaces take turns, and each starts its oldest build first. If the cluster has no memory or CPU for a build's buildkitd, the build waits with `InsufficientResources`, and other builds can start in the meantime. Once the buildkitd Pod is scheduled, the build takes its place in the queue again.
 
 ## Build permissions and isolation
 

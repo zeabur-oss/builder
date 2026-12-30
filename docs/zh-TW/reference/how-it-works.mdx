@@ -67,13 +67,15 @@ Job 預設保留 10 分鐘，從 `BuildRun.status.completionTime` 開始算。�
 
 buildkitd 的磁碟區會保留快取，供後續建置使用，因此 `RUN --mount=type=cache` 的內容可以保留。這些快取不會推送到 registry。
 
-buildkitd 閒置 10 分鐘後，控制器會再確認一次，沒有建置在用才會把副本數調成零。如果這段時間有人更新或換掉 StatefulSet，控制器就會略過這次調整。
+buildkitd 閒置 10 分鐘後，控制器會再確認一次，沒有建置在用才會把副本數調成零。如果這段時間有人更新或換掉 StatefulSet，控制器就會略過這次調整。如果有建置因為資源不足，開不了自己的 buildkitd，控制器會提早停掉其他 Namespace 裡閒置最久、至少已閒置 1 分鐘的 buildkitd。停掉的 buildkitd 會保留快取。
 
 刪除 Namespace 時，Kubernetes 的垃圾回收會一起刪掉它的 buildkitd、快取和 CA。
 
 執行中的 buildkitd 通常會沿用原本的設定。只更換 registry 的 CA 時，Pod 會重新啟動，快取會保留。如果其他設定也有變更，且 buildkitd 不再信任 registry 的 CA，控制器就可能不等它閒置，直接替換 StatefulSet 並刪除快取。改了快取大小、儲存類別、建置節點或 Namespace 的建置資源上限後，等該 Namespace 的 buildkitd 縮到零，下一次建置會把它連同快取一起刪除，再用新設定重新建立。如果 API 伺服器判定 StatefulSet 設定無效（HTTP 422），建置會以 `InfraError` 失敗，並顯示 API 伺服器的錯誤訊息。
 
-建置在等 buildkitd 啟動時，訊息會寫出卡住的原因，例如磁碟區掛不上或映像檔拉不下來。控制器能判斷 buildkitd 已經多久沒就緒時，才會檢查建置期限（預設 1 小時）。達到期限後，建置會以 `BuildkitdNotStarted` 失敗，訊息會列出已知原因。如果 Pod 無法排程，建置則可能繼續等待，原因顯示為 `InsufficientResources`。
+建置在等 buildkitd 啟動時，訊息會寫出卡住的原因，例如磁碟區掛不上或映像檔拉不下來。控制器能判斷 buildkitd 已經多久沒就緒時，才會檢查建置期限（預設 1 小時）。達到期限後，建置會以 `BuildkitdNotStarted` 失敗，訊息會列出已知原因。
+
+同時能跑幾個建置，由 `maxConcurrentBuilds` 決定。名額空出來時，由最久沒輪到的 Namespace 先用，從它最早的建置開始。如果叢集的記憶體或 CPU 不夠開 buildkitd，建置會顯示 `InsufficientResources` 並等待，其他建置可以先開始。等 buildkitd 的 Pod 排進節點後，這個建置會回到原本的順位排隊。
 
 ## 建置權限與隔離
 

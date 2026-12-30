@@ -67,13 +67,15 @@ Job 会将镜像推送到 `spec.output.image` 指定的仓库，默认为 `<regi
 
 buildkitd 的存储卷会在多次构建之间保留缓存，因此 `RUN --mount=type=cache` 的内容可以保留。这些缓存不会推送到 registry。
 
-buildkitd 空闲 10 分钟后，控制器会再次检查有没有构建在用它。确认空闲后，控制器才会把副本数减到零。如果 StatefulSet 在此期间有改动或已被替换，控制器会跳过这次缩容。
+buildkitd 空闲 10 分钟后，控制器会再次检查有没有构建在用它。确认空闲后，控制器才会把副本数减到零。如果 StatefulSet 在此期间有改动或已被替换，控制器会跳过这次缩容。如果有构建因为资源不足，无法启动自己的 buildkitd，控制器会提前停掉其他 Namespace 中空闲最久、至少已空闲 1 分钟的 buildkitd。停掉的 buildkitd 会保留缓存。
 
 删除 Namespace 时，Kubernetes 的垃圾回收会一起删除它的 buildkitd、缓存和 CA。
 
 运行中的 buildkitd 通常会沿用原来的设置。仅更换 registry 的 CA 时，Pod 会重启，缓存会保留。如果其他配置也有变化，且 buildkitd 不再信任 registry 的 CA，控制器就可能在它空闲前替换 StatefulSet 并删除缓存。修改缓存大小、存储类、构建节点或 Namespace 的构建资源上限后，等该 Namespace 的 buildkitd 缩容到零，下一次构建会把它连同缓存一起删除，再用新设置重新创建。如果 API 服务器判定 StatefulSet 配置无效（HTTP 422），构建会失败，原因为 `InfraError`，并显示 API 服务器的错误消息。
 
-构建在等待 buildkitd 启动时，消息会写出卡住的原因，例如存储卷挂载不上或镜像拉取不下来。控制器能确定 buildkitd 已经多久未就绪时，才会检查构建时限（默认 1 小时）。达到时限后，构建会以 `BuildkitdNotStarted` 失败，消息会列出已知原因。如果 Pod 无法调度，构建则可能继续等待，原因显示为 `InsufficientResources`。
+构建在等待 buildkitd 启动时，消息会写出卡住的原因，例如存储卷挂载不上或镜像拉取不下来。控制器能确定 buildkitd 已经多久未就绪时，才会检查构建时限（默认 1 小时）。达到时限后，构建会以 `BuildkitdNotStarted` 失败，消息会列出已知原因。
+
+同时能运行多少个构建，由 `maxConcurrentBuilds` 决定。有名额空出来时，最久没轮到的 Namespace 先用，从它最早的构建开始。如果集群的内存或 CPU 不够启动 buildkitd，构建会显示 `InsufficientResources` 并等待，其他构建可以先开始。buildkitd 的 Pod 调度到节点后，这个构建会回到原来的位置排队。
 
 ## 构建权限与隔离
 
