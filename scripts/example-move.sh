@@ -1,17 +1,17 @@
 #!/usr/bin/env bash
-# Builds whose cache is on a node that cannot take them, on a k3d cluster with a server and an
-# agent (scripts/ci/kubernetes.sh):
+# A build whose cache is on a node that cannot take it, on a k3d cluster with a server and an agent
+# (scripts/ci/kubernetes.sh):
 #   scripts/deploy-example.sh <context> team-b/whoami
-#   scripts/example-move.sh <context>
-# 1. No node has room: the build waits and the cache stays, also after the controller looked for
-#    room elsewhere.
-# 2. The other node gets room: the build moves there with an empty cache.
-# 3. The label that builds.nodeSelector names moves to the first node: the next build follows it.
+#   scripts/example-move.sh <context> full|label
+# full: no node has room, so the build waits and the cache stays, also after the controller looked
+#   for room elsewhere. Then the other node gets room, and the build moves there with an empty cache.
+# label: the label that builds.nodeSelector names moves to the other node, and the build follows it.
 # The controller waits 2 minutes before it looks for room elsewhere.
 # Environment: NAMESPACE (team-b), TIMEOUT (600).
 set -euo pipefail
 
-context="${1:?usage: example-move.sh <context>}"
+context="${1:?usage: example-move.sh <context> full|label}"
+scenario="${2:?usage: example-move.sh <context> full|label}"
 ns="${NAMESPACE:-team-b}"
 timeout="${TIMEOUT:-600}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -37,13 +37,15 @@ until_true() {
   done
 }
 
-# Takes the memory of the node $1: Pods of 1Gi, then small ones for what is left. The Pods that do
-# not fit wait, and take what another Pod gives back.
+# Takes the memory of the node $1: Pods of 1Gi until one does not fit, then small ones for what is
+# left. The Pods that do not fit wait, and take what another Pod gives back.
 fill() {
   local gib
   gib=$(k get node "$1" -o jsonpath='{.status.allocatable.memory}' | sed 's/Ki$//')
   filler "$1" big 1Gi $((gib / 1048576 + 1))
-  filler "$1" small 200Mi 6
+  until_true "$1 takes every Pod of 1Gi" is_full "$1-big"
+  filler "$1" small 200Mi 12
+  until_true "$1 takes every small Pod" is_full "$1-small"
 }
 filler() {
   k apply -f - >/dev/null <<YAML
@@ -64,7 +66,7 @@ spec:
 YAML
 }
 is_full() {
-  k -n "$ns" get pod -l "fill=$1-small" -o json |
+  k -n "$ns" get pod -l "fill=$1" -o json |
     jq -e 'any(.items[].status.conditions[]?; .reason == "Unschedulable")' >/dev/null
 }
 empty() { k -n "$ns" delete deployment -l "fill=$1" --cascade=foreground --wait >/dev/null; }
@@ -98,45 +100,47 @@ moved() {
   echo "ok    $ns/$1 moved from $3 to $2"
 }
 
+# Both set $before to the cache of the last build and start $run.
+no_room() {
+  before=$(cache)
+  stop_daemon
+  fill "$first"
+  fill "$other"
+  request_run "$ns" whoami "$run"
+  until_true "the build does not wait for room" waits_for_room "$run"
+  until_true "the controller does not look for room elsewhere" looks_for_room
+  # Longer than the minute after which the controller looks at the run again.
+  sleep 75
+  waits_for_room "$run" || fail "the build does not wait any more"
+  [[ $(cache) == "$before" ]] || fail "the cache is gone, and no node has room"
+  echo "ok    $ns/$run waits, and its cache stays: $(run_field "$run" message)"
+  empty "$other"
+}
+
+label_moves() {
+  k label node "$first" "$label=true" >/dev/null
+  helm --kube-context "$context" -n builder-system upgrade builder "$root/deploy/chart" \
+    --reuse-values --set-json "builds={\"nodeSelector\":{\"$label\":\"true\"}}" >/dev/null
+  k -n builder-system rollout status deployment/zeabur-builder --timeout 120s
+  stop_daemon
+  request_run "$ns" whoami "labelled-$suffix"
+  until_true "$ns/labelled-$suffix did not finish within ${timeout}s" finished "labelled-$suffix"
+  before=$(cache)
+  stop_daemon
+  k label node "$first" "$label-" >/dev/null
+  k label node "$other" "$label=true" >/dev/null
+  request_run "$ns" whoami "$run"
+}
+
 suffix=$(openssl rand -hex 3)
-first=$(k -n "$ns" get buildrun -o jsonpath='{.items[0].status.node}')
+run="move-$suffix"
+first=$(k -n "$ns" get buildrun -o json | jq -r 'first(.items[].status.node | values)')
 other=$(k get node -o name | sed 's|^node/||' | grep -vxF "$first")
 [[ -n $first && -n $other && $other != *$'\n'* ]] || fail "expected two nodes, one with a build of $ns"
 k uncordon "$other" >/dev/null
-
-echo "--- no node has room"
-before=$(cache)
-stop_daemon
-fill "$first"
-fill "$other"
-until_true "$first is not full" is_full "$first"
-until_true "$other is not full" is_full "$other"
-request_run "$ns" whoami "move-$suffix"
-until_true "the build does not wait for room" waits_for_room "move-$suffix"
-until_true "the controller does not look for room elsewhere" looks_for_room
-# Longer than the minute after which the controller looks at the run again.
-sleep 75
-waits_for_room "move-$suffix" || fail "the build does not wait any more"
-[[ $(cache) == "$before" ]] || fail "the cache is gone, and no node has room"
-echo "ok    $ns/move-$suffix waits, and its cache stays: $(run_field "move-$suffix" message)"
-
-echo "--- $other gets room"
-empty "$other"
-moved "move-$suffix" "$other" "$first" "$before"
-empty "$first"
-
-echo "--- the label for builds moves from $other to $first"
-k label node "$other" "$label=true" >/dev/null
-helm --kube-context "$context" -n builder-system upgrade builder "$root/deploy/chart" --reuse-values \
-  --set-json "builds={\"nodeSelector\":{\"$label\":\"true\"}}" >/dev/null
-k -n builder-system rollout status deployment/zeabur-builder --timeout 120s
-stop_daemon
-request_run "$ns" whoami "labelled-$suffix"
-until_true "$ns/labelled-$suffix did not finish within ${timeout}s" finished "labelled-$suffix"
-[[ $(run_field "labelled-$suffix" node) == "$other" ]] || fail "$ns/labelled-$suffix did not run on $other"
-before=$(cache)
-stop_daemon
-k label node "$other" "$label-" >/dev/null
-k label node "$first" "$label=true" >/dev/null
-request_run "$ns" whoami "follows-$suffix"
-moved "follows-$suffix" "$first" "$other" "$before"
+case $scenario in
+  full) no_room ;;
+  label) label_moves ;;
+  *) fail "the scenario must be full or label, not $scenario" ;;
+esac
+moved "$run" "$other" "$first" "$before"

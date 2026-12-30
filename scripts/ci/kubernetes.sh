@@ -208,6 +208,9 @@ EOF
 
 tag="${ZEABUR_CI_IMAGE_TAG:-ci}"
 rbac="${ZEABUR_CI_RBAC:-clusterWide}"
+# Each takes about five minutes, so the two runs of CI share them.
+move=full
+[[ $rbac != namespaced ]] || move=label
 start_cluster
 # The controller's tests that need a real kube-apiserver.
 cargo nextest run -p zeabur-builder --locked --run-ignored only --no-tests=fail
@@ -231,7 +234,7 @@ if ! {
     ./scripts/example-archive.sh k3d-zeabur-builder &&
     ./scripts/example-registry-ca.sh k3d-zeabur-builder &&
     ./scripts/example-cache-size.sh k3d-zeabur-builder &&
-    ./scripts/example-move.sh k3d-zeabur-builder &&
+    ./scripts/example-move.sh k3d-zeabur-builder "$move" &&
     { [[ $rbac != namespaced ]] || unbound_namespace; }
 }; then
   cluster_failure_context
