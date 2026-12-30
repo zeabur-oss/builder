@@ -157,9 +157,9 @@ spec:
   builderRef: dockerfile
 EOF
   # The BuildRun does not exist yet: wait for the Build to name it, then for it to fail.
-  kubectl -n "$ns" wait build/whoami --timeout 120s --for 'jsonpath={.status.lastBuildRunRef}' ||
+  kubectl -n "$ns" wait build/whoami --timeout 120s --for 'jsonpath={.status.lastRun.name}' ||
     return 1
-  run=$(kubectl -n "$ns" get build/whoami -o jsonpath='{.status.lastBuildRunRef}') &&
+  run=$(kubectl -n "$ns" get build/whoami -o jsonpath='{.status.lastRun.name}') &&
     kubectl -n "$ns" wait "buildrun/$run" --timeout 300s --for 'jsonpath={.status.phase}=Failed' &&
     reason=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.reason}') &&
     message=$(kubectl -n "$ns" get "buildrun/$run" -o jsonpath='{.status.message}') ||
@@ -170,7 +170,7 @@ EOF
   [[ $message == *builder-zeabur-builder-namespace* ]] ||
     { echo "the message does not name the ClusterRole to bind" >&2; return 1; }
 
-  # A Git Secret and an upload token are refused before there is a BuildRun.
+  # A Git Secret is refused before there is a BuildRun, an upload token when there is one.
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: v1
 kind: Secret
@@ -186,12 +186,20 @@ spec:
 ---
 apiVersion: builder.zeabur.com/v1alpha1
 kind: Build
-metadata: {name: uploaded, namespace: $ns, annotations: {builder.zeabur.com/upload-token-request: up-1}}
+metadata: {name: uploaded, namespace: $ns}
 spec:
   source: {type: archive}
   builderRef: dockerfile
+---
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata: {name: uploaded, namespace: $ns}
+spec: {buildRef: uploaded}
 EOF
-  kubectl -n "$ns" wait build/private build/uploaded --timeout 120s \
+  kubectl -n "$ns" wait buildrun/uploaded --timeout 120s \
+    --for 'jsonpath={.status.reason}=NamespaceNotAllowed' ||
+    { kubectl -n "$ns" get buildrun/uploaded -o yaml >&2; return 1; }
+  kubectl -n "$ns" wait build/private --timeout 120s \
     --for 'jsonpath={.status.conditions[?(@.type=="SourceReady")].reason}=NamespaceNotAllowed' ||
     { kubectl -n "$ns" get builds -o jsonpath='{.items[*].status.conditions}' >&2; return 1; }
 }
@@ -211,7 +219,7 @@ if ! {
   TAG="$pushed" RBAC="$rbac" ./scripts/deploy-example.sh k3d-zeabur-builder \
     team-a/whoami team-a/hello-python team-b/whoami &&
     kubectl -n team-a wait build/whoami --timeout 60s \
-      --for 'jsonpath={.status.exposedPorts[0]}=80/tcp' &&
+      --for 'jsonpath={.status.lastSuccessfulRun.exposedPorts[0]}=80/tcp' &&
     kubectl -n team-a wait build/no-such-ref --timeout 120s \
       --for 'jsonpath={.status.conditions[?(@.type=="SourceReady")].reason}=RefNotFound' &&
     kubectl -n team-a wait buildrun -l builder.zeabur.com/build=no-such-dockerfile --timeout 600s \

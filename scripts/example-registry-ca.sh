@@ -17,6 +17,8 @@ a="${A:-team-a}"
 timeout="${TIMEOUT:-600}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 
+# shellcheck source=scripts/lib.sh
+source "$root/scripts/lib.sh"
 k() { kubectl --context "$context" "$@"; }
 failures=0
 ok() { echo "ok    $1"; }
@@ -41,15 +43,13 @@ wait_until() {
     sleep 2
   done
 }
-# Asks for a rebuild of A/hello-python and prints the phase its run ends in.
-rebuild() { # $1 = the annotation value
-  k -n "$a" annotate build/hello-python --overwrite "builder.zeabur.com/rebuild=$1" >/dev/null
+# Asks for a build of A/hello-python and prints the phase its run ends in.
+rebuild() { # $1 = name of the BuildRun, $2 = cache policy
+  request_run "$a" hello-python "$1" "$2"
   local deadline=$(($(date +%s) + timeout)) phase
   while (($(date +%s) < deadline)); do
-    phase=$(k -n "$a" get buildrun -l builder.zeabur.com/build=hello-python -o json |
-      jq -r --arg v "$1" '.items[]
-        | select(.metadata.annotations["builder.zeabur.com/rebuild"] == $v) | .status.phase // empty')
-    case $phase in Succeeded | Failed)
+    phase=$(k -n "$a" get buildrun "$1" -o jsonpath='{.status.phase}')
+    case $phase in Succeeded | Failed | Cancelled)
       echo "$phase"
       return
       ;;
@@ -78,7 +78,7 @@ else
 fi
 
 echo "== rotation"
-result=$(rebuild "ca-$(date +%s)-before")
+result=$(rebuild "ca-$(date +%s)-before" Use)
 if [[ $result == Succeeded ]]; then
   ok "A/hello-python builds with the first CA"
 else
@@ -104,8 +104,7 @@ else
   wrong "registry-ca still holds the first CA after 60s"
 fi
 # The example registry keeps its data in an emptyDir, so the plan saved before the restart is gone.
-k -n "$a" annotate build/hello-python --overwrite builder.zeabur.com/plan=fresh >/dev/null
-result=$(rebuild "ca-$(date +%s)-after")
+result=$(rebuild "ca-$(date +%s)-after" Ignore)
 if [[ $result == Succeeded ]]; then
   ok "A/hello-python builds with the new CA"
 else

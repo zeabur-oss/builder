@@ -66,41 +66,40 @@ Polling continues after you enable a push webhook.
 
 ## Rebuild manually and suspend automatic builds
 
-Change the Build's `builder.zeabur.com/rebuild` annotation to a new value to rebuild the current commit. While `spec.suspend` is `true`, the controller waits until you resume the Build to process the request.
-
-The BuildRun records the request in `status.observedRebuild` if it fits in 1,024 characters. The commands below use that timestamp to find the run. The wait ends when `Reconciling` becomes `False`. A successful run reports `Ready`. A failed or cancelled run reports `Stalled`.
+To rebuild, create a BuildRun that names the Build. It builds the commit the ref points at now. With an archive source, it [waits for an upload](archive-source.mdx) unless you set `spec.revision`. The commands below wait for the run to end and print how it ended:
 
 ```sh
-(
-  set -eu
-  request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$request"
-  for attempt in $(seq 1 60); do
-    run=$(kubectl -n team-a get buildruns -l builder.zeabur.com/build=api \
-      -o jsonpath="{.items[?(@.status.observedRebuild==\"$request\")].metadata.name}")
-    if [ -n "$run" ]; then break; fi
-    sleep 2
-  done
-  test -n "$run"
-  kubectl -n team-a wait "buildrun/$run" \
-    --for=condition=Reconciling=False --timeout=15m
-  kubectl -n team-a get buildrun "$run" \
-    -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+run=$(kubectl -n team-a create -o name -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: api-
+  labels: {builder.zeabur.com/build: api}
+spec:
+  buildRef: api
+EOF
 )
+kubectl -n team-a wait "$run" --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-If no run appears within about two minutes, check whether the Build is suspended.
+Two fields change what the run builds:
+
+| Field | Behavior |
+| --- | --- |
+| `spec.revision` | Builds this commit instead of the newest one. Use the full SHA. |
+| `spec.cachePolicy: Ignore` | Runs every step again and plans again, without the build cache or the saved plan. Directories of `RUN --mount=type=cache` are kept. The next run uses the cache again. |
 
 Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still run.
 
 ## Handle running builds
 
-`spec.concurrency` determines how to handle running builds when a new commit arrives:
+`spec.concurrency` determines what a new run does to the Build's unfinished one, whether a new commit or a person started it:
 
 | Value | Behavior |
 | --- | --- |
-| `Replace` (default) | Cancels the running build. |
-| `Queue` | Lets the running build finish. |
+| `Replace` (default) | Cancels the unfinished run. |
+| `Queue` | Lets the unfinished run finish first. |
 
 A finished Job keeps its result even if a replacement arrives before the controller reads it. Cancelling a running Job cannot recall a push already sent to the registry. To deploy a specific result, use its digest.
 
@@ -143,13 +142,13 @@ Wait for the first run as in [Create your first Build](../get-started/first-buil
 
 ```sh
 kubectl -n team-a wait build/api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
   -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-After a push, `kubectl -n team-a get build api -o jsonpath='{.status.lastWebhookAt}'` shows when the webhook last woke the Build.
+After a push, `kubectl -n team-a get build api -o jsonpath='{.status.source.webhookTime}'` shows when the webhook last woke the Build.

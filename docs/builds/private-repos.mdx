@@ -99,7 +99,13 @@ spec:
 
 </Steps>
 
-The GitHub App provides a short-lived installation token that the Job uses for read-only access to the private repository. The controller tries to report a commit status for each build run. To make its **Details** link open a page that shows the Build, such as your dashboard, set the annotation `builder.zeabur.com/details-url` on the Build to that page's `http` or `https` URL.
+The GitHub App provides a short-lived installation token that the Job uses for read-only access to the private repository. The controller tries to report a commit status for each build run. To make its **Details** link open a page that shows the Build, such as your dashboard, set `commitStatus.targetURL` to that page's `http` or `https` URL. Changing it starts no build.
+
+```yaml
+      githubApp:
+        installationId: 12345678
+        commitStatus: {targetURL: https://dashboard.example.com/builds/private-api}
+```
 
 While GitHub still needs the result, `BuildRun.status.githubStatusPending` identifies the original repository and installation. The controller retries after a restart and keeps the run even past the history limit. If GitHub received the result just before a restart, the same status can appear twice. A newer attempt for the same commit takes precedence.
 
@@ -177,9 +183,9 @@ Wait for the first run as in [Create your first Build](../get-started/first-buil
 
 ```sh
 kubectl -n team-a wait build/private-api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build private-api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \

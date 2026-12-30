@@ -6,10 +6,10 @@ use std::collections::BTreeMap;
 
 use pretty_assertions::assert_eq;
 use zeabur_builder_api::build::{
-    ArchiveSource, BuildSpec, Concurrency, EnvVar as BuildEnvVar, EnvVarSource, GitSource, MAX_ENV,
+    BuildSpec, Concurrency, EnvVar as BuildEnvVar, EnvVarSource, GitSource, MAX_ENV,
     MAX_EXTRA_TAGS, MAX_PATH, MAX_URL, SourceKind, SourceSpec, TriggerSpec,
 };
-use zeabur_builder_api::build_run::{BuildRunSpec, Trigger};
+use zeabur_builder_api::build_run::{BuildRunSpec, CachePolicy, Trigger};
 use zeabur_builder_api::cluster_builder::{
     AgentPlanner, AnthropicFederation, Frontend, FrontendSpec, MAX_IMAGE, MAX_OPT_KEY,
     MAX_OPT_VALUE, MAX_OPTS, ModelAuth, ModelSpec, Planner, PlannerSpec, ResourceList, Resources,
@@ -60,11 +60,7 @@ fn build(url: &str, context_dir: Option<&str>, env: Vec<BuildEnvVar>) -> Build {
 fn archive_build(namespace: &str) -> Build {
     let mut build = build("https://unused.example", None, Vec::new());
     build.spec.source = SourceSpec {
-        kind: SourceKind::Archive {
-            archive: ArchiveSource {
-                digest: Some(DIGEST.to_owned()),
-            },
-        },
+        kind: SourceKind::Archive,
         context_dir: Some("app".to_owned()),
         dockerfile: None,
     };
@@ -74,7 +70,7 @@ fn archive_build(namespace: &str) -> Build {
 
 fn archive_run(namespace: &str) -> BuildRun {
     let mut run = build_run();
-    run.spec.revision = DIGEST.to_owned();
+    run.spec.revision = Some(DIGEST.to_owned());
     run.metadata.namespace = Some(namespace.to_owned());
     run
 }
@@ -84,7 +80,8 @@ fn build_run() -> BuildRun {
         "api-x7k2p",
         BuildRunSpec {
             build_ref: "api".to_owned(),
-            revision: SHA.to_owned(),
+            revision: Some(SHA.to_owned()),
+            cache_policy: CachePolicy::Use,
             git_ref: None,
             trigger: Some(Trigger::Webhook),
         },
@@ -479,7 +476,6 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
         })
         .unwrap()
     };
-    let annotation = |job: &Job, key: &str| job.metadata.annotations.as_ref()?.get(key).cloned();
     let pod = |job: Job| job.spec.unwrap().template.spec.unwrap();
     let plan_of = |spec: &PodSpec| {
         spec.init_containers
@@ -504,11 +500,6 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
     };
 
     let fresh_job = job_with(None);
-    assert_eq!(
-        annotation(&fresh_job, annotations::IMAGE).as_deref(),
-        Some("registry.internal/team-a/api")
-    );
-    assert_eq!(annotation(&fresh_job, annotations::SAVED_PLAN), None);
     assert!(saves(&fresh_job));
     let fresh = pod(fresh_job);
     let planner = plan_of(&fresh);
@@ -517,10 +508,6 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
 
     let digest = "sha256:fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210";
     let reused_job = job_with(Some(digest));
-    assert_eq!(
-        annotation(&reused_job, annotations::SAVED_PLAN).as_deref(),
-        Some(digest)
-    );
     assert!(!saves(&reused_job));
     let reused = pod(reused_job);
     let restore = plan_of(&reused);
@@ -724,7 +711,7 @@ fn refuses_what_admission_should_have_caught() {
     let build = build("https://github.com/acme/api", None, Vec::new());
 
     let mut run = build_run();
-    run.spec.revision = "main".to_owned();
+    run.spec.revision = Some("main".to_owned());
     assert_eq!(
         job(&inputs(
             &run,
@@ -1305,4 +1292,32 @@ fn only_a_review_run_passes_review_to_the_agent() {
     let review = Arg::Raw("--review".to_owned());
     assert!(plan_args(true).contains(&review));
     assert!(!plan_args(false).contains(&review));
+}
+
+#[test]
+fn a_run_that_ignores_the_cache_tells_every_build() {
+    let build = build("https://github.com/acme/api", None, Vec::new());
+    for (name, builder, builds) in [("dockerfile", dockerfile(), 1), ("railpack", railpack(), 2)] {
+        for (policy, told) in [(CachePolicy::Use, 0), (CachePolicy::Ignore, builds)] {
+            let mut run = build_run();
+            run.spec.cache_policy = policy;
+            let tags = tags();
+            let job = job(&inputs(
+                &run,
+                &build,
+                name,
+                &builder,
+                &tags,
+                GitAuth::Anonymous,
+            ))
+            .unwrap();
+            let plan = build_plan_of(&job);
+            assert_eq!(plan.builds.len(), builds, "{name}");
+            let without_cache = plan
+                .builds
+                .iter()
+                .filter(|b| b.command.iter().any(|arg| arg == "--no-cache"));
+            assert_eq!(without_cache.count(), told, "{name} {policy:?}");
+        }
+    }
 }

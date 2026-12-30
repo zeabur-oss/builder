@@ -18,10 +18,9 @@ use kube_derive::KubeSchema;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::annotations;
 #[cfg(feature = "schema")]
 use crate::build::MAX_CONDITIONS;
-use crate::common::Condition;
+use crate::common::{Condition, is_default};
 #[cfg(feature = "schema")]
 use crate::common::{DIGEST_PATTERN, MAX_NAME, MAX_REVISION, REVISION_PATTERN};
 
@@ -29,10 +28,9 @@ use crate::common::{DIGEST_PATTERN, MAX_NAME, MAX_REVISION, REVISION_PATTERN};
 pub const MAX_STEPS: usize = 20;
 /// The longest step name or step message, in characters.
 pub const MAX_STEP_TEXT: usize = 120;
-/// The longest rebuild request `observedRebuild` shows, in characters.
-pub const MAX_OBSERVED_REBUILD: usize = 1024;
 
-/// One build of one commit or archive. The spec is immutable: to build again, create another.
+/// A request for one build, and its progress. The spec is immutable: to build again, create
+/// another.
 #[derive(CustomResource, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(KubeSchema))]
 #[kube(
@@ -49,7 +47,7 @@ pub const MAX_OBSERVED_REBUILD: usize = 1024;
     printcolumn(
         name = "Revision",
         type_ = "string",
-        json_path = ".spec.revision",
+        json_path = ".status.source.revision",
         priority = 1
     ),
     printcolumn(name = "Phase", type_ = "string", json_path = ".status.phase"),
@@ -80,9 +78,12 @@ pub struct BuildRunSpec {
     /// The `Build`.
     #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAX_NAME)))]
     pub build_ref: String,
-    /// The full commit SHA of a Git source, or the manifest digest of an archive source.
+    /// The full commit SHA of a Git source, or the manifest digest of an archive source. Without
+    /// it, the run builds the commit the `Build`'s ref points at, or waits for an archive to be
+    /// uploaded (`status.upload`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
-    pub revision: String,
+    pub revision: Option<String>,
     /// The full name of the ref `revision` was resolved from, such as `refs/heads/master`.
     #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = crate::build::MAX_RESOLVED_REF)))]
@@ -90,6 +91,76 @@ pub struct BuildRunSpec {
     /// What started it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<Trigger>,
+    /// Whether the run may use the results of earlier builds.
+    #[serde(default, skip_serializing_if = "is_default")]
+    #[cfg_attr(feature = "schema", schemars(extend("default" = "Use")))]
+    pub cache_policy: CachePolicy,
+}
+
+impl BuildRun {
+    /// What the run builds. `None` until the controller has looked up the `Build`'s ref.
+    #[must_use]
+    pub fn revision(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .and_then(|s| s.source.as_ref())
+            .map(|s| s.revision.as_str())
+            .or(self.spec.revision.as_deref())
+    }
+
+    /// The full name of the ref the revision came from, when known.
+    #[must_use]
+    pub fn git_ref(&self) -> Option<&str> {
+        self.status
+            .as_ref()
+            .and_then(|s| s.source.as_ref())
+            .and_then(|s| s.git_ref.as_deref())
+            .or(self.spec.git_ref.as_deref())
+    }
+}
+
+/// Whether a `BuildRun` may use the results of earlier builds.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+pub enum CachePolicy {
+    /// Use the build cache and the saved plan.
+    #[default]
+    Use,
+    /// Run the planner and every step again. Later runs use what this one leaves. Directories of
+    /// `RUN --mount=type=cache` stay.
+    Ignore,
+}
+
+/// What a `BuildRun` builds.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct RunSource {
+    /// The full commit SHA or the archive's manifest digest.
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
+    pub revision: String,
+    /// The full name of the ref `revision` came from, such as `refs/heads/master`.
+    #[serde(default, rename = "ref", skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::build::MAX_RESOLVED_REF)))]
+    pub git_ref: Option<String>,
+}
+
+/// Where a `BuildRun` takes its archive, and the Secret to push it with.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "schema", derive(JsonSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct Upload {
+    /// The tag to push the archive to. The run starts once the registry has it.
+    #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
+    pub image: String,
+    /// The `kubernetes.io/dockerconfigjson` Secret, in the run's namespace. Its key `token` holds
+    /// the bare token. A registry with a CA of its own publishes the CA in the Secret
+    /// `registry-ca` of the builder's namespace.
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
+    pub secret_name: String,
+    /// When the token expires. The run fails if there is no archive by then.
+    #[cfg_attr(feature = "schema", schemars(with = "String", extend("format" = "date-time")))]
+    pub expiration_time: Timestamp,
 }
 
 /// What started a `BuildRun`.
@@ -120,6 +191,12 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 4096)))]
     pub message: Option<String>,
+    /// What it builds: `spec.revision`, else what the controller found when it looked at the run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<RunSource>,
+    /// Where to upload the archive, for a run of an archive source without `spec.revision`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upload: Option<Upload>,
     /// The Job.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
@@ -139,12 +216,16 @@ pub struct BuildRunStatus {
         schemars(length(max = 16), inner(length(max = 128)))
     )]
     pub tags: Vec<String>,
-    /// The `ClusterBuilder` the Job built with, read from the Job when the run finishes.
+    /// A hash of the `Build`'s settings the run built with: `source`, `builderRef`, `output` and
+    /// `env`. The run counts for the `Build`'s `Ready` condition while the `Build` has the same.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::build::MAX_SPEC_HASH)))]
+    pub spec_hash: Option<String>,
+    /// The `ClusterBuilder` it builds with, set before the Job exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
     pub builder: Option<String>,
-    /// The repository the Job pushed the image and the plan to, read from the Job when the run
-    /// finishes.
+    /// The repository it pushes the image and the plan to, set before the Job exists.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
     pub image: Option<String>,
@@ -221,11 +302,6 @@ pub struct BuildRunStatus {
     /// stopped while fetching the source or planning.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub failed_step: Option<Step>,
-    /// The run's own `builder.zeabur.com/rebuild` annotation: the rebuild request it answers.
-    /// Not set for a value longer than 1024 characters.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[cfg_attr(feature = "schema", schemars(length(max = MAX_OBSERVED_REBUILD)))]
-    pub observed_rebuild: Option<String>,
     /// `Reconciling`, `Stalled` and `Ready`, in kstatus terms. `Reconciling` is `True` while
     /// the phase is `Pending`, `Planning` or `Building` and `False` once the run has ended, so
     /// `kubectl wait --for=condition=Reconciling=False` ends on every outcome; `Stalled` is `True`
@@ -321,6 +397,8 @@ pub enum Phase {
 pub enum Reason {
     /// The namespace or the cluster runs as many builds as it may.
     QuotaExceeded,
+    /// The archive has not been uploaded to `status.upload.image` yet.
+    WaitingForUpload,
     /// The `Build`'s previous run has not stopped yet.
     PreviousRunRunning,
     /// The cluster has no free memory or CPU for the namespace's buildkitd. The controller
@@ -499,39 +577,14 @@ impl std::fmt::Display for Reason {
     }
 }
 
-/// Numeric controller sequence, absent on a run a person made.
-#[must_use]
-pub fn sequence(run: &BuildRun) -> Option<u64> {
-    run.metadata
-        .annotations
-        .as_ref()?
-        .get(annotations::RUN_SEQUENCE)?
-        .parse()
-        .ok()
-}
-
-/// Generation of the parent Build recorded when the run was created.
-#[must_use]
-pub fn recorded_generation(run: &BuildRun) -> Option<i64> {
-    run.metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get(annotations::BUILD_GENERATION))
-        .and_then(|g| g.parse::<i64>().ok())
-}
-
 /// Sort attempts of one Build from oldest to newest, regardless of completion.
 ///
-/// Compare creation time, numeric sequence, parent generation and finally name.
-/// Missing or invalid numbers sort before present values.
+/// Creation times have whole seconds. The controller creates no run in the same second as another
+/// one of its `Build`, so the name decides only between runs that people create.
 #[must_use]
-pub fn creation_order(
-    run: &BuildRun,
-) -> (Option<Timestamp>, Option<u64>, Option<i64>, Option<&str>) {
+pub fn creation_order(run: &BuildRun) -> (Option<Timestamp>, Option<&str>) {
     (
         run.metadata.creation_timestamp.as_ref().map(|t| t.0),
-        sequence(run),
-        recorded_generation(run),
         run.metadata.name.as_deref(),
     )
 }
@@ -573,50 +626,5 @@ mod tests {
             serde_json::to_value(&status).unwrap(),
             json!({"phase": "Unknown", "reason": "Unknown", "message": "kept"})
         );
-    }
-
-    #[test]
-    fn tied_creation_times_have_a_stable_order() {
-        let attempt = |name: &str, generation: &str, sequence: Option<&str>| {
-            let mut run = BuildRun::new(
-                name,
-                BuildRunSpec {
-                    build_ref: "api".to_owned(),
-                    revision: "abc".to_owned(),
-                    git_ref: None,
-                    trigger: None,
-                },
-            );
-            run.metadata.creation_timestamp = Some(
-                k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(Timestamp::UNIX_EPOCH),
-            );
-            let mut values = BTreeMap::from([(
-                annotations::BUILD_GENERATION.to_owned(),
-                generation.to_owned(),
-            )]);
-            if let Some(value) = sequence {
-                values.insert(annotations::RUN_SEQUENCE.to_owned(), value.to_owned());
-            }
-            run.metadata.annotations = Some(values);
-            run
-        };
-        for (older, newer) in [
-            (attempt("a", "1", None), attempt("z", "1", None)),
-            (attempt("z", "1", None), attempt("a", "2", None)),
-            (attempt("z", "2", None), attempt("a", "1", Some("9"))),
-            (attempt("z", "1", Some("9")), attempt("a", "1", Some("10"))),
-            (attempt("z", "1", Some("9")), attempt("a", "2", Some("10"))),
-        ] {
-            for runs in [[&older, &newer], [&newer, &older]] {
-                assert_eq!(
-                    runs.into_iter()
-                        .max_by_key(|r| creation_order(r))
-                        .unwrap()
-                        .metadata
-                        .name,
-                    newer.metadata.name
-                );
-            }
-        }
     }
 }

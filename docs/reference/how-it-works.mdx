@@ -17,9 +17,9 @@ The controller uses Git's smart HTTP or SSH protocol to resolve the `Build` ref 
 
 Each poll asks the server again. With Git protocol v2, the controller requests only matching ref prefixes. With version 0 or SSH, it reads the full ref list. The server includes the target commits of annotated tags in the same response.
 
-If you omit `ref`, the controller tracks the repository's default branch and writes the full ref name, such as `refs/heads/main`, to `status.resolvedRef`. If the server advertises `HEAD` without its symbolic target, the controller writes `HEAD` instead.
+If you omit `ref`, the controller tracks the repository's default branch and writes the full ref name, such as `refs/heads/main`, to `status.source.ref`. If the server advertises `HEAD` without its symbolic target, the controller writes `HEAD` instead.
 
-When `status.resolvedRef` is `HEAD`, any matching repository push can wake the Build. The controller asks Git which commit to build.
+When `status.source.ref` is `HEAD`, any matching repository push can wake the Build. The controller asks Git which commit to build.
 
 </Step>
 
@@ -49,9 +49,9 @@ The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in b
 
 ### Push the image and record the results
 
-The Job pushes the image to `spec.output.image`, which defaults to `<registry.host>/<namespace>/<name>`. The controller records the reported digest and tags in `BuildRun.status`. For the most recently created successful run, it uses the first tag and digest to set `Build.status.latestImage`.
+The Job pushes the image to `spec.output.image`, which defaults to `<registry.host>/<namespace>/<name>`. The controller records the reported digest and tags in `BuildRun.status`. For the most recently created successful run, it uses the first tag and digest to set `Build.status.lastSuccessfulRun.image`.
 
-The `Build` field `status.latestImage` records the image in the format `<repository>:<tag>@<digest>`.
+The `Build` field `status.lastSuccessfulRun.image` records the image in the format `<repository>:<tag>@<digest>`.
 
 Finished Jobs stay while the controller is down. When it returns, it reads the results from the Pods, saves them on the BuildRuns and deletes overdue Jobs. Deleting a Job or its Pod before the result is saved can erase the only copy.
 

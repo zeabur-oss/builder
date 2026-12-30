@@ -82,14 +82,14 @@ spec:
 
 ```sh
 kubectl -n team-a wait build/api \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build api \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
   -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
-kubectl -n team-a get build api -o jsonpath='{.status.latestImage}{"\n"}'
+kubectl -n team-a get build api -o jsonpath='{.status.lastSuccessfulRun.image}{"\n"}'
 kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.notifiedAt}{"\n"}'
 kubectl -n team-a events --for build/api
 ```

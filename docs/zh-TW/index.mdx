@@ -18,7 +18,7 @@ Zeabur Builder 把 Git 儲存庫變成可以執行的映像檔。它用 [Railpac
 
 ## 我要單獨使用 Zeabur Builder
 
-Zeabur Builder 是一個 Kubernetes operator。你只要建立一個 `Build`，指定 Git 儲存庫，Zeabur Builder 就會為追蹤的 ref 目前指向的新 commit 建置映像檔，再推送到 registry。完成後會把 `<repository>:<tag>@<digest>` 寫進 `status.latestImage`，交給你的部署工具。
+Zeabur Builder 是一個 Kubernetes operator。你只要建立一個 `Build`，指定 Git 儲存庫，Zeabur Builder 就會為追蹤的 ref 目前指向的新 commit 建置映像檔，再推送到 registry。完成後會把 `<repository>:<tag>@<digest>` 寫進 `status.lastSuccessfulRun.image`，交給你的部署工具。
 
 Zeabur Builder 只負責建置映像檔。測試、部署和日誌儲存則交給你的 pipeline、部署工具和日誌收集工具。
 

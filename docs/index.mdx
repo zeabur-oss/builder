@@ -18,7 +18,7 @@ The rest of Zeabur OSS, from installing it on a server to running your services,
 
 ## I use Zeabur Builder on its own
 
-Zeabur Builder is a Kubernetes operator. You create a `Build` that points to a Git repository. Zeabur Builder builds an image for the new commit it finds at the tracked ref, pushes the image to a registry, and writes `<repository>:<tag>@<digest>` to `status.latestImage` for your rollout tool.
+Zeabur Builder is a Kubernetes operator. You create a `Build` that points to a Git repository. Zeabur Builder builds an image for the new commit it finds at the tracked ref, pushes the image to a registry, and writes `<repository>:<tag>@<digest>` to `status.lastSuccessfulRun.image` for your rollout tool.
 
 Zeabur Builder only builds images. Your pipeline, deployment tool, and log collector handle testing, deployment, and log storage.
 

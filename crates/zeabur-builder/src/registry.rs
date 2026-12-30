@@ -485,6 +485,39 @@ impl Registry {
         Ok((parts.status, parts.headers, body))
     }
 
+    /// The digest, headers and content of the manifest `tag` names, or `None` when there is no such
+    /// tag.
+    pub(crate) async fn manifest(
+        &self,
+        repository: &str,
+        tag: &str,
+        token: &str,
+    ) -> Result<Option<(String, http::HeaderMap, Bytes)>, RegistryError> {
+        let (status, headers, body) = self
+            .send(Method::GET, &format!("{repository}/manifests/{tag}"), token)
+            .await?;
+        if status == StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        if status != StatusCode::OK {
+            return Err(RegistryError::ReadStatus {
+                repository: repository.to_owned(),
+                tag: tag.to_owned(),
+                status,
+            });
+        }
+        let digest = headers
+            .get("docker-content-digest")
+            .and_then(|v| v.to_str().ok())
+            .filter(|digest| zeabur_builder_core::result::is_digest(digest))
+            .ok_or_else(|| RegistryError::NoDigest {
+                repository: repository.to_owned(),
+                tag: tag.to_owned(),
+            })?;
+        let digest = digest.to_owned();
+        Ok(Some((digest, headers, body)))
+    }
+
     /// Deletes every tagged manifest of `repository`, and the manifests its indexes list. The
     /// registry may then remove the repository, and Zot does so at once. A missing repository is
     /// no error.
@@ -512,27 +545,10 @@ impl Registry {
             })?;
         let mut deleted = Vec::new();
         for tag in tags.tags.unwrap_or_default() {
-            let (status, headers, body) = self
-                .send(Method::GET, &format!("{repository}/manifests/{tag}"), token)
-                .await?;
-            if status == StatusCode::NOT_FOUND {
+            let Some((digest, headers, body)) = self.manifest(repository, &tag, token).await?
+            else {
                 continue;
-            }
-            if status != StatusCode::OK {
-                return Err(RegistryError::ReadStatus {
-                    repository: repository.to_owned(),
-                    tag,
-                    status,
-                });
-            }
-            let digest = headers
-                .get("docker-content-digest")
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned)
-                .ok_or_else(|| RegistryError::NoDigest {
-                    repository: repository.to_owned(),
-                    tag: tag.clone(),
-                })?;
+            };
             if deleted.contains(&digest) {
                 continue;
             }

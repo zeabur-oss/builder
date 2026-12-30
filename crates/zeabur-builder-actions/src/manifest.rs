@@ -17,7 +17,7 @@ use zeabur_builder_api::build::{
     Build, BuildSpec, Concurrency, GitSource, MAX_ENV, MAX_EXTRA_TAGS, MAX_PATH, MAX_TAG_TEMPLATE,
     OutputSpec, RELATIVE_PATH_PATTERN, SourceKind, SourceSpec, TriggerSpec,
 };
-use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, Trigger};
+use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, CachePolicy, Trigger};
 use zeabur_builder_api::cluster_builder::{
     AgentPlanner, ClusterBuilderSpec, Frontend, FrontendSpec, ModelAuth, ModelSpec, Planner,
     PlannerSpec,
@@ -299,7 +299,8 @@ pub(crate) fn build_run(build: &Build, event: &Event, created: Timestamp) -> Bui
         &format!("{prefix}-{}", event.run_id),
         BuildRunSpec {
             build_ref: name.to_owned(),
-            revision: event.sha.clone(),
+            revision: Some(event.sha.clone()),
+            cache_policy: CachePolicy::Use,
             git_ref: Some(event.git_ref.clone()),
             trigger: Some(if event.name == "push" {
                 Trigger::Webhook

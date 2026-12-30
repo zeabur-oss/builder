@@ -118,7 +118,7 @@ require "$pinned" "pinned install" "image: \"ghcr.io/zeabur-oss/builder@$digest\
   "value: \"ghcr.io/zeabur-oss/builder-job@$digest\"" "image: \"ghcr.io/zeabur-oss/builder-railpack@$digest\"" \
   'ca = \["/etc/buildkit-registry-ca/ca.crt"\]' 'kubernetes.io/metadata.name: zot' \
   'name: ZEABUR_BUILDER_REGISTRY_CA$' 'value: "zot/zot-tls"$' 'value: "ca.crt"$' \
-  'resourceNames: \[zot-tls\]$' 'verbs: \[get, list, watch\]$' 'resourceNames: \[registry-ca\]$' \
+  'resourceNames: \[zot-tls\]$' 'verbs: \[get, list, watch\]$' 'verbs: \[patch\]$' 'resourceNames: \[registry-ca\]$' \
   'name: "system:authenticated"' \
   "c.image in \['ghcr.io/zeabur-oss/builder-job@$digest', 'ghcr.io/zeabur-oss/builder-railpack@$digest', 'example.com/planner:1'\]" \
   "request.namespace in \['default', 'zot'\]"
@@ -172,7 +172,7 @@ verbs() { # $1 = a ClusterRole, $2 = resource: its verbs, sorted
 shared=$(role "$plain" ClusterRole builder-zeabur-builder)
 scoped=$(role "$plain" ClusterRole builder-zeabur-builder-namespace)
 for resource in secrets jobs; do
-  want=$([[ $resource == secrets ]] && echo create,get,patch || echo create,delete)
+  want=$([[ $resource == secrets ]] && echo create,get || echo create,delete)
   if [[ $(verbs "$scoped" "$resource") != "$want" ]]; then
     echo "namespace role: $resource verbs are $(verbs "$scoped" "$resource"), not $want" >&2
     exit 1

@@ -28,13 +28,10 @@ pub fn tags(build: &Build, run: &BuildRun) -> Result<Vec<String>, TagError> {
         .and_then(|o| o.tag_template.as_deref())
         .unwrap_or(tag::DEFAULT_TEMPLATE);
     let branch = build.spec.source.git().map_or(ARCHIVE_BRANCH, |git| {
-        short_ref(run.spec.git_ref.as_deref().unwrap_or(&git.git_ref))
+        short_ref(run.git_ref().unwrap_or(&git.git_ref))
     });
-    let sha = run
-        .spec
-        .revision
-        .strip_prefix("sha256:")
-        .unwrap_or(&run.spec.revision);
+    let revision = run.revision().unwrap_or_default();
+    let sha = revision.strip_prefix("sha256:").unwrap_or(revision);
     let unix_time = run
         .metadata
         .creation_timestamp

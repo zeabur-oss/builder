@@ -89,37 +89,36 @@ The ClusterBuilder is still there:
 kubectl get clusterbuilder agent
 ```
 
-Choose a Build that uses `agent` and has no `Dockerfile` at the root of its build context. Watch for the row whose `REBUILD` matches the printed timestamp. Press Ctrl+C when that run ends or waits with `ModelKeyMissing`.
+Choose a Build that uses `agent` and has no `Dockerfile` at the root of its build context, and build it without the saved plan. Press Ctrl+C when the run ends or waits with `ModelKeyMissing`.
 
 ```sh
 NAMESPACE=team-a  # Build Namespace
 BUILD=node-hello  # Build name
-request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-kubectl -n "$NAMESPACE" annotate build "$BUILD" --overwrite \
-  builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$request"
-printf '%s\n' "$request"
-kubectl -n "$NAMESPACE" get buildruns \
-  -l "builder.zeabur.com/build=$BUILD" --watch \
-  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase,REASON:.status.reason
+RUN=$(kubectl -n "$NAMESPACE" create -o name -f - <<EOF
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: $BUILD-
+  labels: {builder.zeabur.com/build: $BUILD}
+spec:
+  buildRef: $BUILD
+  cachePolicy: Ignore
+EOF
+)
+kubectl -n "$NAMESPACE" get "$RUN" --watch
 ```
 
-Set `RUN` to the matching row's `NAME` and check the run and the saved plan.
+Check the run and the saved plan:
 
 ```sh
-RUN=node-hello-7k9pq  # NAME from the matching row
-kubectl -n "$NAMESPACE" get buildrun "$RUN" \
+kubectl -n "$NAMESPACE" get "$RUN" \
   -o jsonpath='{.status.message}{"\n"}{.status.plan.modelCalled}{"\n"}{.status.planDigest}{"\n"}'
 kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n"}'
 ```
 
 For `ModelKeyMissing`, fix the Secret or ServiceAccount named in the message. After success, check that `status.plan.modelCalled` is `true`. The run's `status.planDigest` must match the digest after `@` in the Build's `status.plan.image`.
 
-If the run has no digest, look for `cannot push the plan` in `kubectl -n "$NAMESPACE" logs "job/$RUN" -c build`. Fix the problem and repeat the rebuild. Remove `plan=fresh` only after the checks pass.
-
-```sh
-kubectl -n "$NAMESPACE" annotate build "$BUILD" builder.zeabur.com/plan-
-```
+If the run has no digest, look for `cannot push the plan` in `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`. Fix the problem and build with `cachePolicy: Ignore` again.
 
 </Step>
 

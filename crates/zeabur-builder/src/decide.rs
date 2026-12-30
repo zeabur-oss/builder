@@ -9,14 +9,15 @@ use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::batch::v1::Job;
 use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
+use kube::ResourceExt;
 use serde::Serialize;
 use zeabur_builder_api::build::{
-    ArchiveSource, Build, BuildStatus, Concurrency, ConditionReason, SavedPlan,
+    Attempt, Build, BuildSpec, BuildStatus, Concurrency, ConditionReason, LastRun, SavedPlan,
+    SourceKind, SuccessfulRun,
 };
 use zeabur_builder_api::build_run::{
-    self as run_api, BuildRun, BuildRunStatus, CacheStats, DockerfileSource, Phase, PlanReport,
-    PlanSource, PlanStop, Reason, StepState, Trigger, creation_order, recorded_generation,
-    sequence,
+    self as run_api, BuildRun, BuildRunStatus, CachePolicy, CacheStats, DockerfileSource, Phase,
+    PlanReport, PlanSource, PlanStop, Reason, StepState, Trigger, creation_order,
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilderSpec, ModelAuth, Planner};
 use zeabur_builder_api::common::{Condition, ConditionStatus, ConditionType, SecretKeyRef};
@@ -64,20 +65,20 @@ pub(crate) enum Wake {
     After(Duration),
 }
 
-/// Reads the wake from status alone: a `lastWebhookAt` later than `lastResolvedAt` is pending.
+/// Reads the wake from status alone: a `webhookTime` later than `resolvedTime` is pending.
 ///
-/// The receiver writes `lastWebhookAt`, and the reconcile that resolves writes
-/// `lastResolvedAt`, so nothing lives in one process's memory. A delivery that arrives while the
+/// The receiver writes `webhookTime`, and the reconcile that resolves writes
+/// `resolvedTime`, so nothing lives in one process's memory. A delivery that arrives while the
 /// ref is being resolved is stamped later than the reconcile's time and stays pending. A failed
 /// resolve leaves it pending, retried by later reconciles.
 pub(crate) fn wake(status: Option<&BuildStatus>, now: Timestamp) -> Wake {
     let Some(status) = status else {
         return Wake::Idle;
     };
-    let Some(hook) = status.last_webhook_at else {
+    let Some(hook) = status.source.webhook_time else {
         return Wake::Idle;
     };
-    let Some(last) = status.last_resolved_at else {
+    let Some(last) = status.source.resolved_time else {
         return Wake::Now;
     };
     if last >= hook {
@@ -105,7 +106,7 @@ pub(crate) fn next_poll(status: &BuildStatus, interval: Duration, now: Timestamp
             .unsigned_abs();
         return interval.max(age.min(MAX_BACKOFF));
     }
-    status.last_resolved_at.map_or(interval, |last| {
+    status.source.resolved_time.map_or(interval, |last| {
         interval.saturating_sub(now.duration_since(last).unsigned_abs())
     })
 }
@@ -206,28 +207,15 @@ pub(crate) fn builder_ready(found: bool, name: &str) -> (ConditionStatus, Condit
     }
 }
 
-/// The `SourceReady` condition of a `Build` with an archive source, and the digest it builds.
-pub(crate) fn archive_source(
-    archive: &ArchiveSource,
-) -> (ConditionStatus, ConditionReason, String, Option<String>) {
-    let Some(digest) = &archive.digest else {
-        return (
-            ConditionStatus::False,
-            ConditionReason::WaitingForUpload,
-            "set archive.digest once the archive is pushed".to_owned(),
-            None,
-        );
-    };
-    (
-        ConditionStatus::True,
-        ConditionReason::Archive,
-        format!("archive {digest}"),
-        Some(digest.clone()),
-    )
+/// The archive uploaded last.
+pub(crate) fn uploaded_archive(status: Option<&BuildStatus>, runs: &[BuildRun]) -> Option<String> {
+    last_attempt(status, runs)
+        .map(|attempt| attempt.revision)
+        .filter(|revision| result::is_digest(revision))
 }
 
-/// `status` with the conditions of its phase and the run's rebuild request, as every write of a
-/// run's status records them. The conditions follow kstatus ([kstatus]).
+/// `status` with the conditions of its phase, as every write of a run's status records them. The
+/// conditions follow kstatus ([kstatus]).
 ///
 /// [kstatus]: https://github.com/kubernetes-sigs/cli-utils/blob/5895ad6c17dd06b99c1e5c8af17e2b12a3504fad/pkg/kstatus/README.md#conditions
 pub(crate) fn run_status(
@@ -235,9 +223,6 @@ pub(crate) fn run_status(
     mut status: BuildRunStatus,
     now: Timestamp,
 ) -> BuildRunStatus {
-    status.observed_rebuild = rebuild_value(&run.metadata)
-        .filter(|v| v.chars().count() <= run_api::MAX_OBSERVED_REBUILD)
-        .map(str::to_owned);
     let Some(phase) = status.phase else {
         return status;
     };
@@ -342,8 +327,8 @@ pub(crate) fn set_condition(
 }
 
 /// Whether the ref must be asked again, or the last answer is recent enough. A new generation
-/// (the spec changed) always asks, and so does `force`: a pending rebuild, which builds the commit
-/// the ref points at now, or a webhook.
+/// (the spec changed) always asks, and so does `force`: a webhook, or a run that looked at the ref
+/// itself.
 pub(crate) fn needs_resolve(
     status: Option<&BuildStatus>,
     generation: Option<i64>,
@@ -352,38 +337,13 @@ pub(crate) fn needs_resolve(
     now: Timestamp,
 ) -> bool {
     let Some(status) = status else { return true };
-    if force || status.remote_revision.is_none() || status.observed_generation != generation {
+    if force || status.source.revision.is_none() || status.observed_generation != generation {
         return true;
     }
-    let Some(last) = status.last_resolved_at else {
+    let Some(last) = status.source.resolved_time else {
         return true;
     };
     now.duration_since(last).unsigned_abs() >= interval
-}
-
-fn rebuild_value(meta: &ObjectMeta) -> Option<&str> {
-    meta.annotations
-        .as_ref()?
-        .get(annotations::REBUILD)
-        .map(String::as_str)
-}
-
-/// The newest run that records a `rebuild` value: the request last answered.
-fn answered_rebuild(runs: &[BuildRun]) -> Option<&BuildRun> {
-    runs.iter()
-        .filter(|r| rebuild_value(&r.metadata).is_some())
-        .max_by_key(|r| creation_order(r))
-}
-
-/// The `Build`'s `rebuild` value when it differs from the one on the newest run that records
-/// one. A suspended `Build` has none pending.
-pub(crate) fn pending_rebuild<'a>(build: &'a Build, runs: &[BuildRun]) -> Option<&'a str> {
-    if build.spec.suspend {
-        return None;
-    }
-    let wanted = rebuild_value(&build.metadata)?;
-    let answered = answered_rebuild(runs).and_then(|r| rebuild_value(&r.metadata));
-    (answered != Some(wanted)).then_some(wanted)
 }
 
 /// The characters of a generated name suffix, as the API server uses for `generateName`.
@@ -402,16 +362,15 @@ pub(crate) fn run_prefix(build: &Build) -> String {
 }
 
 /// The name of the run the `Build` reconciler creates for `revision`: [`run_prefix`] and five
-/// characters from a SHA-256 of the `Build`'s UID and generation, sequence, commit and `rebuild`
-/// value, so a controller that decides the same run again gives it the same name and the second
+/// characters from a SHA-256 of the `Build`'s UID and [`spec_hash`], the `previous` run and the
+/// commit, so a controller that decides the same run again gives it the same name and the second
 /// create gets `409 Conflict`.
-pub(crate) fn run_name(build: &Build, revision: &str, attempt: u64) -> String {
+pub(crate) fn run_name(build: &Build, revision: &str, previous: Option<&str>) -> String {
     let input: Vec<u8> = [
         build.metadata.uid.as_deref().unwrap_or_default(),
-        &build.metadata.generation.unwrap_or_default().to_string(),
-        &attempt.to_string(),
+        &spec_hash(build),
+        previous.unwrap_or_default(),
         revision,
-        rebuild_value(&build.metadata).unwrap_or_default(),
     ]
     .into_iter()
     .flat_map(|part| part.bytes().chain([0]))
@@ -442,61 +401,92 @@ pub(crate) struct NextRun {
     pub(crate) cancel: Vec<String>,
 }
 
-/// Whether a person started a run of `remote` after the last run of `attempt`.
+/// The unfinished runs that a newer one replaces, whoever created it. A run replaces nothing
+/// before it knows what it builds, so an upload that never ends costs no build. Of two runs created
+/// in the same second, neither is newer.
+pub(crate) fn replaced(build: &Build, runs: &[BuildRun]) -> Vec<String> {
+    if build.spec.concurrency == Concurrency::Queue {
+        return Vec::new();
+    }
+    runs.iter()
+        .filter(|r| {
+            !is_finished(phase(r))
+                && runs
+                    .iter()
+                    .any(|other| other.revision().is_some() && created_at(other) > created_at(r))
+        })
+        .filter_map(|r| r.metadata.name.clone())
+        .collect()
+}
+
+/// Whether `run` builds what the source holds: the controller created it for that, or it names no
+/// revision itself.
+fn follows_source(run: &BuildRun) -> bool {
+    run.spec.revision.is_none()
+        || run
+            .labels()
+            .get(labels::MANAGED_BY)
+            .is_some_and(|by| by == labels::MANAGER)
+}
+
+/// The last build of what the source held: the newest such run, or the recorded one when that is
+/// newer because its run was deleted.
+pub(crate) fn last_attempt(status: Option<&BuildStatus>, runs: &[BuildRun]) -> Option<Attempt> {
+    let recorded = status.and_then(|s| s.source.last_attempt.clone());
+    let time = recorded.as_ref().and_then(|a| a.time);
+    runs.iter()
+        .filter(|r| follows_source(r) && r.revision().is_some())
+        .max_by_key(|r| creation_order(r))
+        .filter(|r| created_at(r) >= time)
+        .and_then(|r| {
+            Some(Attempt {
+                revision: r.revision()?.to_owned(),
+                time: created_at(r),
+            })
+        })
+        .or(recorded)
+}
+
+/// Whether a person started a run of `remote` since the last `attempt`.
 ///
-/// A run of another commit says nothing about `remote`: it can be a step back on purpose. When no
-/// run of `attempt` is left, nothing shows which came later, so `remote` builds.
-fn built_by_hand(runs: &[BuildRun], remote: &str, attempt: Option<&str>) -> bool {
-    let last = runs
-        .iter()
-        .filter(|r| Some(r.spec.revision.as_str()) == attempt)
-        .map(creation_order)
-        .max();
-    last.is_some_and(|last| {
-        runs.iter()
-            .filter(|r| sequence(r).is_none() && r.spec.revision == remote)
-            .any(|r| creation_order(r) > last)
-    })
+/// A run of another commit says nothing about `remote`: it can be a step back on purpose.
+fn built_by_hand(runs: &[BuildRun], remote: &str, attempt: Option<&Attempt>) -> bool {
+    let since = attempt.and_then(|a| a.time);
+    runs.iter()
+        .any(|r| !follows_source(r) && r.revision() == Some(remote) && created_at(r) >= since)
 }
 
 /// Decides whether `remote` needs a build.
 ///
 /// Only the latest attempt suppresses a repeat, even on failure, and so does a newer run that a
 /// person started for the same commit. A spec edit is the exception:
-/// when the last run was created for another
-/// generation and no run in `runs` records this one, the commit builds again, as `Manual`. The
+/// when the last run was built from other
+/// settings and no run in `runs` has the current ones, the commit builds again, as `Manual`. The
 /// check of `runs` matters because the cached `Build` can lag the status this reconciler wrote. A
-/// [pending rebuild](pending_rebuild) does the same. A new commit is built with `found_by`.
+/// new commit is built with `found_by`. A run that has yet to look at the ref builds what it finds
+/// there, so nothing starts before it has.
 pub(crate) fn next_run(
     build: &Build,
     remote: &str,
     runs: &[BuildRun],
     found_by: Trigger,
 ) -> NextRun {
-    if build.spec.suspend {
+    let looks_at_ref = |r: &BuildRun| !is_finished(phase(r)) && r.revision().is_none();
+    if build.spec.suspend || runs.iter().any(looks_at_ref) {
         return NextRun::default();
     }
     let status = build.status.as_ref();
-    let latest = status.and_then(|s| s.latest_revision.as_deref());
-    let last_run = status.and_then(|s| s.last_run_revision.as_deref());
-    let attempt = unrecorded(status, runs)
-        .map(|r| r.spec.revision.as_str())
-        .or(last_run)
-        .or_else(|| {
-            runs.iter()
-                .max_by_key(|r| creation_order(r))
-                .map(|r| r.spec.revision.as_str())
-        })
-        .or(latest);
-    let new_commit = attempt != Some(remote) && !built_by_hand(runs, remote, attempt);
-    let spec_changed = last_run.is_some()
-        && status.and_then(|s| s.last_run_generation) != build.metadata.generation
-        && !runs
-            .iter()
-            .any(|r| built_from(r, build.metadata.generation));
+    let attempt = last_attempt(status, runs);
+    let new_commit = attempt.as_ref().is_none_or(|a| a.revision != remote)
+        && !built_by_hand(runs, remote, attempt.as_ref());
+    let hash = spec_hash(build);
+    let recorded = status.and_then(|s| recorded_hash(s, build.metadata.generation, &hash));
+    let spec_changed = attempt.is_some()
+        && recorded.as_deref() != Some(&hash)
+        && !runs.iter().any(|r| built_from(r, &hash));
     let trigger = if new_commit {
         found_by
-    } else if spec_changed || pending_rebuild(build, runs).is_some() {
+    } else if spec_changed {
         Trigger::Manual
     } else {
         return NextRun::default();
@@ -523,20 +513,41 @@ fn finished_at(run: &BuildRun) -> Option<Timestamp> {
     run.status
         .as_ref()
         .and_then(|s| s.completion_time)
-        .or_else(|| run.metadata.creation_timestamp.as_ref().map(|t| t.0))
+        .or_else(|| created_at(run))
 }
 
-/// The number of the next run: above every run there was, deleted ones included.
-pub(crate) fn next_sequence(status: Option<&BuildStatus>, runs: &[BuildRun]) -> u64 {
+fn created_at(run: &BuildRun) -> Option<Timestamp> {
+    run.metadata.creation_timestamp.as_ref().map(|t| t.0)
+}
+
+/// The newest of `runs`, unless the `Build` recorded one that was newer and is deleted.
+fn newest_run<'a>(status: Option<&BuildStatus>, runs: &'a [BuildRun]) -> Option<&'a BuildRun> {
+    let recorded = status.and_then(|s| s.last_run.as_ref()?.time);
     runs.iter()
-        .filter_map(sequence)
-        .chain(status.and_then(|s| s.last_run_sequence))
-        .max()
-        .unwrap_or_default()
-        .saturating_add(1)
+        .max_by_key(|r| creation_order(r))
+        .filter(|r| created_at(r) >= recorded)
 }
 
-/// The successful run created last, the image `status.latestImage` names and Keel is told of.
+/// The name of the newest run there was, deleted ones included.
+pub(crate) fn previous_run<'a>(
+    status: Option<&'a BuildStatus>,
+    runs: &'a [BuildRun],
+) -> Option<&'a str> {
+    newest_run(status, runs)
+        .and_then(|r| r.metadata.name.as_deref())
+        .or_else(|| status?.last_run.as_ref().map(|r| r.name.as_str()))
+}
+
+/// Whether a run created at `now` could have the same creation time as one of `runs`: the times
+/// have whole seconds.
+pub(crate) fn same_second(runs: &[BuildRun], now: Timestamp) -> bool {
+    runs.iter()
+        .filter_map(created_at)
+        .max()
+        .is_some_and(|newest| now.as_second() == newest.as_second())
+}
+
+/// The successful run created last, the one `status.lastSuccessfulRun` names and Keel is told of.
 ///
 /// Runs are ordered by creation, never by when they finished, so an older commit that finishes
 /// late does not replace the newer image.
@@ -546,20 +557,67 @@ pub(crate) fn latest_success(runs: &[BuildRun]) -> Option<&BuildRun> {
         .max_by_key(|r| creation_order(r))
 }
 
-/// Whether `run` was created for the `Build`'s `generation`.
-fn built_from(run: &BuildRun, generation: Option<i64>) -> bool {
-    recorded_generation(run) == generation
+/// A SHA-256 of the settings that decide a `Build`'s image. The other settings can change without
+/// a new build.
+#[expect(
+    clippy::unneeded_field_pattern,
+    reason = "a new setting must be put on one side"
+)]
+pub(crate) fn spec_hash(build: &Build) -> String {
+    let BuildSpec {
+        source,
+        builder_ref,
+        output,
+        env,
+        triggers: _,
+        concurrency: _,
+        history_limit: _,
+        notify: _,
+        suspend: _,
+    } = &build.spec;
+    let mut source = source.clone();
+    if let SourceKind::Git { git } = &mut source.kind
+        && let Some(app) = &mut git.github_app
+    {
+        app.commit_status = None;
+    }
+    let settings = serde_json::json!([source, builder_ref, output, env]).to_string();
+    let digest = aws_lc_rs::digest::digest(&aws_lc_rs::digest::SHA256, settings.as_bytes());
+    zeabur_builder_core::archive::hex(digest.as_ref())
+}
+
+/// The hash of the settings `run` builds with. A run without a Job reads the settings when it
+/// starts, so it has the `current` ones. `None`: a run that ended before it read them.
+fn run_hash<'a>(run: &'a BuildRun, current: &'a str) -> Option<&'a str> {
+    let status = run.status.as_ref();
+    if !is_finished(phase(run)) && status.is_none_or(|s| s.job_ref.is_none()) {
+        return Some(current);
+    }
+    status.and_then(|s| s.spec_hash.as_deref())
+}
+
+/// Whether `run` builds with the settings whose [`spec_hash`] is `current`.
+pub(crate) fn built_from(run: &BuildRun, current: &str) -> bool {
+    run_hash(run, current) == Some(current)
+}
+
+/// The [`spec_hash`] of the `Build`'s last run. Builder v0.4.1 and earlier recorded none: settings
+/// that it already acted on count as built, so an upgrade starts no build.
+fn recorded_hash(status: &BuildStatus, generation: Option<i64>, current: &str) -> Option<String> {
+    let Some(run) = &status.last_run else {
+        return (status.observed_generation == generation).then(|| current.to_owned());
+    };
+    run.spec_hash.clone()
 }
 
 /// Prune oldest completions first, preserving the evidence for the run reference,
-/// current conditions, latest image and last answered rebuild.
-pub(crate) fn prune(runs: &[BuildRun], limit: usize, generation: Option<i64>) -> Vec<String> {
+/// current conditions and latest image.
+pub(crate) fn prune(runs: &[BuildRun], limit: usize, hash: &str) -> Vec<String> {
     let keep = [
         latest_success(runs),
-        answered_rebuild(runs),
         runs.iter().max_by_key(|r| creation_order(r)),
         runs.iter()
-            .filter(|r| built_from(r, generation))
+            .filter(|r| built_from(r, hash))
             .max_by_key(|r| creation_order(r)),
     ]
     .map(|r| r.and_then(|r| r.metadata.name.as_deref()));
@@ -1315,15 +1373,14 @@ pub(crate) fn resolved_message(git_ref: &str, resolved: Option<&str>, sha: &str)
 
 /// The digest of the saved plan a new run of `build` builds with: when the plan comes from the
 /// builder the `Build` names now and sits in `image`, the repository the run pushes to, unless
-/// the `Build` asks to plan again.
-pub(crate) fn reused_plan(build: &Build, image: &str) -> Option<String> {
-    let fresh = build
-        .metadata
-        .annotations
-        .as_ref()
-        .and_then(|a| a.get(annotations::PLAN))
-        .is_some_and(|v| v == annotations::PLAN_FRESH);
-    if fresh {
+/// the run ignores what earlier ones left.
+pub(crate) fn reused_plan(
+    build: &Build,
+    planner: &Planner,
+    run: &BuildRun,
+    image: &str,
+) -> Option<String> {
+    if run.spec.cache_policy == CachePolicy::Ignore || matches!(planner, Planner::Dockerfile) {
         return None;
     }
     let saved = build.status.as_ref()?.plan.as_ref()?;
@@ -1334,62 +1391,60 @@ pub(crate) fn reused_plan(build: &Build, image: &str) -> Option<String> {
     (repository == image && result::is_digest(digest)).then(|| digest.to_owned())
 }
 
-/// The finished `status` with what its Job records: the builder (label), the repository it
-/// pushed to, and the saved plan it restored instead of planning (annotations). The Job is the
-/// one record of what the run built with, also for a Job adopted after a restart.
-pub(crate) fn from_job(status: BuildRunStatus, job: &Job) -> BuildRunStatus {
-    let label = |key: &str| job.metadata.labels.as_ref()?.get(key).cloned();
-    let annotation = |key: &str| job.metadata.annotations.as_ref()?.get(key).cloned();
-    let saved = annotation(annotations::SAVED_PLAN).filter(|d| result::is_digest(d));
-    let (plan_source, plan_digest) = match saved {
-        Some(digest) => (Some(PlanSource::Saved), Some(digest)),
-        None => (status.plan_source, status.plan_digest),
+/// The status of a run whose Job ended with `result`: what the run recorded before the Job existed,
+/// and what the Job reports.
+pub(crate) fn finished(started: BuildRunStatus, result: BuildRunStatus) -> BuildRunStatus {
+    let (plan_source, plan_digest) = match started.plan_source {
+        Some(PlanSource::Saved) => (started.plan_source, started.plan_digest),
+        _ => (result.plan_source, result.plan_digest),
     };
     BuildRunStatus {
-        builder: label(labels::BUILDER),
-        image: annotation(annotations::IMAGE),
+        github_status_pending: started.github_status_pending,
+        job_ref: started.job_ref,
+        buildkitd_instance: started.buildkitd_instance,
+        start_time: started.start_time,
+        spec_hash: started.spec_hash,
+        source: started.source,
+        builder: started.builder,
+        image: started.image,
         plan_source,
         plan_digest,
-        ..status
+        ..result
     }
 }
 
-/// The number of the last run in the `Build` status.
-fn recorded_sequence(status: &BuildStatus, runs: &[BuildRun]) -> Option<u64> {
-    status.last_run_sequence.or_else(|| {
-        // Builder v0.4.1 and earlier recorded the name only. If that run was deleted, no
-        // run that is left came after it.
-        status.last_run_revision.as_ref()?;
-        let name = status.last_build_run_ref.as_ref()?;
-        runs.iter()
-            .find(|r| r.metadata.name.as_ref() == Some(name))
-            .map_or_else(|| runs.iter().filter_map(sequence).max(), sequence)
-    })
-}
-
-/// The newest run that was created but is not in the `Build` status, because the controller
-/// stopped in between.
-pub(crate) fn unrecorded<'a>(
-    status: Option<&BuildStatus>,
-    runs: &'a [BuildRun],
-) -> Option<&'a BuildRun> {
-    let recorded = status.and_then(|s| recorded_sequence(s, runs));
-    runs.iter()
-        .max_by_key(|r| sequence(r))
-        .filter(|r| sequence(r) > recorded)
-}
-
-fn summarise_attempt(status: &mut BuildStatus, runs: &[BuildRun]) {
-    status.last_run_sequence = recorded_sequence(status, runs);
-    if let Some(run) = unrecorded(Some(status), runs) {
-        status.last_run_revision = Some(run.spec.revision.clone());
-        status.last_run_generation = recorded_generation(run);
-        status.last_run_sequence = sequence(run);
+/// The `Ready` condition the newest run of the current settings gives.
+fn readiness(newest: Option<&BuildRun>) -> (ConditionStatus, String, String) {
+    let Some(run) = newest else {
+        return (
+            ConditionStatus::Unknown,
+            ConditionReason::NotBuilt.to_string(),
+            String::new(),
+        );
+    };
+    let status = run.status.clone().unwrap_or_default();
+    let name = run.metadata.name.as_deref().unwrap_or_default();
+    if !is_finished(status.phase) {
+        (
+            ConditionStatus::Unknown,
+            ConditionReason::Building.to_string(),
+            format!("{name} is in progress"),
+        )
+    } else if status.phase == Some(Phase::Succeeded) {
+        (
+            ConditionStatus::True,
+            ConditionReason::Succeeded.to_string(),
+            format!("{name} built {}", run.revision().unwrap_or_default()),
+        )
+    } else {
+        (
+            ConditionStatus::False,
+            status
+                .reason
+                .map_or_else(|| ConditionReason::Failed.to_string(), |r| r.to_string()),
+            format!("{name}: {}", status.message.unwrap_or_default()),
+        )
     }
-    status.last_build_run_ref = runs
-        .iter()
-        .max_by_key(|r| creation_order(r))
-        .and_then(|r| r.metadata.name.clone());
 }
 
 /// `Build.status` fields that follow from its runs. The image and the plan name the repository
@@ -1399,16 +1454,22 @@ pub(crate) fn summarise(
     runs: &[BuildRun],
     now: Timestamp,
     generation: Option<i64>,
+    hash: &str,
 ) {
+    // The runs of Builder v0.4.1 and earlier have no hash. They count as the last one recorded.
+    let recorded = recorded_hash(status, generation, hash);
     if let Some(run) = latest_success(runs) {
         let run_status = run.status.clone().unwrap_or_default();
-        status.latest_revision = Some(run.spec.revision.clone());
         let image = run_status.image.as_deref();
-        if let (Some(image), Some(tag), Some(digest)) =
-            (image, run_status.tags.first(), &run_status.image_digest)
-        {
-            status.latest_image = Some(format!("{image}:{tag}@{digest}"));
-        }
+        let pushed = image
+            .zip(run_status.tags.first())
+            .zip(run_status.image_digest.as_ref());
+        status.last_successful_run = Some(SuccessfulRun {
+            name: run.metadata.name.clone().unwrap_or_default(),
+            revision: run.revision().map(str::to_owned),
+            image: pushed.map(|((image, tag), digest)| format!("{image}:{tag}@{digest}")),
+            exposed_ports: run_status.exposed_ports,
+        });
         if let (Some(image), Some(builder), Some(digest)) =
             (image, &run_status.builder, &run_status.plan_digest)
         {
@@ -1417,44 +1478,24 @@ pub(crate) fn summarise(
                 builder: builder.clone(),
             });
         }
-        status.exposed_ports = run_status.exposed_ports;
     }
-    summarise_attempt(status, runs);
-    let current = || runs.iter().filter(|r| built_from(r, generation));
+    status.source.last_attempt = last_attempt(Some(status), runs);
+    if let Some(run) = newest_run(Some(status), runs) {
+        status.last_run = Some(LastRun {
+            name: run.metadata.name.clone().unwrap_or_default(),
+            revision: run.revision().map(str::to_owned),
+            time: created_at(run),
+            spec_hash: run_hash(run, hash)
+                .map(str::to_owned)
+                .or_else(|| recorded.clone()),
+        });
+    }
+    let current = || {
+        runs.iter()
+            .filter(|r| run_hash(r, hash).or(recorded.as_deref()) == Some(hash))
+    };
     let newest = current().max_by_key(|r| creation_order(r));
-    let (ready, reason, message) = newest.map_or_else(
-        || {
-            (
-                ConditionStatus::Unknown,
-                ConditionReason::NotBuilt.to_string(),
-                String::new(),
-            )
-        },
-        |run| {
-            let s = run.status.clone().unwrap_or_default();
-            let name = run.metadata.name.clone().unwrap_or_default();
-            if !is_finished(s.phase) {
-                (
-                    ConditionStatus::Unknown,
-                    ConditionReason::Building.to_string(),
-                    format!("{name} is in progress"),
-                )
-            } else if s.phase == Some(Phase::Succeeded) {
-                (
-                    ConditionStatus::True,
-                    ConditionReason::Succeeded.to_string(),
-                    format!("{name} built {}", run.spec.revision),
-                )
-            } else {
-                (
-                    ConditionStatus::False,
-                    s.reason
-                        .map_or_else(|| ConditionReason::Failed.to_string(), |r| r.to_string()),
-                    format!("{name}: {}", s.message.unwrap_or_default()),
-                )
-            }
-        },
-    );
+    let (ready, reason, message) = readiness(newest);
     set_condition(
         &mut status.conditions,
         ConditionType::Ready,
@@ -1525,8 +1566,8 @@ fn stall_on_cause(conditions: &mut Vec<Condition>, now: Timestamp, generation: O
 }
 
 /// The run whose image the `Build`'s notify targets are owed: the newest success, which
-/// `status.latestImage` names, until it is marked sent. Older successes are superseded and never
-/// sent.
+/// `status.lastSuccessfulRun.image` names, until it is marked sent. Older successes are superseded
+/// and never sent.
 pub(crate) fn notify_due<'a>(build: &Build, runs: &'a [BuildRun]) -> Option<&'a BuildRun> {
     if build.spec.notify.is_empty() {
         return None;

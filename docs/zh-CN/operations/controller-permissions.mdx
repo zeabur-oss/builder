@@ -10,7 +10,7 @@ description: 了解控制器的集群权限与 ValidatingAdmissionPolicy 的限�
 默认情况下，RBAC 授予控制器的 ServiceAccount 以下权限，实际操作仍受下文的准入策略限制。
 
 - 在所有 Namespace 中创建和删除 Job。
-- 读取所有 Namespace 的 Secret，并能创建和修补（server-side apply）Secret，但不能删除或替换 Secret。
+- 读取和创建所有 Namespace 的 Secret，但不能修改或删除。唯一例外是自己 Namespace 中的 `registry-ca`，控制器会更新它的内容。
 - 读取所有 Namespace 的 ServiceAccount。
 - 在自己的 Namespace（安装指南中为 `builder-system`）创建 StatefulSet。
 
@@ -22,7 +22,7 @@ Namespace 是租户之间的边界。Build 只能指定自己 Namespace 中的 S
 
 使用默认的 RBAC 绑定时，控制器可以读取所有 Namespace 中的 Secret。
 
-控制器为构建写入的以下 Secret（每次运行的 registry、Git 和客户端证书副本，以及 Build 的上传令牌）都以 BuildRun 或 Build 为所有者。Kubernetes 会随该对象一起删除它，所以控制器不会删除 Secret。
+控制器为构建写入的以下 Secret（每次运行的 registry、Git 和客户端证书副本，以及上传令牌）都以 BuildRun 为所有者。Kubernetes 会随 BuildRun 一起删除它，所以控制器不会删除 Secret。
 
 ## 只让控制器在要构建的 Namespace 运行
 

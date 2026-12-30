@@ -45,7 +45,7 @@ spec:
   builderRef: dockerfile
 EOF
 deadline=$(($(date +%s) + timeout))
-until [[ -n $(k -n "$ns" get build resized -o jsonpath='{.status.latestImage}') ]]; do
+until [[ -n $(k -n "$ns" get build resized -o jsonpath='{.status.lastSuccessfulRun.image}') ]]; do
   failed=$(k -n "$ns" get buildrun -l builder.zeabur.com/build=resized \
     -o jsonpath='{range .items[?(@.status.phase=="Failed")]}{.status.reason}{": "}{.status.message}{"\n"}{end}')
   if [[ -n $failed ]]; then

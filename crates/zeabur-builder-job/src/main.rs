@@ -129,8 +129,8 @@ enum StepError {
     #[error("no answer in {0} s")]
     NoAnswer(u64),
     #[error(
-        "cannot read the saved plan {digest}: {source}. Set the Build's annotation \
-         builder.zeabur.com/plan to fresh to plan again."
+        "cannot read the saved plan {digest}: {source}. Create a BuildRun with \
+         `cachePolicy: Ignore` to plan again."
     )]
     SavedPlan { digest: String, source: Box<Self> },
 }

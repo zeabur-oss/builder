@@ -11,12 +11,16 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Mutex, PoisonError};
 
+use backon::{ConstantBuilder, Retryable as _};
 use bytes::Bytes;
 use http::{Method, Request, Response};
 use http_body_util::{BodyExt as _, Full};
 use hyper::service::service_fn;
 use hyper_util::rt::TokioIo;
+use k8s_openapi::apimachinery::pkg::apis::meta::v1::Time;
 use serde_json::{Value, json};
+use zeabur_builder_api::annotations;
+use zeabur_builder_api::build::{Attempt, LastRun, SourceStatus};
 use zeabur_builder_jobspec::Placement;
 use zeabur_builder_jobspec::buildkitd::Resources;
 
@@ -225,7 +229,11 @@ fn registry_answer(images: &Images, method: &Method, path: &str) -> Response<Ful
             response = response.status(202);
         } else {
             let image = format!("{repository}:{reference}");
-            response = response.header("docker-content-digest", digest(&image));
+            response = if lock(images).contains(&image) {
+                response.header("docker-content-digest", digest(&image))
+            } else {
+                response.status(404)
+            };
         }
     }
     response
@@ -389,15 +397,26 @@ impl World {
             "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "Build",
             "metadata": {"name": NAME, "namespace": self.namespace},
             "spec": {
-                "source": {"type": "archive", "archive": {"digest": digest('a')}},
+                "source": {"type": "archive"},
                 "builderRef": self.builder,
             },
         }))
         .unwrap();
-        match write::create_once(&self.api(), &build).await.unwrap() {
-            Created::New(build) => build,
-            Created::Exists => panic!("the Build exists"),
-        }
+        let Created::New(build) = write::create_once(&self.api(), &build).await.unwrap() else {
+            panic!("the Build exists");
+        };
+        // An earlier run got this archive.
+        let status = BuildStatus {
+            source: SourceStatus {
+                last_attempt: Some(Attempt {
+                    revision: digest('a'),
+                    time: None,
+                }),
+                ..SourceStatus::default()
+            },
+            ..BuildStatus::default()
+        };
+        apply_status(&self.api(), &build, &status).await.unwrap()
     }
 
     async fn delete_build(&self) {
@@ -535,14 +554,25 @@ async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
     assert_eq!(world.runs().await.len(), 1);
 
     world.run_pushes(&new, "new").await;
-    let replay = reconcile_build(new, Arc::clone(&world.ctx)).await;
+    let replay = || reconcile_build(Arc::clone(&new), Arc::clone(&world.ctx));
     if failing {
-        replay.unwrap();
+        replay().await.unwrap();
     } else {
-        assert!(
-            matches!(replay, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict())
-        );
+        // In the second the run was created in, a reconcile only asks to be called again.
+        let refused = (async || match replay().await {
+            Ok(action) => Err(action),
+            Err(error) => Ok(error),
+        })
+        .retry(
+            ConstantBuilder::default()
+                .with_delay(Duration::from_millis(500))
+                .with_max_times(6),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(refused, ControllerError::Kube(kube::Error::Api(e)) if e.is_conflict()));
     }
+    assert_eq!(world.runs().await.len(), 1);
     assert_eq!(world.tags(), ["new"]);
 }
 
@@ -689,10 +719,13 @@ async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
     let world = World::in_memory().await;
     let (mut build, run) = world.build_with_run().await;
     world.create_job(&run, true).await;
-    build.spec.source.kind = serde_json::from_value(json!({
-        "type": "archive", "archive": {"digest": digest('b')},
-    }))
-    .unwrap();
+    let started = BuildRunStatus {
+        job_ref: Some(run.name_any()),
+        spec_hash: Some(decide::spec_hash(&build)),
+        ..BuildRunStatus::default()
+    };
+    apply_run_status(&world.api(), &run, started).await.unwrap();
+    build.spec.output.get_or_insert_default().extra_tags = vec!["latest".to_owned()];
     let build = Arc::new(build);
     let path = format!("jobs/{}", run.name_any());
     world.fault(Method::DELETE, &path, Fault::Refuse);
@@ -708,6 +741,40 @@ async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
     assert!(!world.has_job(&run).await);
     assert_eq!(world.phase(&run).await, Some(Phase::Cancelled));
     assert_eq!(world.runs().await.len(), 2);
+}
+
+#[tokio::test]
+async fn a_run_records_what_it_builds_with_and_then_how_its_job_went() {
+    let world = World::in_memory().await;
+    let (_, mut run) = world.build_with_run().await;
+    let job: Job = serde_json::from_value(json!({
+        "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": run.name_any()},
+    }))
+    .unwrap();
+    let inputs = BuildRunStatus {
+        builder: Some("railpack".to_owned()),
+        ..BuildRunStatus::default()
+    };
+    let launch = async |run: &mut BuildRun| {
+        let made = Ok::<_, String>(job.clone());
+        launch(&world.ctx, run, inputs.clone(), made, "pod", Vec::new())
+            .await
+            .unwrap()
+    };
+
+    world.fault(Method::POST, "/jobs", Fault::Invalid);
+    let mut refused = run.clone();
+    assert_eq!(launch(&mut refused).await, Err("Invalid".to_owned()));
+    let failed = run_failed(Reason::InfraError, "Invalid".to_owned());
+    finish(&world.ctx, &refused, failed).await.unwrap();
+    assert_eq!(world.phase(&run).await, Some(Phase::Failed));
+
+    run = world.api().get(&run.name_any()).await.unwrap();
+    launch(&mut run).await.unwrap();
+    let saved: BuildRun = world.api().get(&run.name_any()).await.unwrap();
+    let status = saved.status.unwrap();
+    assert_eq!(status.builder.as_deref(), Some("railpack"));
+    assert_eq!(status.job_ref, Some(run.name_any()));
 }
 
 #[tokio::test]
@@ -899,9 +966,12 @@ async fn a_failed_ref_change_cannot_schedule_the_previous_commit() {
     .unwrap();
     build.status = Some(BuildStatus {
         observed_generation: Some(0),
-        remote_revision: Some("a".repeat(40)),
-        resolved_ref: Some("refs/heads/main".to_owned()),
-        last_resolved_at: Some(now()),
+        source: SourceStatus {
+            revision: Some("a".repeat(40)),
+            git_ref: Some("refs/heads/main".to_owned()),
+            resolved_time: Some(now()),
+            ..SourceStatus::default()
+        },
         ..BuildStatus::default()
     });
     let builds = world.api::<Build>();
@@ -915,7 +985,7 @@ async fn a_failed_ref_change_cannot_schedule_the_previous_commit() {
         .await
         .unwrap();
     let status = builds.get(NAME).await.unwrap().status.unwrap();
-    assert_eq!(status.last_build_run_ref, None);
+    assert_eq!(status.last_run, None);
     assert!(
         status
             .conditions
@@ -943,7 +1013,7 @@ async fn a_recreated_build_starts_its_own_run_for_the_same_revision() {
         .unwrap();
     let run = world
         .api::<BuildRun>()
-        .get(&status.last_build_run_ref.unwrap())
+        .get(&status.last_run.unwrap().name)
         .await
         .unwrap();
     assert_eq!(
@@ -971,13 +1041,14 @@ async fn the_run_recovers_a_lost_build_status_before_it_is_deleted() {
         .await
         .unwrap();
     let build = world.api::<Build>().get(NAME).await.unwrap();
-    let run = build
+    let run = &build
         .status
         .as_ref()
         .unwrap()
-        .last_build_run_ref
+        .last_run
         .as_ref()
-        .unwrap();
+        .unwrap()
+        .name;
     world
         .api::<BuildRun>()
         .delete(run, &DeleteParams::default())
@@ -1005,9 +1076,7 @@ async fn a_result_survives_an_outage_longer_than_the_ttl_and_a_failed_save() {
         },
         spec: Some(JobSpec::default()),
         status: Some(JobStatus {
-            completion_time: Some(k8s_openapi::apimachinery::pkg::apis::meta::v1::Time(
-                "2020-01-01T00:00:00Z".parse().unwrap(),
-            )),
+            completion_time: Some(Time("2020-01-01T00:00:00Z".parse().unwrap())),
             conditions: Some(vec![JobCondition {
                 type_: "Complete".into(),
                 status: "True".into(),
@@ -1095,19 +1164,21 @@ async fn credentials_belong_to_one_attempt() {
     let world = World::in_memory().await;
     let (_, run) = world.build_with_run().await;
     let name = format!("{}-registry", run.name_any());
-    let first = ByteString(b"first".to_vec());
+    let config =
+        |text: &[u8]| BTreeMap::from([(".dockerconfigjson".to_owned(), ByteString(text.to_vec()))]);
+    let first = config(b"first");
     ensure_registry_secret(&world.ctx, &run, &name, first.clone())
         .await
         .unwrap();
-    ensure_registry_secret(&world.ctx, &run, &name, ByteString(b"second".to_vec()))
+    ensure_registry_secret(&world.ctx, &run, &name, config(b"second"))
         .await
         .unwrap();
     let saved = world.api::<Secret>().get(&name).await.unwrap();
-    assert_eq!(saved.data.unwrap().get(".dockerconfigjson"), Some(&first));
+    assert_eq!(saved.data, Some(first));
     let mut other = run;
     other.metadata.uid = Some("new".into());
     assert!(
-        ensure_registry_secret(&world.ctx, &other, &name, ByteString::default())
+        ensure_registry_secret(&world.ctx, &other, &name, config(b""))
             .await
             .is_err()
     );
@@ -1137,6 +1208,7 @@ async fn a_terminal_run_still_owes_its_github_status_after_restart() {
     let pending = BuildRunStatus {
         phase: Some(Phase::Building),
         job_ref: run.metadata.name.clone(),
+        spec_hash: Some(decide::spec_hash(&build)),
         ..BuildRunStatus::default()
     };
     let running = apply_run_status(&runs, &run, pending).await.unwrap();
@@ -1161,27 +1233,39 @@ async fn a_terminal_run_still_owes_its_github_status_after_restart() {
             repository: "github.com/acme/api".to_owned(),
         })
     );
-    let next = create_run(&runs, &build, &run.spec.revision, None, Trigger::Manual, 2)
-        .await
-        .unwrap();
+    let next = create_run(
+        &runs,
+        &build,
+        run.revision().unwrap(),
+        None,
+        Trigger::Manual,
+        Some(&run.name_any()),
+    )
+    .await
+    .unwrap();
     let new = apply_run_status(
         &runs,
         &next,
         BuildRunStatus {
             phase: Some(Phase::Succeeded),
+            spec_hash: Some(decide::spec_hash(&build)),
             ..BuildRunStatus::default()
         },
     )
     .await
     .unwrap();
     let mut history = [done, new];
-    assert!(!decide::prune(&history, 0, Some(1)).contains(&run.name_any()));
+    for (run, at) in history.iter_mut().zip(["07:00", "07:01"]) {
+        let created = format!("2026-10-22T{at}:00Z").parse().unwrap();
+        run.metadata.creation_timestamp = Some(Time(created));
+    }
+    assert!(!decide::prune(&history, 0, "").contains(&run.name_any()));
     assert!(
         report_commits(&world.ctx, &build, &runs, &mut history)
             .await
             .unwrap()
     );
-    assert!(decide::prune(&history, 0, Some(1)).contains(&run.name_any()));
+    assert!(decide::prune(&history, 0, "").contains(&run.name_any()));
 }
 
 #[tokio::test]
@@ -1189,7 +1273,17 @@ async fn an_attempt_of_the_same_commit_has_its_own_stable_name() {
     let world = World::in_memory().await;
     let (build, first) = world.build_with_run().await;
     let runs = world.api();
-    let again = || create_run(&runs, &build, &first.spec.revision, None, Trigger::Poll, 3);
+    let previous = first.name_any();
+    let again = || {
+        create_run(
+            &runs,
+            &build,
+            first.revision().unwrap(),
+            None,
+            Trigger::Poll,
+            Some(&previous),
+        )
+    };
     let next = again().await.unwrap();
     assert_ne!(first.uid(), next.uid());
     assert_eq!(next.uid(), again().await.unwrap().uid());
@@ -1379,10 +1473,13 @@ async fn a_stale_build_cannot_write_the_status_of_its_replacement() {
     let world = World::in_memory().await;
     let old = world.create_build().await;
     world.delete_build().await;
-    world.create_build().await;
+    let new = world.create_build().await;
     let result = reconcile_build(Arc::new(old), Arc::clone(&world.ctx)).await;
     assert!(matches!(result, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict()));
-    assert_eq!(world.api::<Build>().get(NAME).await.unwrap().status, None);
+    assert_eq!(
+        world.api::<Build>().get(NAME).await.unwrap().status,
+        new.status
+    );
 }
 
 #[tokio::test]
@@ -1391,12 +1488,19 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
     let mut build = world.create_build().await;
     build.spec.history_limit = Some(1);
     let runs = world.api::<BuildRun>();
-    let old = create_run(&runs, &build, &digest('b'), None, Trigger::Poll, 1)
+    let old = create_run(&runs, &build, &digest('b'), None, Trigger::Poll, None)
         .await
         .unwrap();
-    let new = create_run(&runs, &build, &digest('a'), None, Trigger::Poll, 2)
-        .await
-        .unwrap();
+    let new = create_run(
+        &runs,
+        &build,
+        &digest('a'),
+        None,
+        Trigger::Poll,
+        Some("first"),
+    )
+    .await
+    .unwrap();
     for (run, at) in [
         (&old, "2026-10-22T07:00:00Z"),
         (&new, "2026-10-22T07:01:00Z"),
@@ -1406,9 +1510,12 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
         apply_run_status(&runs, run, failed).await.unwrap();
     }
     build.status = Some(BuildStatus {
-        last_run_revision: Some(old.spec.revision.clone()),
-        last_run_generation: build.metadata.generation,
-        last_build_run_ref: old.metadata.name.clone(),
+        last_run: Some(LastRun {
+            name: old.name_any(),
+            revision: old.spec.revision.clone(),
+            time: None,
+            spec_hash: Some(decide::spec_hash(&build)),
+        }),
         ..BuildStatus::default()
     });
     let build = Arc::new(build);
@@ -1432,6 +1539,110 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
         .unwrap()
         .status
         .unwrap();
-    assert_eq!(status.last_run_revision, Some(new.spec.revision));
+    assert_eq!(status.last_run.unwrap().name, new.name_any());
     assert!(runs.get_opt(&old.name_any()).await.unwrap().is_none());
+}
+
+/// A `BuildRun` a person made without a revision.
+async fn ask(world: &World) -> BuildRun {
+    let run: BuildRun = serde_json::from_value(json!({
+        "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "BuildRun",
+        "metadata": {"name": "again", "namespace": world.namespace},
+        "spec": {"buildRef": NAME, "cachePolicy": "Ignore"}
+    }))
+    .unwrap();
+    match write::create_once(&world.api(), &run).await.unwrap() {
+        Created::New(run) => run,
+        Created::Exists => panic!("the run exists"),
+    }
+}
+
+async fn reconciled(world: &World) -> BuildRunStatus {
+    let runs = world.api::<BuildRun>();
+    let run = runs.get("again").await.unwrap();
+    reconcile_run(Arc::new(run), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    runs.get("again").await.unwrap().status.unwrap()
+}
+
+#[tokio::test]
+async fn a_run_builds_the_archive_uploaded_for_it_and_nothing_else_starts() {
+    let world = World::in_memory().await;
+    let build = Arc::new(world.create_build().await);
+    let run = ask(&world).await;
+
+    // The cluster has no slot left, so the run waits with what it found.
+    let mut busy = run.clone();
+    busy.metadata = ObjectMeta {
+        name: Some("busy".to_owned()),
+        namespace: Some("team-b".to_owned()),
+        ..ObjectMeta::default()
+    };
+    busy.status = Some(BuildRunStatus {
+        job_ref: Some("busy".to_owned()),
+        ..BuildRunStatus::default()
+    });
+    write::create_once(&Api::all(world.ctx.client.clone()), &busy)
+        .await
+        .unwrap();
+
+    let waits = reconciled(&world).await;
+    assert_eq!(waits.reason, Some(Reason::WaitingForUpload));
+    let upload = waits.upload.clone().unwrap();
+    let repository = format!("{}/source", world.repository());
+    let archive = format!("{repository}:{}", run.metadata.uid.as_ref().unwrap());
+    assert!(upload.image.ends_with(&format!("/{archive}")));
+    let secrets = world.api::<Secret>();
+    let secret = secrets.get(&upload.secret_name).await.unwrap();
+    assert_eq!(secret.owner_references()[0].name, "again");
+
+    // It keeps its token while it waits, and no other run starts.
+    assert_eq!(reconciled(&world).await, waits);
+    assert_eq!(secrets.get(&upload.secret_name).await.unwrap(), secret);
+    reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_eq!(world.runs().await.len(), 1);
+
+    lock(&world.images).insert(archive.clone());
+    let found = zeabur_builder_core::archive::sha256(archive.as_bytes());
+    let status = reconciled(&world).await;
+    assert_eq!(status.reason, Some(Reason::QuotaExceeded));
+    assert_eq!(status.source.unwrap().revision, found);
+
+    // Other settings build the same archive, whatever the registry has by then.
+    let mut build = world.api::<Build>().get(NAME).await.unwrap();
+    build.spec.output.get_or_insert_default().extra_tags = vec!["latest".to_owned()];
+    write::replace_at(&world.api(), &build).await.unwrap();
+    lock(&world.images).clear();
+    let status = reconciled(&world).await;
+    assert_eq!(status.source.unwrap().revision, found);
+    assert_eq!(status.spec_hash, Some(decide::spec_hash(&build)));
+
+    let build = world.api::<Build>().get(NAME).await.unwrap();
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_eq!(world.runs().await.len(), 1);
+    let build = world.api::<Build>().get(NAME).await.unwrap();
+    let status = build.status.unwrap();
+    assert_eq!(status.source.revision.as_ref(), Some(&found));
+    assert_eq!(status.source.last_attempt.unwrap().revision, found);
+    assert_eq!(status.last_run.unwrap().name, "again");
+}
+
+#[tokio::test]
+async fn a_run_fails_when_its_upload_token_expires() {
+    let world = World::in_memory().await;
+    world.create_build().await;
+    ask(&world).await;
+    let mut status = reconciled(&world).await;
+    let run = world.api::<BuildRun>().get("again").await.unwrap();
+    status.upload.as_mut().unwrap().expiration_time = Timestamp::UNIX_EPOCH;
+    apply_status(&world.api(), &run, &status).await.unwrap();
+
+    let status = reconciled(&world).await;
+    assert_eq!(status.phase, Some(Phase::Failed));
+    assert_eq!(status.reason, Some(Reason::SourceFailed));
 }

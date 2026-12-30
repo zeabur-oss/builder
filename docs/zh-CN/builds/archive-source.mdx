@@ -1,25 +1,25 @@
 ---
 title: 从上传的文件夹构建
-description: 将文件夹上传为 OCI artifact，并在 Build 中指定 manifest digest，从上传的内容构建镜像。
+description: 创建 BuildRun，将文件夹推送到它指定的位置，从上传的内容构建镜像。
 ---
 
-将文件夹打包并推送到镜像仓库（registry），再把 OCI artifact 的 manifest digest 写入 `Build`，就能从上传的文件夹构建镜像，无需使用 Git ref。
+将文件夹打包并推送到镜像仓库（registry），就能用其中的内容构建镜像，无需使用 Git ref。每次上传都属于一个 BuildRun：它会告诉你推送到哪里，registry 收到文件后就开始构建。
 
 ## 开始前
 
 - 准备要构建的文件夹。持有文件夹的客户端，例如 Zeabur 开源版或 `zeaburctl`，负责上传。
-- 安装 [ORAS](https://oras.land) 和 `kubectl`。确认 ORAS 能直接连接 `zot.zot.svc:5000`，并信任它的 CA。
+- 安装 [ORAS](https://oras.land) 和 `kubectl`。如果 ORAS 能直接连接 `zot.zot.svc:5000`，请让它信任 registry 的 CA。CA 在 `builder-system` Namespace 的 Secret `registry-ca` 中，字段为 `ca.crt`。无法直接连接时，使用 [port-forward](#从集群外上传)。
 - 如果 `team-a` Namespace 不存在，请执行 `kubectl create namespace team-a`。
 
-## 上传并配置 Build
+## 创建 Build 并上传
 
 <Steps>
 
 <Step>
 
-### 确认 artifact 的仓库位置
+### 创建 Build
 
-将这份 `Build` 保存为 `api.yaml`，放在源代码目录之外。上传完成后再填写 digest。
+将这份 `Build` 保存为 `api.yaml`，放在源代码目录之外，然后执行 `kubectl apply -f api.yaml`。
 
 ```yaml
 apiVersion: builder.zeabur.com/v1alpha1
@@ -30,29 +30,39 @@ spec:
   builderRef: railpack
 ```
 
-在 `api.yaml` 所在目录创建 `Build`，然后申请[上传令牌](../operations/registry-tokens.mdx)。
+`source.type` 是 `git` 或 `archive`。归档文件来源和 Git 来源一样支持 `contextDir` 与 `dockerfile`，但不支持 webhook 触发。
+
+</Step>
+
+<Step>
+
+### 创建 BuildRun
+
+没有填写 `spec.revision` 的 BuildRun 会等待上传：
 
 ```sh
-(
-  set -eu
-  kubectl apply -f api.yaml
-  request=$(date +%s)
-  kubectl -n team-a annotate build/api --overwrite \
-    builder.zeabur.com/upload-token-request="$request"
-  kubectl -n team-a wait build/api \
-    --for=jsonpath='{.status.uploadToken.request}'="$request" --timeout=1m
+run=$(kubectl -n team-a create -o name -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: api-
+  labels: {builder.zeabur.com/build: api}
+spec:
+  buildRef: api
+EOF
 )
+kubectl -n team-a wait "$run" --for=jsonpath='{.status.upload.image}' --timeout=1m
 ```
 
-`Build` 决定 artifact 的仓库位置，格式固定为：
+它的 `status.upload` 有三个字段：
 
-```text
-<registry.host>/<namespace>/<build name>/source
-```
+| 字段 | 值 |
+|---|---|
+| `image` | 归档文件的推送位置，格式为 `<registry.host>/<namespace>/<build name>/source:<tag>`。每个 BuildRun 都有自己的标签。 |
+| `secretName` | 存放[上传令牌](../operations/registry-tokens.mdx)的 Secret，与 BuildRun 在同一个 Namespace。 |
+| `expirationTime` | 令牌的到期时间，即控制器签发后 15 分钟。届时仍未收到归档文件，本次构建会失败，原因为 `SourceFailed`。 |
 
-`Build` 只需指定 digest。Job 会从自身所属 Namespace 中、对应这个 `Build` 的仓库下载归档文件。
-
-如果 registry 在该仓库中找不到 manifest，本次构建会失败，原因为 `SourceFailed`。
+等待上传时不占用构建名额，同一个 Build 正在运行的构建也会继续。
 
 </Step>
 
@@ -69,7 +79,7 @@ artifact 使用 [OCI image manifest](https://github.com/opencontainers/image-spe
 | `config` | 空 descriptor：`application/vnd.oci.empty.v1+json`，内容为 `{}` |
 | `layers` | 恰好一个，类型为 `application/vnd.oci.image.layer.v1.tar+gzip`，内容是用 gzip 压缩的文件夹 tar 归档文件 |
 
-在源代码目录中执行以下命令。请将凭据文件放在该目录之外。
+在源代码目录中执行以下命令，并沿用刚才的终端，因为命令会用到 `$run`：
 
 ```sh
 (
@@ -77,54 +87,72 @@ artifact 使用 [OCI image manifest](https://github.com/opencontainers/image-spe
   umask 077
   work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
   trap 'rm -f "$work/auth.json" "$work/source.tar.gz"; rmdir "$work"' EXIT
-  config=$(kubectl -n team-a get secret api-upload \
-    -o jsonpath='{.data.\.dockerconfigjson}')
+  image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+  secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
+  config=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.\.dockerconfigjson}')
   printf '%s' "$config" | base64 -d > "$work/auth.json"
   tar -czf "$work/source.tar.gz" .
   cd "$work"
-  oras push --registry-config auth.json \
-    "zot.zot.svc:5000/team-a/api/source:upload-$(date +%s)" \
+  oras push --registry-config auth.json "$image" \
     --artifact-type application/vnd.zeabur.source.v1+tar \
     source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
 )
 ```
 
-`oras push` 会输出 digest。[`scripts/example-archive.sh`](../../../scripts/example-archive.sh) 使用 `curl` 完成相同操作。
-
-<Callout type="warn">
-
-推送 manifest 时要添加标签（tag），不要只用 digest 推送。[Zeabur Catalog](https://github.com/zeabur-oss/catalog) 使用的 Zot 等 registry 会删除没有标签的 manifest，在构建开始前就会清理这类上传内容。
-
-</Callout>
+推送完成后，几秒内就会开始构建。[`scripts/example-archive.sh`](../../../scripts/example-archive.sh) 使用 `curl` 完成相同操作。
 
 </Step>
 
 <Step>
 
-### 将 manifest digest 写入 Build
+### 等待构建完成
 
-在 `api.yaml` 中，将 `spec.source.archive.digest` 设为 `oras push` 输出的 manifest digest。
-
-```yaml
-apiVersion: builder.zeabur.com/v1alpha1
-kind: Build
-metadata: {name: api, namespace: team-a}
-spec:
-  source:
-    type: archive
-    archive: {digest: "sha256:<manifest digest>"}
-  builderRef: railpack
+```sh
+kubectl -n team-a wait "$run" --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-回到 `api.yaml` 所在目录，再次执行 `kubectl apply -f api.yaml`。
-
-`source.type` 是 `git` 或 `archive`。归档文件来源和 Git 来源一样支持 `contextDir` 与 `dockerfile`，但不支持 webhook 触发。
-
-要构建新上传的内容，更新 `digest`。
+内容有改动时，再创建一个 BuildRun 并重新上传。
 
 </Step>
 
 </Steps>
+
+### 从集群外上传
+
+先启动 port-forward：
+
+```sh
+kubectl -n zot port-forward svc/zot 5000:5000
+```
+
+按上面的步骤创建 BuildRun，再用同一个终端在源代码文件夹中运行：
+
+```sh
+(
+  set -eu
+  umask 077
+  work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
+  trap 'rm -f "$work/auth.json" "$work/ca.crt" "$work/source.tar.gz"; rmdir "$work"' EXIT
+  image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+  secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
+  token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
+  printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > "$work/auth.json"
+  kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' |
+    base64 -d > "$work/ca.crt"
+  tar -czf "$work/source.tar.gz" .
+  cd "$work"
+  oras push --registry-config auth.json --ca-file ca.crt "localhost:5000/${image#*/}" \
+    --artifact-type application/vnd.zeabur.source.v1+tar \
+    source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
+)
+```
+
+## 重新构建之前上传的内容
+
+将 BuildRun 的 `spec.revision` 设为归档文件的 manifest digest。最近一次上传的 digest 在 `Build.status.source.revision` 中。如果 registry 已经没有这份归档文件，本次构建会失败，原因为 `SourceFailed`。
+
+修改 Build 的配置时，控制器会自动用最近一次上传的内容重新构建。
 
 ## 大小限制与解压规则
 
@@ -137,7 +165,7 @@ spec:
 
 ## 确认结果
 
-`BuildRun.spec.revision` 记录本次构建使用的 manifest digest。`Build.status.remoteRevision` 记录当前配置的 digest。`Build.status.latestRevision` 记录最新一次成功构建的版本。`status.resolvedRef` 保持为空。
+`BuildRun.status.source.revision` 记录本次构建使用的 manifest digest。`Build.status.source.revision` 记录最近一次上传的 digest。`Build.status.lastSuccessfulRun.revision` 记录最新一次成功构建的版本。`status.source.ref` 保持为空。
 
 镜像标签以 `archive` 作为分支名称，并使用 digest 开头的七个十六进制数字，例如：
 

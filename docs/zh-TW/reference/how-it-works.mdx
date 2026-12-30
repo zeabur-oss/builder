@@ -17,9 +17,9 @@ description: 了解 Zeabur Builder 如何從 Git commit 建置映像檔，以及
 
 每次輪詢都會重新查詢 Git 伺服器。使用 Git 協定 v2 時，控制器只要求列出名稱前綴相符的 ref。使用 v0 或 SSH 時，控制器會讀取完整清單。附註標籤指向的 commit 會隨清單一起傳回。
 
-省略 `ref` 時，控制器會追蹤儲存庫的預設分支，並將完整的 ref 名稱（例如 `refs/heads/main`）寫入 `status.resolvedRef`。如果伺服器有提供 `HEAD`，卻沒有說明它指向哪個分支，控制器就會寫入 `HEAD`。
+省略 `ref` 時，控制器會追蹤儲存庫的預設分支，並將完整的 ref 名稱（例如 `refs/heads/main`）寫入 `status.source.ref`。如果伺服器有提供 `HEAD`，卻沒有說明它指向哪個分支，控制器就會寫入 `HEAD`。
 
-如果 `status.resolvedRef` 是 `HEAD`，推送到這個儲存庫的任何分支或標籤都能喚醒 Build。控制器會再向 Git 查詢要建置的 commit。
+如果 `status.source.ref` 是 `HEAD`，推送到這個儲存庫的任何分支或標籤都能喚醒 Build。控制器會再向 Git 查詢要建置的 commit。
 
 </Step>
 
@@ -49,9 +49,9 @@ Job 先抓取指定的 commit。如果建置器需要建置計畫，Job 會執�
 
 ### 推送映像檔並記錄結果
 
-Job 會把映像檔推送到 `spec.output.image` 指定的倉庫，預設為 `<registry.host>/<namespace>/<name>`。控制器會把回報的 digest 和 tag 寫入 `BuildRun.status`，再從成功的建置中選出最後建立的那一次，用第一個 tag 和 digest 設定 `Build.status.latestImage`。
+Job 會把映像檔推送到 `spec.output.image` 指定的倉庫，預設為 `<registry.host>/<namespace>/<name>`。控制器會把回報的 digest 和 tag 寫入 `BuildRun.status`，再從成功的建置中選出最後建立的那一次，用第一個 tag 和 digest 設定 `Build.status.lastSuccessfulRun.image`。
 
-`Build` 的 `status.latestImage` 會用 `<repository>:<tag>@<digest>` 格式記錄映像檔。
+`Build` 的 `status.lastSuccessfulRun.image` 會用 `<repository>:<tag>@<digest>` 格式記錄映像檔。
 
 控制器停機期間，跑完的 Job 會留著。控制器恢復後，會從 Pod 讀取結果，寫進 BuildRun，再刪除保留時間已到的 Job。在結果寫進 BuildRun 之前，請保留 Job 和 Pod，以免刪掉唯一一份建置結果。
 

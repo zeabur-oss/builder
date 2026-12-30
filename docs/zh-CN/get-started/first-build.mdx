@@ -3,7 +3,7 @@ title: 创建第一个 Build
 description: 创建指向 Git 仓库的 Build，查看构建结果和最近一次成功构建的镜像。
 ---
 
-创建一个 `Build` 指向 Git 仓库，控制器会为跟踪的 ref 当前指向的新 commit 构建镜像，并将最近一次成功构建的镜像写入 `status.latestImage`。
+创建一个 `Build` 指向 Git 仓库，控制器会为跟踪的 ref 当前指向的新 commit 构建镜像，并将最近一次成功构建的镜像写入 `status.lastSuccessfulRun.image`。
 
 <Steps>
 
@@ -27,7 +27,7 @@ EOF
 
 `kubectl` 会输出 `build.builder.zeabur.com/whoami created`。
 
-示例省略了 `ref`，因此会跟踪仓库的默认分支。你可以从 `status.resolvedRef` 查看控制器解析出的分支。
+示例省略了 `ref`，因此会跟踪仓库的默认分支。你可以从 `status.source.ref` 查看控制器解析出的分支。
 
 `builderRef` 支持这些构建器：
 
@@ -66,9 +66,9 @@ kubectl -n team-a get builds -o wide
 
 ```sh
 kubectl -n team-a wait build/whoami \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build whoami \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
@@ -93,7 +93,7 @@ kubectl -n team-a get buildrun "$run" \
 <registry.host>/<namespace>/<name>
 ```
 
-`status.latestImage` 会记录镜像，格式如下：
+`status.lastSuccessfulRun.image` 会记录镜像，格式如下：
 
 ```text
 <repository>:<tag>@<digest>
@@ -102,7 +102,7 @@ kubectl -n team-a get buildrun "$run" \
 输出镜像的完整名称：
 
 ```sh
-kubectl -n team-a get build whoami -o jsonpath='{.status.latestImage}{"\n"}'
+kubectl -n team-a get build whoami -o jsonpath='{.status.lastSuccessfulRun.image}{"\n"}'
 ```
 
 输出类似 `<registry.host>/team-a/whoami:main-1761058800-3e1a9c2@sha256:…`。

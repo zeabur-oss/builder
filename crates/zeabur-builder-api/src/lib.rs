@@ -62,17 +62,6 @@ pub mod labels {
 
 /// Annotations people write to act on a `Build`, and that the controller writes for them.
 pub mod annotations {
-    /// On a `Build`: a new value rebuilds the ref's current commit. On a `BuildRun` the
-    /// controller created: the `Build`'s value when it was created, the request it answered.
-    pub const REBUILD: &str = "builder.zeabur.com/rebuild";
-    /// On a `Build`: an `http` or `https` URL of the page that shows it, such as a dashboard's.
-    /// The commit statuses of its runs link to it as their details.
-    pub const DETAILS_URL: &str = "builder.zeabur.com/details-url";
-    /// On a `BuildRun` the controller created: the `Build`'s `metadata.generation` when it was
-    /// created, which the `Build`'s `Ready` condition compares with the current one.
-    pub const BUILD_GENERATION: &str = "builder.zeabur.com/build-generation";
-    /// Creation order among a Build's retained runs, to break ties in creation timestamps.
-    pub const RUN_SEQUENCE: &str = "builder.zeabur.com/run-sequence";
     /// On a Namespace: overrides the controller's limit of concurrent builds, and with it how many
     /// builds its buildkitd runs at once.
     pub const MAX_CONCURRENT_BUILDS: &str = "builder.zeabur.com/max-concurrent-builds";
@@ -82,23 +71,9 @@ pub mod annotations {
     pub const BUILD_MEMORY: &str = "builder.zeabur.com/build-memory";
     /// On a Job and Pod: the commit built.
     pub const REVISION: &str = "builder.zeabur.com/revision";
-    /// On a Job: the repository it pushes the image and the plan to.
-    pub const IMAGE: &str = "builder.zeabur.com/image";
-    /// On a Job: the digest of the saved plan it restores instead of running the planner.
-    pub const SAVED_PLAN: &str = "builder.zeabur.com/saved-plan";
     /// On a build Job's Pod: what its build container runs, a `BuildPlan` as JSON. The container
     /// reads it as a file: as an argument it can pass Linux's 128 KiB limit for one argument.
     pub const BUILD_PLAN: &str = "builder.zeabur.com/build-plan";
-    /// On a `Build` with an archive source: a new value asks for an upload token
-    /// (`status.uploadToken`).
-    pub const UPLOAD_TOKEN_REQUEST: &str = "builder.zeabur.com/upload-token-request";
-    /// On a `Build`: [`PLAN_FRESH`] makes each new Job run the planner.
-    ///
-    /// Without it, a new Job builds with the plan the last successful run saved (`status.plan`),
-    /// when the `Build` still names that plan's builder and repository.
-    pub const PLAN: &str = "builder.zeabur.com/plan";
-    /// The value of [`PLAN`] that plans every run again.
-    pub const PLAN_FRESH: &str = "fresh";
     /// On a buildkitd `StatefulSet`: the SHA-256 of the spec the controller applied.
     pub const SPEC_HASH: &str = "builder.zeabur.com/spec-hash";
     /// On a buildkitd Pod template: the SHA-256 of the default registry's CA. buildkitd keeps the

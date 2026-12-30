@@ -53,9 +53,9 @@ subjects:
   - {kind: ServiceAccount, name: zeabur-builder, namespace: {{ .Release.Namespace }}}
 ---
 # What the controller does in a namespace that builds: it reads the Secrets a Build names, writes
-# the Secrets it owns (a run's copies and an upload token, each owned by its BuildRun or Build, so
-# Kubernetes deletes them) with create and server-side apply (patch), and creates and deletes
-# build Jobs. It never deletes or replaces a Secret.
+# the Secrets it owns (a run's copies and its upload token, owned by the BuildRun, so Kubernetes
+# deletes them) with create, and creates and deletes build Jobs. It never changes
+# or deletes a Secret.
 # Cluster-wide get is wider than needed (docs/operations/controller-permissions.mdx).
 # A tool that binds this role for each namespace finds it by the controller-namespace label.
 apiVersion: rbac.authorization.k8s.io/v1
@@ -68,7 +68,7 @@ metadata:
 rules:
   - apiGroups: [""]
     resources: [secrets]
-    verbs: [get, create, patch]
+    verbs: [get, create]
   - apiGroups: [batch]
     resources: [jobs]
     verbs: [create, delete]
@@ -124,6 +124,13 @@ rules:
   - apiGroups: [networking.k8s.io]
     resources: [networkpolicies]
     verbs: [get, create, patch]
+  {{- if include "builder.registryCA" . }}
+  # The registry's CA, which clients read here.
+  - apiGroups: [""]
+    resources: [secrets]
+    resourceNames: [registry-ca]
+    verbs: [patch]
+  {{- end }}
   # The grants, and one record per Build. `create` and `list` cannot be limited to names.
   - apiGroups: [""]
     resources: [configmaps]

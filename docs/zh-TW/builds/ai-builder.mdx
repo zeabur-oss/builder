@@ -170,7 +170,7 @@ spec:
 若要查看最近一次建置的 `status.plan`，先從 Build 取得這次建置的名稱。
 
 ```sh
-run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastBuildRunRef}')
+run=$(kubectl -n team-a get build node-hello -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a get buildrun "$run" -o jsonpath='{.status.plan}'
 ```
 
@@ -202,22 +202,26 @@ kubectl -n team-a logs "job/$run" -c plan
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-如果建置器名稱和輸出映像檔倉庫都沒變、digest 格式正確，而且沒有設定 `plan=fresh`，Job 就會嘗試還原先前的建置計畫。還原失敗時，建置也會失敗。
+如果建置器名稱和輸出映像檔倉庫都沒變，而且 digest 格式正確，Job 就會嘗試還原先前的建置計畫。還原失敗時，建置也會失敗。
 
 沿用計畫不會消耗模型 token。你可以在 BuildRun 的狀態中看到 `planSource: saved` 和 `planDigest`。如果 Job 能讀取計畫中的 `info.json`，`status.plan` 會保留原有的應用程式資訊，並顯示 `dockerfile: previous` 和 `modelCalled: false`。
 
-如果存下來的 Dockerfile 已經建置不了，例如相依套件改了，這次建置會失敗。要讓模型重寫一份，替 Build 加上 `fresh` annotation：
+如果存下來的 Dockerfile 已經建置不了，例如相依套件改了，這次建置會失敗。要讓模型重寫一份，建立一個不沿用先前結果的 BuildRun：
 
 ```sh
-kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a create -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: node-hello-
+  labels: {builder.zeabur.com/build: node-hello}
+spec:
+  buildRef: node-hello
+  cachePolicy: Ignore
+EOF
 ```
 
-有這個 annotation 時，建置不會沿用存下來的 plan。如果 agent 能讀到建置內容根目錄的 `Dockerfile`，就會直接使用，不必呼叫模型。建置成功後，確認這次 run 有 `status.planDigest`，而且和 Build 的 `status.plan.image` 裡的 digest 相符。再移除這個 annotation，讓之後的建置能沿用新的 Dockerfile：
-
-```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
-```
+如果 agent 能讀到建置內容根目錄的 `Dockerfile`，就會直接使用，不必呼叫模型。建置成功後，只要這次建置的 `status.planDigest` 和 Build 的 `status.plan.image` 裡的 digest 相符，之後的建置就會沿用新的 Dockerfile。
 
 ## 把 Dockerfile 放進儲存庫
 

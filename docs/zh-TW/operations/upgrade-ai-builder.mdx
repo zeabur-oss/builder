@@ -89,37 +89,36 @@ ClusterBuilder 應該還在：
 kubectl get clusterbuilder agent
 ```
 
-選擇使用 `agent` 且建置內容根目錄沒有 `Dockerfile` 的 Build。找到 `REBUILD` 與指令印出的時間相符的那一列。建置結束或停在 `ModelKeyMissing` 時，按 Ctrl+C。
+選擇使用 `agent` 且建置內容根目錄沒有 `Dockerfile` 的 Build，不沿用存下來的計畫建置一次。建置結束或停在 `ModelKeyMissing` 時，按 Ctrl+C。
 
 ```sh
 NAMESPACE=team-a  # Build 所在的 Namespace
 BUILD=node-hello  # Build 名稱
-request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-kubectl -n "$NAMESPACE" annotate build "$BUILD" --overwrite \
-  builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$request"
-printf '%s\n' "$request"
-kubectl -n "$NAMESPACE" get buildruns \
-  -l "builder.zeabur.com/build=$BUILD" --watch \
-  -o custom-columns=NAME:.metadata.name,REBUILD:.status.observedRebuild,PHASE:.status.phase,REASON:.status.reason
+RUN=$(kubectl -n "$NAMESPACE" create -o name -f - <<EOF
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: $BUILD-
+  labels: {builder.zeabur.com/build: $BUILD}
+spec:
+  buildRef: $BUILD
+  cachePolicy: Ignore
+EOF
+)
+kubectl -n "$NAMESPACE" get "$RUN" --watch
 ```
 
-將 `RUN` 設為該列的 `NAME`，查看建置結果和儲存的計畫。
+查看建置結果和儲存的計畫：
 
 ```sh
-RUN=node-hello-7k9pq  # 該列的 NAME
-kubectl -n "$NAMESPACE" get buildrun "$RUN" \
+kubectl -n "$NAMESPACE" get "$RUN" \
   -o jsonpath='{.status.message}{"\n"}{.status.plan.modelCalled}{"\n"}{.status.planDigest}{"\n"}'
 kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n"}'
 ```
 
 如果看到 `ModelKeyMissing`，請依訊息修正 Secret 或 ServiceAccount。建置成功後，確認 `status.plan.modelCalled` 為 `true`。這次建置的 `status.planDigest` 必須與 Build 的 `status.plan.image` 中 `@` 後面的 digest 相符。
 
-如果沒有 `status.planDigest`，請執行 `kubectl -n "$NAMESPACE" logs "job/$RUN" -c build`，查看是否有 `cannot push the plan`。排除問題後，重新觸發建置。確認結果正確後再移除 `plan=fresh`。
-
-```sh
-kubectl -n "$NAMESPACE" annotate build "$BUILD" builder.zeabur.com/plan-
-```
+如果沒有 `status.planDigest`，請執行 `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`，查看是否有 `cannot push the plan`。排除問題後，再用 `cachePolicy: Ignore` 建置一次。
 
 </Step>
 

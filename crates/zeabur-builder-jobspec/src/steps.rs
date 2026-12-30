@@ -11,7 +11,7 @@
 
 use serde::{Deserialize, Serialize};
 use zeabur_builder_api::build::{Build, EnvVar as BuildEnvVar, SourceKind};
-use zeabur_builder_api::build_run::BuildRun;
+use zeabur_builder_api::build_run::{BuildRun, CachePolicy};
 use zeabur_builder_api::cluster_builder::{
     AgentPlanner, AnthropicFederation, ClusterBuilderSpec, Frontend as FrontendKind, ModelAuth,
     OpenAiFederation, Planner, PlannerSpec, Resources,
@@ -122,10 +122,6 @@ pub struct Steps {
     pub build_plan: BuildPlan,
     /// The source revision.
     pub revision: String,
-    /// The image repository the run pushes to.
-    pub image: String,
-    /// The digest of the saved plan the `plan` step restores.
-    pub saved_plan: Option<String>,
     /// The audience-bound token the `plan` step reads from [`Mount::ModelToken`].
     pub model_token: Option<ModelToken>,
 }
@@ -328,13 +324,13 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
     if inputs.tags.is_empty() {
         return Err(JobError::NoTags);
     }
-    let revision = &inputs.build_run.spec.revision;
+    let revision = inputs.build_run.revision().unwrap_or_default();
     let source = &inputs.build.spec.source;
     let repo = match &source.kind {
         SourceKind::Git { git } if is_commit_sha(revision) => Some(RepoKey::of_build(&git.url)?),
-        SourceKind::Archive { .. } if is_digest(revision) => None,
-        SourceKind::Git { .. } | SourceKind::Archive { .. } => {
-            return Err(JobError::Revision(revision.clone()));
+        SourceKind::Archive if is_digest(revision) => None,
+        SourceKind::Git { .. } | SourceKind::Archive => {
+            return Err(JobError::Revision(revision.to_owned()));
         }
     };
     for var in &inputs.build.spec.env {
@@ -350,7 +346,7 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
     let resolved = resolve(inputs, &context);
     let fetch = match &source.kind {
         SourceKind::Git { git } => fetch_step(inputs, &git.url),
-        SourceKind::Archive { .. } => {
+        SourceKind::Archive => {
             let namespace = inputs
                 .build_run
                 .metadata
@@ -360,18 +356,12 @@ pub fn steps(inputs: &RunInputs<'_>) -> Result<Steps, JobError> {
             archive_step(inputs, namespace)
         }
     };
-    let saved_plan = match resolved.plan {
-        Plan::Restore(digest) => Some(digest.to_owned()),
-        Plan::None | Plan::Railpack(_) | Plan::Agent(_) => None,
-    };
     Ok(Steps {
         fetch,
         plan: plan_step(inputs, &resolved, &context),
         build: build_step(inputs),
         build_plan: build_plan(inputs, &resolved, &context, repo.as_ref()),
-        revision: revision.clone(),
-        image: inputs.image.to_owned(),
-        saved_plan,
+        revision: revision.to_owned(),
         model_token: model_token(&resolved.plan),
     })
 }
@@ -413,7 +403,7 @@ fn fetch_step(inputs: &RunInputs<'_>, url: &str) -> Step {
         command: raw(&["sh", "-c", FETCH_SCRIPT, "fetch"]),
         args: vec![
             Arg::Value(url.to_owned()),
-            Arg::Raw(inputs.build_run.spec.revision.clone()),
+            Arg::Raw(inputs.build_run.revision().unwrap_or_default().to_owned()),
         ],
         env: vec![
             raw_env("HOME", "/tmp"),
@@ -468,7 +458,7 @@ fn archive_step(inputs: &RunInputs<'_>, namespace: &str) -> Step {
             &["fetch", "archive"],
             vec![
                 Arg::Value(repository),
-                Arg::Raw(inputs.build_run.spec.revision.clone()),
+                Arg::Raw(inputs.build_run.revision().unwrap_or_default().to_owned()),
                 Arg::Raw(SRC.to_owned()),
             ],
         ),
@@ -796,6 +786,9 @@ fn buildctl(inputs: &RunInputs<'_>) -> Vec<String> {
         "--progress".to_owned(),
         "rawjson".to_owned(),
     ]);
+    if inputs.build_run.spec.cache_policy == CachePolicy::Ignore {
+        command.push("--no-cache".to_owned());
+    }
     command
 }
 
@@ -904,7 +897,7 @@ fn output(inputs: &RunInputs<'_>, repo: Option<&RepoKey>, tags: Vec<String>) -> 
     // The source annotation is the repository key: an `https` address for an SSH URL too.
     let mut annotations = std::collections::BTreeMap::from([(
         "org.opencontainers.image.revision".to_owned(),
-        inputs.build_run.spec.revision.clone(),
+        inputs.build_run.revision().unwrap_or_default().to_owned(),
     )]);
     if let Some(repo) = repo {
         annotations.insert(

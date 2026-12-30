@@ -10,7 +10,7 @@
 //! pushes its image, the build step pushes the plan folder as an artifact ([`ARTIFACT_TYPE`],
 //! tagged [`saved_tag`]) and reports its digest; the controller records it in `Build.status.plan`.
 //! Later runs of the `Build` skip the planner: they unpack that plan into `/workspace/plan` and
-//! build with it, unless the `Build` has `builder.zeabur.com/plan: fresh`.
+//! build with it, unless a `BuildRun` has `cachePolicy: Ignore`.
 
 use serde::{Deserialize, Serialize};
 

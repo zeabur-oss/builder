@@ -1,87 +1,18 @@
 ---
 title: Registry 令牌与清理
-description: 了解 Registry 令牌的有效期与权限，使用 kubectl 和 ORAS 上传源代码或镜像，并管理清理与密钥轮换。
+description: 了解 Registry 令牌的有效期与权限，以管理员身份推送镜像，并管理清理与密钥轮换。
 ---
 
-镜像仓库（registry）只信任一把 Ed25519 密钥，只有控制器能读取这把密钥。控制器为每次使用签发限定仓库、有有效期的令牌（token）。你可以用令牌上传源代码归档，管理员也能推送不属于任何 Build 的镜像。
+镜像仓库（registry）只信任一把 Ed25519 密钥，只有控制器能读取这把密钥。控制器为每次使用签发限定仓库、有有效期的令牌（token）。管理员也能获取令牌，推送不属于任何 Build 的镜像。
 
 ## 令牌类型与有效期
 
 | 类型 | 权限与范围 | 有效期 |
 | --- | --- | --- |
 | run | 镜像存放在默认 registry 时，可向 `<namespace>/<build>` 推送镜像，也可从中拉取镜像。使用归档文件作为来源时，可从 `<namespace>/<build>/source` 拉取归档文件。两个路径都相对于 `registry.host`。两种情况都不符合时，不签发 run 令牌。 | Job 的运行时限加上 10 分钟。 |
-| upload | 推送和拉取源代码归档仓库 `<namespace>/<build>/source`。 | 15 分钟。 |
+| upload | 推送和拉取源代码归档仓库 `<namespace>/<build>/source`。每个等待上传的 BuildRun 都会获得一个，详见[从上传的文件夹构建](../builds/archive-source.mdx)。 | 15 分钟。 |
 
 如果 Build 的镜像位于 `registry.host`，但仓库路径不属于该 Build，构建就会失败。其他 registry 的镜像使用推送用的 Secret，详见[推送到外部镜像仓库](../builds/external-registries.mdx)。
-
-## 上传源代码归档
-
-### 开始前
-
-- 准备 `kubectl` 和 [ORAS](https://oras.land)。
-- 确认你有编辑目标 Build 的权限。
-- 确认 ORAS 能连接到 `zot.zot.svc:5000`，并信任 registry 的 CA。registry 使用私有证书时，CA 在 `builder-system` Namespace 的 Secret `registry-ca` 的 `ca.crt` 字段中。从集群外上传时，使用下方的 port-forward 方式。
-
-<Steps>
-
-<Step>
-
-### 申请 upload 令牌
-
-Build 的 `spec.source.type` 必须是 `archive`。将它的 annotation `builder.zeabur.com/upload-token-request` 设为新值。按 UTF-8 编码后，长度须为 1 到 63 字节。控制器会创建 Secret `<build>-upload`，并在 `.status.uploadToken.request` 中返回这次请求的值。
-
-```sh
-kubectl -n team-a annotate build/api --overwrite builder.zeabur.com/upload-token-request=u1
-kubectl -n team-a wait build/api --for=jsonpath='{.status.uploadToken.request}'=u1
-```
-
-上传完成前，可以不设置 `archive.digest`。这时 Build 会等待上传，`SourceReady` 显示 `WaitingForUpload`。
-
-</Step>
-
-<Step>
-
-### 使用 ORAS 上传
-
-如果 ORAS 能直接连接到集群内的 registry，读取 Secret 中的认证配置后上传：
-
-```sh
-kubectl -n team-a get secret api-upload -o jsonpath='{.data.\.dockerconfigjson}' |
-  base64 -d > auth.json
-oras push --registry-config auth.json zot.zot.svc:5000/team-a/api/source:upload-1 \
-  --artifact-type application/vnd.zeabur.source.v1+tar \
-  source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
-```
-
-从集群外上传时，先启动 port-forward：
-
-```sh
-kubectl -n zot port-forward svc/zot 5000:5000
-```
-
-将 Secret 的 `token` 字段提供给 `localhost:5000`，并保留 TLS：
-
-```sh
-printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' \
-  "$(kubectl -n team-a get secret api-upload -o jsonpath='{.data.token}' | base64 -d)" > auth.json
-kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
-oras push --registry-config auth.json --plain-http=false --ca-file ca.crt \
-  localhost:5000/team-a/api/source:upload-1 ...
-```
-
-上方的 `...` 代表直连示例中的 artifact type 与源文件参数。
-
-</Step>
-
-<Step>
-
-### 设置源代码 digest
-
-将 `archive.digest` 设为 `oras push` 输出的 digest。
-
-</Step>
-
-</Steps>
 
 ## 管理员推送镜像
 
@@ -173,7 +104,7 @@ kubectl -n zot rollout restart statefulset/zot
 
 Helm chart 会在密钥所在的 Namespace 中添加 Role，只授予该 Secret 的 `get` 权限。
 
-控制器使用现有的 Secret 权限写入 `<build>-upload` Secret。
+控制器使用现有的 Secret 权限写入 `<run>-upload` Secret。
 
 记录是控制器 Namespace 中带有 `builder.zeabur.com/repositories: "true"` 标签的 ConfigMap。Build 删除后，记录会保留到它的令牌全部过期为止。
 

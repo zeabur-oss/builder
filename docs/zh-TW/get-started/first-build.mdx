@@ -3,7 +3,7 @@ title: 建立第一個 Build
 description: 建立指向 Git 儲存庫的 Build，檢視建置結果和最新成功建置的映像檔。
 ---
 
-建立一個 `Build`，指定 Git 儲存庫。控制器會為追蹤的 ref 目前指向的新 commit 建置映像檔，並將最新成功建置的映像檔寫入 `status.latestImage`。
+建立一個 `Build`，指定 Git 儲存庫。控制器會為追蹤的 ref 目前指向的新 commit 建置映像檔，並將最新成功建置的映像檔寫入 `status.lastSuccessfulRun.image`。
 
 <Steps>
 
@@ -27,7 +27,7 @@ EOF
 
 `kubectl` 會印出 `build.builder.zeabur.com/whoami created`。
 
-這個範例沒有指定 `ref`，因此會追蹤儲存庫的預設分支。你可以檢視 `status.resolvedRef`，確認控制器解析出的分支。
+這個範例沒有指定 `ref`，因此會追蹤儲存庫的預設分支。你可以檢視 `status.source.ref`，確認控制器解析出的分支。
 
 `builderRef` 支援這些建置器：
 
@@ -66,9 +66,9 @@ kubectl -n team-a get builds -o wide
 
 ```sh
 kubectl -n team-a wait build/whoami \
-  --for=jsonpath='{.status.lastBuildRunRef}' --timeout=2m
+  --for=jsonpath='{.status.lastRun.name}' --timeout=2m
 run=$(kubectl -n team-a get build whoami \
-  -o jsonpath='{.status.lastBuildRunRef}')
+  -o jsonpath='{.status.lastRun.name}')
 kubectl -n team-a wait "buildrun/$run" \
   --for=condition=Reconciling=False --timeout=15m
 kubectl -n team-a get buildrun "$run" \
@@ -93,7 +93,7 @@ kubectl -n team-a get buildrun "$run" \
 <registry.host>/<namespace>/<name>
 ```
 
-控制器會在 `status.latestImage` 記錄映像檔，格式如下：
+控制器會在 `status.lastSuccessfulRun.image` 記錄映像檔，格式如下：
 
 ```text
 <repository>:<tag>@<digest>
@@ -102,7 +102,7 @@ kubectl -n team-a get buildrun "$run" \
 印出映像檔的完整名稱：
 
 ```sh
-kubectl -n team-a get build whoami -o jsonpath='{.status.latestImage}{"\n"}'
+kubectl -n team-a get build whoami -o jsonpath='{.status.lastSuccessfulRun.image}{"\n"}'
 ```
 
 輸出會像 `<registry.host>/team-a/whoami:main-1761058800-3e1a9c2@sha256:…`。
