@@ -15,6 +15,7 @@ categories = ["development-tools::build-utils", "command-line-utilities"]
 workspace = true
 
 [dependencies]
+zeabur-builder-http.workspace = true
 tower.workspace = true
 zeabur-builder-core.workspace = true
 zeabur-builder-api.workspace = true
@@ -28,14 +29,12 @@ futures-util.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
 k8s-openapi.workspace = true
 kube = { workspace = true, features = ["client", "runtime", "rustls-tls", "aws-lc-rs"] }
 rcgen.workspace = true
 rustls.workspace = true
-rustls-native-certs.workspace = true
 russh.workspace = true
 serde.workspace = true
 serde_json.workspace = true

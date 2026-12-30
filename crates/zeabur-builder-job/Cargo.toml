@@ -15,6 +15,7 @@ categories = ["development-tools::build-utils", "command-line-utilities"]
 workspace = true
 
 [dependencies]
+zeabur-builder-http.workspace = true
 zeabur-builder-api.workspace = true
 zeabur-builder-core.workspace = true
 backon.workspace = true
@@ -24,11 +25,8 @@ flate2.workspace = true
 http.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
-hyper-rustls.workspace = true
 hyper-util.workspace = true
 jiff.workspace = true
-rustls.workspace = true
-rustls-native-certs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -4046,7 +4046,6 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "jiff",
  "k8s-openapi",
@@ -4055,7 +4054,6 @@ dependencies = [
  "regex",
  "russh",
  "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "thiserror",
@@ -4065,6 +4063,7 @@ dependencies = [
  "tracing-subscriber",
  "zeabur-builder-api",
  "zeabur-builder-core",
+ "zeabur-builder-http",
  "zeabur-builder-jobspec",
 ]
 
@@ -4097,18 +4096,16 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "pretty_assertions",
  "rig-core",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "tar",
  "thiserror",
  "tokio",
  "zeabur-builder-core",
+ "zeabur-builder-http",
 ]
 
 [[package]]
@@ -4136,6 +4133,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "zeabur-builder-http"
+version = "0.4.1"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper-rustls",
+ "hyper-util",
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "thiserror",
+]
+
+[[package]]
 name = "zeabur-builder-job"
 version = "0.4.1"
 dependencies = [
@@ -4146,11 +4157,8 @@ dependencies = [
  "http",
  "http-body-util",
  "hyper",
- "hyper-rustls",
  "hyper-util",
  "jiff",
- "rustls",
- "rustls-native-certs",
  "serde",
  "serde_json",
  "sha2",
@@ -4159,6 +4167,7 @@ dependencies = [
  "tokio",
  "zeabur-builder-api",
  "zeabur-builder-core",
+ "zeabur-builder-http",
 ]
 
 [[package]]
