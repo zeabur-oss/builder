@@ -744,6 +744,40 @@ async fn a_run_whose_job_was_not_deleted_is_cancelled_by_the_next_reconcile() {
 }
 
 #[tokio::test]
+async fn a_run_records_what_it_builds_with_and_then_how_its_job_went() {
+    let world = World::in_memory().await;
+    let (_, mut run) = world.build_with_run().await;
+    let job: Job = serde_json::from_value(json!({
+        "apiVersion": "batch/v1", "kind": "Job", "metadata": {"name": run.name_any()},
+    }))
+    .unwrap();
+    let inputs = BuildRunStatus {
+        builder: Some("railpack".to_owned()),
+        ..BuildRunStatus::default()
+    };
+    let launch = async |run: &mut BuildRun| {
+        let made = Ok::<_, String>(job.clone());
+        launch(&world.ctx, run, inputs.clone(), made, "pod", Vec::new())
+            .await
+            .unwrap()
+    };
+
+    world.fault(Method::POST, "/jobs", Fault::Invalid);
+    let mut refused = run.clone();
+    assert_eq!(launch(&mut refused).await, Err("Invalid".to_owned()));
+    let failed = run_failed(Reason::InfraError, "Invalid".to_owned());
+    finish(&world.ctx, &refused, failed).await.unwrap();
+    assert_eq!(world.phase(&run).await, Some(Phase::Failed));
+
+    run = world.api().get(&run.name_any()).await.unwrap();
+    launch(&mut run).await.unwrap();
+    let saved: BuildRun = world.api().get(&run.name_any()).await.unwrap();
+    let status = saved.status.unwrap();
+    assert_eq!(status.builder.as_deref(), Some("railpack"));
+    assert_eq!(status.job_ref, Some(run.name_any()));
+}
+
+#[tokio::test]
 async fn a_job_the_api_refuses_permanently_ends_with_a_message() {
     let world = World::in_memory().await;
     let job: Job = serde_json::from_value(json!({

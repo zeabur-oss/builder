@@ -1793,6 +1793,26 @@ async fn reserve(
     Ok(Ok(auth))
 }
 
+/// Records what the run builds with, then creates its Job, so a controller that stops in between
+/// still knows what the Job was built from. The message says why the API refuses the Job.
+async fn launch(
+    ctx: &Context,
+    run: &mut BuildRun,
+    status: BuildRunStatus,
+    job: Result<Job, impl std::fmt::Display>,
+    pod: &str,
+    tags: Vec<String>,
+) -> Result<Result<(), String>, ControllerError> {
+    let namespace = run.namespace().unwrap_or_default();
+    let runs = Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace);
+    *run = apply_run_status(&runs, run, status.clone()).await?;
+    if let Err(message) = create_job(ctx, &namespace, job).await? {
+        return Ok(Err(message));
+    }
+    job_created(ctx, run, status, pod, tags).await?;
+    Ok(Ok(()))
+}
+
 /// Records the Job a run waits on.
 async fn job_created(
     ctx: &Context,
@@ -2041,18 +2061,13 @@ async fn start(
         memory: &limits.job_memory,
         saved_plan: saved_plan.as_deref(),
     });
-    // Recorded before the Job exists, so a controller that stops in between still knows what the
-    // Job was built from.
     status.builder = Some(build.spec.builder_ref.clone());
     status.image = Some(image.clone());
     status.plan_source = saved_plan.is_some().then_some(PlanSource::Saved);
     status.plan_digest = saved_plan;
-    let runs = Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace);
-    apply_run_status(&runs, run, status.clone()).await?;
-    if let Err(message) = create_job(ctx, &namespace, job).await? {
+    if let Err(message) = launch(ctx, run, status, job, &woken.pod, tags).await? {
         return finish(ctx, run, run_failed(Reason::InfraError, message)).await;
     }
-    job_created(ctx, run, status, &woken.pod, tags).await?;
     record_clamps(ctx, run, &limits).await;
     tracing::info!(buildrun = %name, namespace = %namespace, buildkitd = %woken.pod, image = %image, "job created");
     Ok(Action::await_change())
