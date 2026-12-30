@@ -10,8 +10,8 @@ use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec, StatefulSetStatus};
 use k8s_openapi::api::autoscaling::v1::Scale;
 use k8s_openapi::api::core::v1::{
-    Event, Namespace, NodeSelector, ObjectReference, PersistentVolume, PersistentVolumeClaim, Pod,
-    PodCondition, PodStatus, Secret, Service,
+    Event, Namespace, ObjectReference, PersistentVolumeClaim, Pod, PodCondition, PodStatus, Secret,
+    Service,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{
@@ -55,7 +55,6 @@ enum Object {
     Secret(Box<Secret>),
     Pod(Box<Pod>),
     Claim(Box<PersistentVolumeClaim>),
-    Volume(Box<PersistentVolume>),
 }
 
 impl Object {
@@ -80,7 +79,6 @@ impl Object {
             Self::Secret(o) => &o.metadata,
             Self::Pod(o) => &o.metadata,
             Self::Claim(o) => &o.metadata,
-            Self::Volume(o) => &o.metadata,
         }
     }
 
@@ -93,7 +91,6 @@ impl Object {
             Self::Secret(o) => &mut o.metadata,
             Self::Pod(o) => &mut o.metadata,
             Self::Claim(o) => &mut o.metadata,
-            Self::Volume(o) => &mut o.metadata,
         }
     }
 }
@@ -248,8 +245,7 @@ impl Cluster {
                     | Object::NetworkPolicy(_)
                     | Object::Secret(_)
                     | Object::Pod(_)
-                    | Object::Claim(_)
-                    | Object::Volume(_) => None,
+                    | Object::Claim(_) => None,
                 });
                 Some(list(sets.collect()))
             }
@@ -264,7 +260,6 @@ impl Cluster {
             [.., "namespaces", _, resource, name] => (*resource, Some(*name)),
             [.., "namespaces", _, resource] => (*resource, None),
             ["api", "v1", "namespaces", name] => ("namespaces", Some(*name)),
-            ["api", "v1", "persistentvolumes", name] => ("persistentvolumes", Some(*name)),
             _ => return Err(status(404, "NotFound", "unknown path")),
         };
         let key = name.map(|n| format!("{resource}/{n}"));
@@ -1102,8 +1097,8 @@ fn scheduled_pod() -> Pod {
 }
 
 /// The namespace's daemon, which the scheduler has found no node for since `minutes` ago, and its
-/// cache on a volume with the node affinity `required`.
-async fn daemon_without_a_node(minutes: i64, required: Option<NodeSelector>) -> Shared {
+/// cache on a volume made for the node `cache_node`.
+async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>) -> Shared {
     let cluster = daemon_at(1, false).await;
     let since = Timestamp::now() - SignedDuration::from_mins(minutes);
     let pod = serde_json::from_value(serde_json::json!({
@@ -1115,13 +1110,11 @@ async fn daemon_without_a_node(minutes: i64, required: Option<NodeSelector>) -> 
     }))
     .unwrap();
     let claim = serde_json::from_value(serde_json::json!({
-        "metadata": {"name": format!("cache-{POD}")},
+        "metadata": {
+            "name": format!("cache-{POD}"),
+            "annotations": cache_node.map(|node| BTreeMap::from([(super::SELECTED_NODE, node)])),
+        },
         "spec": {"volumeName": "pvc-1"},
-    }))
-    .unwrap();
-    let volume = serde_json::from_value(serde_json::json!({
-        "metadata": {"name": "pvc-1"},
-        "spec": {"nodeAffinity": {"required": required}},
     }))
     .unwrap();
     let mut locked = lock(&cluster);
@@ -1130,18 +1123,8 @@ async fn daemon_without_a_node(minutes: i64, required: Option<NodeSelector>) -> 
         &format!("persistentvolumeclaims/cache-{POD}"),
         Object::Claim(Box::new(claim)),
     );
-    locked.put("persistentvolumes/pvc-1", Object::Volume(Box::new(volume)));
     drop(locked);
     cluster
-}
-
-fn on_node_a() -> Option<NodeSelector> {
-    serde_json::from_value(
-        serde_json::json!({"nodeSelectorTerms": [{"matchExpressions": [
-            {"key": "kubernetes.io/hostname", "operator": "In", "values": ["a"]},
-        ]}]}),
-    )
-    .unwrap()
 }
 
 fn room_key() -> String {
@@ -1170,7 +1153,7 @@ fn is_deleted(cluster: &Shared, key: &str) -> bool {
 
 #[tokio::test]
 async fn a_daemon_moves_without_its_cache_once_another_node_has_room() {
-    let cluster = daemon_without_a_node(3, on_node_a()).await;
+    let cluster = daemon_without_a_node(3, Some("a")).await;
     for _ in 0..2 {
         let waiting = wake_namespace(&cluster).await;
         assert!(matches!(waiting, Ok(Wake::Short { .. })), "{waiting:?}");
@@ -1183,8 +1166,8 @@ async fn a_daemon_moves_without_its_cache_once_another_node_has_room() {
     assert_eq!(
         serde_json::to_value(affinity).unwrap(),
         serde_json::json!({"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
-            "nodeSelectorTerms": [{"matchExpressions": [
-                {"key": "kubernetes.io/hostname", "operator": "NotIn", "values": ["a"]},
+            "nodeSelectorTerms": [{"matchFields": [
+                {"key": "metadata.name", "operator": "NotIn", "values": ["a"]},
             ]}],
         }}})
     );
@@ -1202,19 +1185,19 @@ async fn a_daemon_moves_without_its_cache_once_another_node_has_room() {
 
 #[tokio::test]
 async fn a_daemon_that_its_cache_does_not_hold_up_looks_for_no_room() {
-    for (minutes, required) in [
+    for (minutes, cache_node) in [
         // It has just started to wait.
-        (1, on_node_a()),
-        // Every node can use the volume.
+        (1, Some("a")),
+        // The volume was not made for a node.
         (3, None),
     ] {
-        let cluster = daemon_without_a_node(minutes, required).await;
+        let cluster = daemon_without_a_node(minutes, cache_node).await;
         let woken = wake_namespace(&cluster).await;
         assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
         assert_eq!(lock(&cluster).uid(&room_key()), None);
     }
-    // It has no volume yet.
-    let cluster = daemon_without_a_node(3, on_node_a()).await;
+    // It has no claim yet.
+    let cluster = daemon_without_a_node(3, Some("a")).await;
     lock(&cluster).collect(&format!("persistentvolumeclaims/cache-{POD}"));
     let woken = wake_namespace(&cluster).await;
     assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
@@ -1243,7 +1226,7 @@ async fn the_cache_stays_when_something_changed_since_the_first_look() {
         },
     ];
     for change in changes {
-        let cluster = daemon_without_a_node(3, on_node_a()).await;
+        let cluster = daemon_without_a_node(3, Some("a")).await;
         wake_namespace(&cluster).await.unwrap();
         find_room(&cluster);
         change(&mut lock(&cluster));
@@ -1258,7 +1241,7 @@ async fn the_cache_stays_when_something_changed_since_the_first_look() {
 #[tokio::test]
 async fn a_daemon_without_a_node_takes_new_settings_at_once() {
     let cluster = daemon_at(1, true).await;
-    let waiting = daemon_without_a_node(0, on_node_a()).await;
+    let waiting = daemon_without_a_node(0, Some("a")).await;
     let pod = object(&waiting, &format!("pods/{POD}"));
     lock(&cluster).put(&format!("pods/{POD}"), pod);
 
@@ -1270,7 +1253,7 @@ async fn a_daemon_without_a_node_takes_new_settings_at_once() {
 
 #[tokio::test]
 async fn the_sweep_gives_the_room_back_when_no_run_waits_for_it() {
-    let cluster = daemon_without_a_node(3, on_node_a()).await;
+    let cluster = daemon_without_a_node(3, Some("a")).await;
     wake_namespace(&cluster).await.unwrap();
     let (cache, mut writer) = kube::runtime::reflector::store();
     for (reason, given_back) in [

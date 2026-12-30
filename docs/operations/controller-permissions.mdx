@@ -13,7 +13,6 @@ By default, RBAC grants the controller's ServiceAccount these permissions, subje
 - Read and create Secrets in all Namespaces. It cannot change or delete a Secret, except `registry-ca` in its own Namespace, which it keeps up to date.
 - Read ServiceAccounts in all Namespaces.
 - Change Builds in all Namespaces, for the finalizer that keeps a Build until its images are deleted.
-- Read a PersistentVolume by its name, to see on which nodes a build cache can be used. It cannot list or change them.
 - Create StatefulSets in its own Namespace (`builder-system` in the install guide).
 
 Anyone who gains control of the controller or its token can perform these operations.

@@ -367,14 +367,14 @@ fn spec_hash(spec: &StatefulSetSpec) -> String {
     sha256(&serde_json::to_vec(spec).unwrap_or_default())
 }
 
-/// A `StatefulSet` that asks the scheduler whether the daemon would start on one of the nodes
-/// `elsewhere` with a new cache.
+/// A `StatefulSet` that asks the scheduler whether the daemon would start with a new cache on a
+/// node other than `cache_node`.
 ///
 /// Its Pod has the daemon's requests, node selector, tolerations, runtime class and claim, and only
 /// sleeps. The scheduler gives a Pod its node after the Pod's volume is made, so a Pod with a node
 /// shows that the node has the room and the disk. It keeps the room until it is deleted.
 #[must_use]
-pub fn room(inputs: &DaemonInputs<'_>, elsewhere: NodeSelector) -> StatefulSet {
+pub fn room(inputs: &DaemonInputs<'_>, cache_node: &str) -> StatefulSet {
     let mut set = daemon(inputs).stateful_set;
     let name = daemon::room(inputs.namespace);
     let relabel = |labels: Option<&mut BTreeMap<String, String>>| {
@@ -395,7 +395,16 @@ pub fn room(inputs: &DaemonInputs<'_>, elsewhere: NodeSelector) -> StatefulSet {
         if let Some(pod) = &mut spec.template.spec {
             pod.affinity = Some(Affinity {
                 node_affinity: Some(NodeAffinity {
-                    required_during_scheduling_ignored_during_execution: Some(elsewhere),
+                    required_during_scheduling_ignored_during_execution: Some(NodeSelector {
+                        node_selector_terms: vec![NodeSelectorTerm {
+                            match_fields: Some(vec![NodeSelectorRequirement {
+                                key: "metadata.name".to_owned(),
+                                operator: "NotIn".to_owned(),
+                                values: Some(vec![cache_node.to_owned()]),
+                            }]),
+                            ..NodeSelectorTerm::default()
+                        }],
+                    }),
                     ..NodeAffinity::default()
                 }),
                 ..Affinity::default()
@@ -418,64 +427,6 @@ pub fn room(inputs: &DaemonInputs<'_>, elsewhere: NodeSelector) -> StatefulSet {
         )]));
     }
     set
-}
-
-/// The nodes that `volume`, the node affinity of a volume, does not match. `None` when it matches
-/// no node, or has an operator without an opposite.
-///
-/// The terms of a node selector are alternatives and the requirements of a term hold together, so
-/// the opposite takes one requirement of every term and turns it around.
-#[must_use]
-pub fn outside(volume: &NodeSelector) -> Option<NodeSelector> {
-    let opposite = |requirement: &NodeSelectorRequirement| {
-        let operator = match requirement.operator.as_str() {
-            "In" => "NotIn",
-            "NotIn" => "In",
-            "Exists" => "DoesNotExist",
-            "DoesNotExist" => "Exists",
-            _ => return None,
-        };
-        Some(NodeSelectorRequirement {
-            operator: operator.to_owned(),
-            ..requirement.clone()
-        })
-    };
-    let mut outside = vec![NodeSelectorTerm::default()];
-    let mut matches_some = false;
-    for term in &volume.node_selector_terms {
-        let expressions = term.match_expressions.iter().flatten();
-        let fields = term.match_fields.iter().flatten();
-        let mut turned = Vec::new();
-        for (requirement, is_field) in expressions
-            .map(|r| (r, false))
-            .chain(fields.map(|r| (r, true)))
-        {
-            turned.push((opposite(requirement)?, is_field));
-        }
-        // A term without requirements matches no node.
-        if turned.is_empty() {
-            continue;
-        }
-        matches_some = true;
-        outside = outside
-            .iter()
-            .flat_map(|kept| {
-                turned.iter().map(|(requirement, is_field)| {
-                    let mut term = kept.clone();
-                    let list = if *is_field {
-                        &mut term.match_fields
-                    } else {
-                        &mut term.match_expressions
-                    };
-                    list.get_or_insert_default().push(requirement.clone());
-                    term
-                })
-            })
-            .collect();
-    }
-    matches_some.then_some(NodeSelector {
-        node_selector_terms: outside,
-    })
 }
 
 /// Admits Pods of `namespace` on [`PORT`]; every other ingress is dropped once a policy selects
@@ -852,9 +803,8 @@ mod tests {
         inputs.runtime_class = Some("kata");
         inputs.storage_class = Some("local-path");
         inputs.registry_ca = Some("ca");
-        let elsewhere = selector(vec![term(vec![requirement("host", "NotIn", &["a"])])]);
         let daemon = daemon(&inputs).stateful_set;
-        let room = room(&inputs, elsewhere.clone());
+        let room = room(&inputs, "a");
         assert_eq!(
             room.metadata.owner_references,
             daemon.metadata.owner_references
@@ -881,78 +831,13 @@ mod tests {
         assert_eq!(room.containers[0].resources, daemon.containers[0].resources);
         assert_eq!(room.containers[0].security_context, None);
         assert_eq!(
-            room.affinity
-                .unwrap()
-                .node_affinity
-                .unwrap()
-                .required_during_scheduling_ignored_during_execution,
-            Some(elsewhere)
+            serde_json::to_value(room.affinity).unwrap(),
+            serde_json::json!({"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
+                "nodeSelectorTerms": [{"matchFields": [
+                    {"key": "metadata.name", "operator": "NotIn", "values": ["a"]},
+                ]}],
+            }}})
         );
-    }
-
-    fn requirement(key: &str, operator: &str, values: &[&str]) -> NodeSelectorRequirement {
-        NodeSelectorRequirement {
-            key: key.to_owned(),
-            operator: operator.to_owned(),
-            values: (!values.is_empty()).then(|| values.iter().map(|v| (*v).to_owned()).collect()),
-        }
-    }
-
-    fn term(expressions: Vec<NodeSelectorRequirement>) -> NodeSelectorTerm {
-        NodeSelectorTerm {
-            match_expressions: Some(expressions),
-            match_fields: None,
-        }
-    }
-
-    fn selector(node_selector_terms: Vec<NodeSelectorTerm>) -> NodeSelector {
-        NodeSelector {
-            node_selector_terms,
-        }
-    }
-
-    #[test]
-    fn outside_is_every_node_the_volume_does_not_match() {
-        let host = |operator| requirement("kubernetes.io/hostname", operator, &["a"]);
-        let zone = |operator| requirement("zone", operator, &["z"]);
-        for (volume, want) in [
-            // local-path and local volumes.
-            (
-                vec![term(vec![host("In")])],
-                Some(vec![term(vec![host("NotIn")])]),
-            ),
-            (
-                vec![term(vec![host("In"), zone("In")])],
-                Some(vec![term(vec![host("NotIn")]), term(vec![zone("NotIn")])]),
-            ),
-            (
-                vec![term(vec![host("In")]), term(vec![zone("In")])],
-                Some(vec![term(vec![host("NotIn"), zone("NotIn")])]),
-            ),
-            (
-                vec![
-                    term(vec![requirement("local", "Exists", &[])]),
-                    term(vec![]),
-                ],
-                Some(vec![term(vec![requirement("local", "DoesNotExist", &[])])]),
-            ),
-            (vec![term(vec![requirement("disks", "Gt", &["1"])])], None),
-            (vec![term(vec![])], None),
-            (vec![], None),
-        ] {
-            assert_eq!(
-                outside(&selector(volume.clone())),
-                want.map(selector),
-                "{volume:?}"
-            );
-        }
-        let by_name = |operator| {
-            selector(vec![NodeSelectorTerm {
-                match_expressions: None,
-                match_fields: Some(vec![requirement("metadata.name", operator, &["a"])]),
-            }])
-        };
-        assert_eq!(outside(&by_name("In")), Some(by_name("NotIn")));
     }
 
     #[test]

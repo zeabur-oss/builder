@@ -21,9 +21,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
-use k8s_openapi::api::core::v1::{
-    Event, Namespace, NodeSelector, PersistentVolume, PersistentVolumeClaim, Pod, PodSpec,
-};
+use k8s_openapi::api::core::v1::{Event, Namespace, PersistentVolumeClaim, Pod, PodSpec};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, Preconditions};
 use kube::runtime::reflector::Store;
 use kube::{Client, ResourceExt as _};
@@ -44,6 +42,9 @@ const SWEEP: Duration = Duration::from_secs(30);
 /// that restarts and an idle daemon that the sweep scales to zero ([`decide::QUIET`]) give the room
 /// back within it.
 const MOVE_AFTER: Duration = Duration::from_mins(2);
+
+/// The scheduler's annotation on a claim whose volume is made for the node it names.
+const SELECTED_NODE: &str = "volume.kubernetes.io/selected-node";
 
 /// How every namespace's buildkitd runs, from the command line.
 #[derive(Debug, Clone)]
@@ -286,7 +287,7 @@ fn node(pod: &Pod) -> Option<&str> {
 /// The scheduler's message does not say so in a form a program can rely on: it is text that
 /// changes between Kubernetes releases, and it names only the first reason against each node. So
 /// the scheduler gets the question itself: [`buildkitd::room`] is the same Pod with a new volume,
-/// kept off the nodes the old volume can be used on. While it finds no node, the cache stays.
+/// kept off the node the old volume was made for. While it finds no node, the cache stays.
 async fn move_away(
     client: &Client,
     settings: &Settings,
@@ -299,12 +300,12 @@ async fn move_away(
     if !waited {
         return Ok(None);
     }
-    let Some(elsewhere) = off_the_cache(client, settings, inputs.namespace).await? else {
+    let Some(cache_node) = cache_node(client, settings, inputs.namespace).await? else {
         return Ok(None);
     };
     let sets: Api<StatefulSet> = Api::namespaced(client.clone(), &settings.namespace);
     let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
-    let room = buildkitd::room(inputs, elsewhere);
+    let room = buildkitd::room(inputs, &cache_node);
     let name = room.name_any();
     let Some(current) = sets.get_opt(&name).await? else {
         write::create_once(&sets, &room).await?;
@@ -343,25 +344,23 @@ async fn move_away(
     Ok(Some(node.to_owned()))
 }
 
-/// The nodes that the volume of the namespace's cache cannot be used on. `None` when there is no
-/// volume yet, or it can be used on every node: then it keeps the daemon from none.
-async fn off_the_cache(
+/// The node that the scheduler chose for the volume of the namespace's cache. `None` when the
+/// volume was not made for a node: then the cache may not be what keeps the daemon from one.
+///
+/// The scheduler writes it on the claim before the volume is made. It is only taken off when making
+/// the volume fails ([`AssumePodVolumes`], [`rescheduleProvisioning`]).
+///
+/// [`AssumePodVolumes`]: https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/scheduler/framework/plugins/volumebinding/binder.go#L450
+/// [`rescheduleProvisioning`]: https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/volume/persistentvolume/pv_controller.go#L1848-L1859
+async fn cache_node(
     client: &Client,
     settings: &Settings,
     namespace: &str,
-) -> Result<Option<NodeSelector>, kube::Error> {
+) -> Result<Option<String>, kube::Error> {
     let claim = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &settings.namespace)
         .get_opt(&buildkitd::cache_claim(namespace))
         .await?;
-    let Some(volume) = claim.and_then(|c| c.spec?.volume_name) else {
-        return Ok(None);
-    };
-    let volume = Api::<PersistentVolume>::all(client.clone())
-        .get_opt(&volume)
-        .await?;
-    Ok(volume
-        .and_then(|v| v.spec?.node_affinity?.required)
-        .and_then(|nodes| buildkitd::outside(&nodes)))
+    Ok(claim.and_then(|mut c| c.annotations_mut().remove(SELECTED_NODE)))
 }
 
 /// Why the daemon's Pod `pod_name`, `pod` when it exists, is not ready, and since when.
