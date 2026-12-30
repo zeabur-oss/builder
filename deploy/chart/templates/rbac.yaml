@@ -117,6 +117,10 @@ rules:
   - apiGroups: [""]
     resources: [services]
     verbs: [get, create, patch]
+  # Whether the volume of a build cache was made for one node.
+  - apiGroups: [""]
+    resources: [persistentvolumeclaims]
+    verbs: [get]
   # The Warning events of a buildkitd Pod that does not start, and of its cache claim.
   - apiGroups: [""]
     resources: [events]

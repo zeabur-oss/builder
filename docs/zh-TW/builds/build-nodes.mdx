@@ -47,6 +47,8 @@ builds:
 
 所以閒置過後，每個 Namespace 的第一次建置都從空的快取開始。變更快取大小（`buildkitd.cacheSize`）、儲存類別（`buildkitd.storageClass`）、Namespace 的建置資源上限，或升級的 Zeabur Builder 版本改動了 buildkitd 時，也是一樣。一直在建置的 Namespace 會用舊設定，等閒置過後才換。
 
+把標籤移到另一個節點，或建置節點沒有空間時，建置會改到符合設定且有空間的節點，但[不會帶走快取](../reference/how-it-works.mdx#存放快取的節點滿了)。如果唯一的建置節點停機，建置會等到它恢復。
+
 ## 確認建置在哪裡執行
 
 開始一次建置，再列出這個 Namespace 的 buildkitd、建置 Pod 和所在節點：

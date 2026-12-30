@@ -17,7 +17,7 @@ use std::time::Duration;
 use jiff::Timestamp;
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::autoscaling::v1::{Scale, ScaleSpec};
-use k8s_openapi::api::core::v1::{Event, Namespace, Pod, PodSpec};
+use k8s_openapi::api::core::v1::{Event, Namespace, PersistentVolumeClaim, Pod, PodSpec};
 use kube::api::{Api, DeleteParams, ListParams, Patch, PatchParams, Preconditions};
 use kube::runtime::reflector::Store;
 use kube::{Client, ResourceExt as _};
@@ -33,6 +33,14 @@ use crate::write::MANAGER;
 
 /// How often idle daemons are looked for.
 const SWEEP: Duration = Duration::from_secs(30);
+
+/// How long a daemon waits for a node before it lets go of its cache. A node that restarts and an
+/// idle daemon that the sweep scales to zero ([`decide::QUIET`]) give the room back within it.
+const LET_GO_AFTER: Duration = Duration::from_mins(2);
+
+/// The scheduler's annotation on a claim whose volume is made for the node it names. It stays once
+/// the claim has its volume.
+const SELECTED_NODE: &str = "volume.kubernetes.io/selected-node";
 
 /// How every namespace's buildkitd runs, from the command line.
 #[derive(Debug, Clone)]
@@ -64,6 +72,8 @@ pub(crate) struct Woken {
     pub(crate) pod: String,
     /// The address Jobs dial.
     pub(crate) address: String,
+    /// The node it runs on.
+    pub(crate) node: String,
     /// The client files for the namespace's Jobs.
     pub(crate) client: Pems,
 }
@@ -145,6 +155,8 @@ pub(crate) enum Wake {
     Ready(Woken),
     /// The daemon is starting or being replaced; why the run waits.
     Starting(String),
+    /// The daemon found no node with its cache and was deleted, to start on any node without it.
+    CacheDropped(String),
     /// The daemon's Pod has not been ready since the given time, for the cause its Warning events
     /// or container states give.
     NotReady {
@@ -159,7 +171,7 @@ pub(crate) enum Wake {
 /// Makes the namespace's certificates and applies its daemon with one replica. A daemon that
 /// started with another registry CA than `registry_ca` restarts and keeps its cache, since it
 /// would keep the old CA for the registries it pulled from. A running daemon with other settings
-/// is replaced only when idle, or at once when it does not trust the registry's CA.
+/// is replaced only when idle, or at once when it does not trust the registry's CA or has no node.
 pub(crate) async fn wake(
     client: &Client,
     settings: &Settings,
@@ -201,6 +213,8 @@ pub(crate) async fn wake(
     apply(client, &settings.namespace, &objects.network_policy).await?;
     apply(client, &settings.namespace, &objects.service).await?;
     let desired = &objects.stateful_set;
+    let pod_name = daemon::pod(namespace);
+    let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
     let set = match old {
         Some(old) if old.metadata.deletion_timestamp.is_some() => {
             return Ok(Wake::Starting(format!(
@@ -210,11 +224,14 @@ pub(crate) async fn wake(
         Some(old) if spec_hash(&old) != spec_hash(desired) => {
             let replicas = old.spec.as_ref().and_then(|s| s.replicas).unwrap_or(0);
             // A running daemon keeps its old settings until it is idle, unless it does not trust
-            // the registry's CA: then its builds fail at the registry anyway.
-            if replicas > 0 && buildkitd::trusts_registry_ca(&old, registry_ca) {
+            // the registry's CA: then its builds fail at the registry anyway. One without a node
+            // runs no build, and the new settings may fit.
+            let pod = pods.get_opt(&pod_name).await?.map(Box::new);
+            let has_no_node = pod.as_deref().and_then(decide::unschedulable).is_some();
+            if replicas > 0 && buildkitd::trusts_registry_ca(&old, registry_ca) && !has_no_node {
                 old
             } else {
-                replace(&sets, &old).await?;
+                replace(&sets, &old, "new settings").await?;
                 return Ok(Wake::Starting(format!(
                     "{name} is being replaced with the new settings"
                 )));
@@ -231,18 +248,52 @@ pub(crate) async fn wake(
             Err(e) => return Err(e),
         },
     };
-    let pod_name = daemon::pod(namespace);
-    let pod = Api::<Pod>::namespaced(client.clone(), &settings.namespace)
-        .get_opt(&pod_name)
-        .await?
-        .map(Box::new);
-    if !pod.as_deref().is_some_and(|p| ready(p, &set)) {
-        return Box::pin(not_ready(client, settings, pod.as_deref(), &set, pod_name)).await;
+    let pod = pods.get_opt(&pod_name).await?.map(Box::new);
+    if let Some(node) = pod
+        .as_deref()
+        .filter(|p| ready(p, &set))
+        .and_then(|p| p.spec.as_ref()?.node_name.clone())
+    {
+        return Ok(Wake::Ready(Woken {
+            pod: pod_name,
+            address: daemon::address(namespace, &settings.namespace),
+            node,
+            client: client_pems,
+        }));
     }
-    Ok(Wake::Ready(Woken {
-        pod: pod_name,
-        address: daemon::address(namespace, &settings.namespace),
-        client: client_pems,
+    // A Pod without a node runs no build. The deletion fails if the StatefulSet changed since.
+    if pod.as_deref().is_some_and(waited_for_a_node)
+        && tied_to_a_node(client, settings, namespace).await?
+        && replace(&sets, &set, "no node for the cache").await?
+    {
+        return Ok(Wake::CacheDropped(
+            "the build could not start on the server with its cache, so it starts with an empty cache"
+                .to_owned(),
+        ));
+    }
+    Box::pin(not_ready(client, settings, pod.as_deref(), &set, pod_name)).await
+}
+
+fn waited_for_a_node(pod: &Pod) -> bool {
+    decide::unschedulable_since(pod)
+        .is_some_and(|since| Timestamp::now().duration_since(since).unsigned_abs() >= LET_GO_AFTER)
+}
+
+/// Whether the namespace's cache has a volume that was made for the node the scheduler chose. It
+/// chooses one for a storage class with `WaitForFirstConsumer`. While the volume is being made, the
+/// claim already names the node, but is not bound.
+async fn tied_to_a_node(
+    client: &Client,
+    settings: &Settings,
+    namespace: &str,
+) -> Result<bool, kube::Error> {
+    let claim = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &settings.namespace)
+        .get_opt(&buildkitd::cache_claim(namespace))
+        .await?;
+    Ok(claim.is_some_and(|c| {
+        c.annotations().contains_key(SELECTED_NODE)
+            && c.status
+                .is_some_and(|s| s.phase.as_deref() == Some("Bound"))
     }))
 }
 
@@ -320,12 +371,17 @@ fn spec_hash(set: &StatefulSet) -> Option<&String> {
     set.annotations().get(annotations::SPEC_HASH)
 }
 
-/// Deletes the daemon's `StatefulSet` in the foreground, so a new one of the same name cannot take
-/// over the old cache claim ([`updateClaimOwnerRefForSetAndPod`]). The `uid` and `resourceVersion`
-/// preconditions spare a `StatefulSet` created or scaled up after the read.
+/// Deletes the daemon's `StatefulSet` for the reason `why`, and returns whether it did. It deletes
+/// in the foreground, so a new one of the same name cannot take over the old cache claim
+/// ([`updateClaimOwnerRefForSetAndPod`]). The `uid` and `resourceVersion` preconditions spare a
+/// `StatefulSet` created or scaled up after the read.
 ///
 /// [`updateClaimOwnerRefForSetAndPod`]: https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/controller/statefulset/stateful_set_utils.go#L305-L350
-async fn replace(sets: &Api<StatefulSet>, old: &StatefulSet) -> Result<(), kube::Error> {
+async fn replace(
+    sets: &Api<StatefulSet>,
+    old: &StatefulSet,
+    why: &str,
+) -> Result<bool, kube::Error> {
     let name = old.name_any();
     let delete = DeleteParams {
         preconditions: Some(Preconditions {
@@ -336,10 +392,10 @@ async fn replace(sets: &Api<StatefulSet>, old: &StatefulSet) -> Result<(), kube:
     };
     match sets.delete(&name, &delete).await {
         Ok(_) => {
-            tracing::info!(statefulset = %name, "buildkitd replaced with new settings");
-            Ok(())
+            tracing::info!(statefulset = %name, %why, "buildkitd replaced");
+            Ok(true)
         }
-        Err(kube::Error::Api(status)) if status.code == 404 || status.code == 409 => Ok(()),
+        Err(kube::Error::Api(status)) if status.code == 404 || status.code == 409 => Ok(false),
         Err(e) => Err(e),
     }
 }

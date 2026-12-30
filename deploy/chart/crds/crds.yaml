@@ -1205,6 +1205,12 @@
             "type": "string"
           },
           {
+            "jsonPath": ".status.node",
+            "name": "Node",
+            "priority": 1,
+            "type": "string"
+          },
+          {
             "jsonPath": ".status.startTime",
             "name": "Started",
             "type": "date"
@@ -1499,6 +1505,12 @@
                   "message": {
                     "description": "Details for people, at most 1 KiB from the Job.",
                     "maxLength": 4096,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "node": {
+                    "description": "The node of that Pod, which runs the build.",
+                    "maxLength": 253,
                     "nullable": true,
                     "type": "string"
                   },

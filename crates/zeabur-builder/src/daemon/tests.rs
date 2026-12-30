@@ -10,7 +10,8 @@ use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::apps::v1::{StatefulSet, StatefulSetSpec, StatefulSetStatus};
 use k8s_openapi::api::autoscaling::v1::Scale;
 use k8s_openapi::api::core::v1::{
-    Event, Namespace, ObjectReference, Pod, PodCondition, PodStatus, Secret, Service,
+    Event, Namespace, ObjectReference, PersistentVolumeClaim, Pod, PodCondition, PodStatus, Secret,
+    Service,
 };
 use k8s_openapi::api::networking::v1::NetworkPolicy;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{
@@ -51,6 +52,8 @@ enum Object {
     Service(Box<Service>),
     NetworkPolicy(Box<NetworkPolicy>),
     Secret(Box<Secret>),
+    Pod(Box<Pod>),
+    Claim(Box<PersistentVolumeClaim>),
 }
 
 impl Object {
@@ -72,6 +75,8 @@ impl Object {
             Self::Service(o) => &o.metadata,
             Self::NetworkPolicy(o) => &o.metadata,
             Self::Secret(o) => &o.metadata,
+            Self::Pod(o) => &o.metadata,
+            Self::Claim(o) => &o.metadata,
         }
     }
 
@@ -82,6 +87,8 @@ impl Object {
             Self::Service(o) => &mut o.metadata,
             Self::NetworkPolicy(o) => &mut o.metadata,
             Self::Secret(o) => &mut o.metadata,
+            Self::Pod(o) => &mut o.metadata,
+            Self::Claim(o) => &mut o.metadata,
         }
     }
 }
@@ -226,7 +233,9 @@ impl Cluster {
                     Object::Namespace(_)
                     | Object::Service(_)
                     | Object::NetworkPolicy(_)
-                    | Object::Secret(_) => None,
+                    | Object::Secret(_)
+                    | Object::Pod(_)
+                    | Object::Claim(_) => None,
                 });
                 Some(list(sets.collect()))
             }
@@ -333,7 +342,7 @@ impl Cluster {
     }
 }
 
-fn claims(set: &StatefulSet) -> Option<&Vec<k8s_openapi::api::core::v1::PersistentVolumeClaim>> {
+fn claims(set: &StatefulSet) -> Option<&Vec<PersistentVolumeClaim>> {
     set.spec.as_ref()?.volume_claim_templates.as_ref()
 }
 
@@ -1051,4 +1060,92 @@ async fn the_reported_memory_limit_matches_the_worker_after_clamping() {
         .unwrap();
     let actual = worker.resources.as_ref().unwrap().limits.as_ref().unwrap();
     assert_eq!(actual["cpu"].0, "1500m");
+}
+
+/// The namespace's daemon, which the scheduler has found no node for since `minutes` ago, and its
+/// bound cache claim, whose volume was made for `cache_node`.
+async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>, changed: bool) -> Shared {
+    with_claim(minutes, cache_node, "Bound", changed).await
+}
+
+async fn with_claim(minutes: i64, cache_node: Option<&str>, phase: &str, changed: bool) -> Shared {
+    let cluster = daemon_at(1, changed).await;
+    let since = Timestamp::now() - SignedDuration::from_mins(minutes);
+    let pod = serde_json::from_value(serde_json::json!({
+        "metadata": {"name": POD},
+        "status": {"conditions": [{
+            "type": "PodScheduled", "status": "False", "reason": "Unschedulable",
+            "message": "0/2 nodes are available", "lastTransitionTime": since,
+        }]},
+    }))
+    .unwrap();
+    let claim = serde_json::from_value(serde_json::json!({
+        "metadata": {
+            "name": format!("cache-{POD}"),
+            "annotations": cache_node.map(|node| BTreeMap::from([(super::SELECTED_NODE, node)])),
+        },
+        "status": {"phase": phase},
+    }))
+    .unwrap();
+    let mut locked = lock(&cluster);
+    locked.put(&format!("pods/{POD}"), Object::Pod(Box::new(pod)));
+    locked.put(
+        &format!("persistentvolumeclaims/cache-{POD}"),
+        Object::Claim(Box::new(claim)),
+    );
+    drop(locked);
+    cluster
+}
+
+#[tokio::test]
+async fn a_daemon_lets_go_of_a_cache_that_finds_no_node() {
+    let cluster = daemon_without_a_node(3, Some("a"), false).await;
+
+    let woken = wake_namespace(&cluster).await;
+    assert!(matches!(woken, Ok(Wake::CacheDropped(_))), "{woken:?}");
+    let woken = wake_namespace(&cluster).await;
+    assert!(matches!(woken, Ok(Wake::Starting(_))), "{woken:?}");
+
+    assert_eq!(deletes(&cluster).len(), 1, "no second delete");
+}
+
+#[tokio::test]
+async fn a_daemon_keeps_its_cache_while_that_may_not_be_what_holds_it_up() {
+    // Without a node on the claim, the volume was bound at once (`Immediate`). A pending claim with
+    // one waits for its first volume.
+    for (minutes, cache_node, phase) in [
+        (1, Some("a"), "Bound"),
+        (3, None, "Bound"),
+        (3, Some("a"), "Pending"),
+    ] {
+        let cluster = with_claim(minutes, cache_node, phase, false).await;
+        let woken = wake_namespace(&cluster).await;
+        assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
+        assert!(deletes(&cluster).is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_daemon_scaled_after_the_read_keeps_its_cache() {
+    let cluster = daemon_without_a_node(3, Some("a"), false).await;
+    lock(&cluster).scale_up_before_delete = true;
+
+    let woken = wake_namespace(&cluster).await;
+
+    assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
+    let set = stored_set(&cluster);
+    assert_eq!(set.metadata.deletion_timestamp, None);
+}
+
+#[tokio::test]
+async fn a_daemon_without_a_node_takes_new_settings_at_once() {
+    let cluster = daemon_without_a_node(0, Some("a"), true).await;
+
+    let woken = wake_namespace(&cluster).await;
+
+    assert!(
+        matches!(&woken, Ok(Wake::Starting(m)) if m.contains("new settings")),
+        "{woken:?}"
+    );
+    assert_eq!(deletes(&cluster).len(), 1);
 }

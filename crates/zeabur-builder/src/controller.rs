@@ -1918,16 +1918,29 @@ async fn daemon_for(
 ) -> Result<Result<daemon::Woken, Action>, ControllerError> {
     let namespace = run.namespace().unwrap_or_default();
     let registry_ca = current_ca(ctx)?;
-    let wake = daemon::wake(
+    let wake = Box::pin(daemon::wake(
         &ctx.client,
         &ctx.settings.daemon,
         &namespace,
         limits,
         registry_ca.as_deref(),
-    );
+    ));
     let action = match wake.await {
         Ok(daemon::Wake::Ready(woken)) => return Ok(Ok(woken)),
         Ok(daemon::Wake::Starting(message)) => {
+            pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
+        }
+        Ok(daemon::Wake::CacheDropped(message)) => {
+            let object = run.object_ref(&());
+            record(
+                ctx,
+                &object,
+                EventType::Normal,
+                "CacheDropped",
+                "Build",
+                &message,
+            )
+            .await;
             pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
         }
         Ok(daemon::Wake::NotReady { pod, since, cause }) => {
@@ -2059,6 +2072,7 @@ async fn start(
     });
     status.builder = Some(build.spec.builder_ref.clone());
     status.image = Some(image.clone());
+    status.node = Some(woken.node);
     status.plan_source = saved_plan.is_some().then_some(PlanSource::Saved);
     status.plan_digest = saved_plan;
     if let Err(message) = launch(ctx, run, status, job, &woken.pod, tags).await? {

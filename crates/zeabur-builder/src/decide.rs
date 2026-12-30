@@ -7,7 +7,7 @@ use std::time::Duration;
 use jiff::{SignedDuration, Timestamp};
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, Secret};
+use k8s_openapi::api::core::v1::{ContainerStatus, Event, Pod, PodCondition, Secret};
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::ObjectMeta;
 use kube::ResourceExt;
 use serde::Serialize;
@@ -887,17 +887,23 @@ pub(crate) fn admission(
 
 /// Why the scheduler finds no node for the daemon's Pod, if it finds none.
 pub(crate) fn unschedulable(pod: &Pod) -> Option<String> {
-    pod.status
-        .as_ref()?
-        .conditions
-        .iter()
-        .flatten()
-        .find(|c| {
-            c.type_ == "PodScheduled"
-                && c.status == "False"
-                && c.reason.as_deref() == Some("Unschedulable")
-        })
-        .map(|c| c.message.clone().unwrap_or_default())
+    condition_unschedulable(pod).map(|c| c.message.clone().unwrap_or_default())
+}
+
+/// Since when the scheduler finds no node for the daemon's Pod.
+pub(crate) fn unschedulable_since(pod: &Pod) -> Option<Timestamp> {
+    condition_unschedulable(pod)?
+        .last_transition_time
+        .as_ref()
+        .map(|t| t.0)
+}
+
+fn condition_unschedulable(pod: &Pod) -> Option<&PodCondition> {
+    pod.status.as_ref()?.conditions.iter().flatten().find(|c| {
+        c.type_ == "PodScheduled"
+            && c.status == "False"
+            && c.reason.as_deref() == Some("Unschedulable")
+    })
 }
 
 /// Since when the daemon's Pod has not been ready: the last transition of its `Ready` condition,
@@ -1337,6 +1343,7 @@ pub(crate) fn finished(started: BuildRunStatus, result: BuildRunStatus) -> Build
         github_status_pending: started.github_status_pending,
         job_ref: started.job_ref,
         buildkitd_instance: started.buildkitd_instance,
+        node: started.node,
         start_time: started.start_time,
         spec_hash: started.spec_hash,
         source: started.source,

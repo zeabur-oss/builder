@@ -77,6 +77,12 @@ buildkitd 空闲 10 分钟后，控制器会再次检查有没有构建在用它
 
 同时能运行多少个构建，由 `maxConcurrentBuilds` 决定。有名额空出来时，最久没轮到的 Namespace 先用，从它最早的构建开始。如果集群的内存或 CPU 不够启动 buildkitd，构建会显示 `InsufficientResources` 并等待，其他构建可以先开始。buildkitd 的 Pod 调度到节点后，这个构建会回到原来的位置排队。
 
+### 存放缓存的节点满了
+
+如果存储只属于一个节点（例如 K3s 的 `local-path`），缓存就会把 buildkitd 绑定在那个节点上。buildkitd 等了 2 分钟仍找不到节点时，控制器会删除缓存，让 buildkitd 在任何可以运行构建且有空间的节点启动。这次构建会从空缓存开始，所以比平时久，BuildRun 也会有一条 `CacheDropped` 事件。如果所有节点都没有空间，构建会继续等待。
+
+`kubectl get buildruns -o wide` 会列出每次构建所在的节点。
+
 ## 构建权限与隔离
 
 每次构建都有一个 Job。Job 执行 `buildctl`，不需要特权。
@@ -91,7 +97,7 @@ Zeabur Builder 使用 `Build`、`BuildRun` 与 `ClusterBuilder` 三种自定义�
 
 `Build` 指定 Git 仓库与构建器。控制器每次尝试构建时都会创建一个 `BuildRun`，记录该次构建的状态与结果。
 
-每次构建可用的资源和同时构建数，来自 chart 的 `buildkitd.resources` 和 `maxConcurrentBuilds`。buildkitd 容器请求的资源是每次构建的值乘以命名空间的同时构建数。运行以下命令查看当前的设置值：
+每次构建可用的资源和同时构建数，来自 chart 的 `buildkitd.resources` 和 `maxConcurrentBuilds`。buildkitd 容器请求的资源是每次构建的值乘以命名空间的同时构建数。默认每次构建请求 100m CPU 和 512 MiB 内存，最多可用 1 个 CPU 和 1 GiB。运行以下命令查看当前的设置值：
 
 ```sh
 helm -n builder-system get values builder --all

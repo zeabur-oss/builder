@@ -244,7 +244,7 @@ struct ControllerArgs {
     #[arg(long, default_value = "100m")]
     buildkitd_cpu_request: String,
     /// buildkitd's memory request per build.
-    #[arg(long, default_value = "256Mi")]
+    #[arg(long, default_value = "512Mi")]
     buildkitd_memory_request: String,
     /// buildkitd's CPU limit per build; the Namespace annotation `builder.zeabur.com/build-cpu`
     /// overrides it.
