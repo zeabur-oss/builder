@@ -375,7 +375,7 @@ pub enum Frontend {
     /// A frontend image.
     #[serde(rename = "gateway.v0")]
     Gateway {
-        /// The frontend image, such as `ghcr.io/railwayapp/railpack-frontend:v0.43.0` for
+        /// The frontend image, such as `ghcr.io/railwayapp/railpack-frontend:v0.46.2` for
         /// `railpack`, whose version must match the planner's, or `docker/dockerfile:1`.
         #[cfg_attr(feature = "schema", schemars(length(min = 1, max = MAX_IMAGE)))]
         source: String,
