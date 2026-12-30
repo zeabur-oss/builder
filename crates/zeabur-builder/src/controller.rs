@@ -21,13 +21,10 @@
 //! revision, and it gets no webhook or commit status. The Job fetches it
 //! ([`zeabur_builder_jobspec`]).
 //!
-//! Each run gets a token for its own repositories only
-//! ([`crate::registry`]), and a run that waits for its archive gets one to upload it with. Before
-//! either token is signed, the repository it pushes to is recorded ([`crate::record`]). The
-//! recorded repositories of a deleted `Build` are deleted on its delete event and by a sweep of the
-//! records at start and every [`SWEEP`], so a namespace never waits for the controller to go. A new
-//! `Build` first deletes what an earlier `Build` of its name, one of another UID, left, before any
-//! token names those repositories.
+//! Each run gets a token for its own repositories only ([`crate::registry`]), and a run that waits
+//! for its archive gets one to upload it with. Before either token is signed, the `Build` gets
+//! [`FINALIZER`]: once deleted, it stays until its builds have stopped and its repositories are
+//! deleted. A namespace waits for that too.
 //!
 //! One replica runs, and the Deployment stops it before it starts the next (`Recreate`). While a
 //! node is unreachable, two can run for a short time. A `BuildRun` name is a function of its
@@ -43,17 +40,14 @@ use jiff::Timestamp;
 use k8s_openapi::ByteString;
 use k8s_openapi::api::apps::v1::StatefulSet;
 use k8s_openapi::api::batch::v1::Job;
-use k8s_openapi::api::core::v1::{
-    ConfigMap, Namespace, ObjectReference, Pod, Secret, ServiceAccount,
-};
+use k8s_openapi::api::core::v1::{Namespace, ObjectReference, Pod, Secret, ServiceAccount};
 use kube::api::{
     Api, DeleteParams, ListParams, ObjectMeta, Patch, PatchParams, Preconditions, PropagationPolicy,
 };
-use kube::runtime::WatchStreamExt as _;
 use kube::runtime::controller::{Action, Controller};
 use kube::runtime::events::{Event, EventType, Recorder, Reporter};
 use kube::runtime::reflector::{ObjectRef, Store};
-use kube::runtime::watcher::{self, watcher};
+use kube::runtime::watcher;
 use kube::{Client, Resource as _, ResourceExt as _};
 use serde::Serialize;
 use thiserror::Error;
@@ -66,7 +60,7 @@ use zeabur_builder_api::build_run::{
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilder, Credential};
 use zeabur_builder_api::common::{ConditionStatus, ConditionType};
-use zeabur_builder_api::labels;
+use zeabur_builder_api::{FINALIZER, labels};
 use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::repo::RepoKey;
 use zeabur_builder_core::result::is_digest;
@@ -75,6 +69,7 @@ use zeabur_builder_jobspec::{GitAuth, JobInputs, JobMemory};
 use crate::address::{Connector, PrivateHost};
 use crate::credentials::GitCredentials;
 use crate::decide::{self, Observed, Wake};
+use crate::error_chain::error_chain;
 use crate::github::{self, Access, GitHub, State};
 use crate::notify::{self, Credentials};
 use crate::registry::{self, Registry, Signer};
@@ -82,7 +77,7 @@ use crate::registry_ca::{self, Current};
 use crate::remote::{self, BuildClient, Resolver};
 use crate::webhook::{self, Lookup, Receiver};
 use crate::write::{self, Created, MANAGER};
-use crate::{daemon, record, rights, tls};
+use crate::{daemon, rights, tls};
 
 /// The field manager of `status.source.webhookTime`, apart from [`MANAGER`] so neither removes the
 /// other's fields.
@@ -90,14 +85,12 @@ const WEBHOOK_MANAGER: &str = "zeabur-builder-webhook";
 /// How often a waiting `BuildRun` is looked at again, as a safety net: a change of its buildkitd or
 /// of another run wakes it first.
 const PENDING_RETRY: Duration = Duration::from_secs(60);
-/// How soon a failed registry sweep tries again.
-const SWEEP_RETRY: Duration = Duration::from_secs(15);
+/// How often a deleted `Build` looks whether its builds have stopped.
+const STOP_POLL: Duration = Duration::from_secs(2);
 /// Objects read per page of a LIST.
 const PAGE: u32 = 100;
 /// What follows a run's name in the name of its copy of the client certificates.
 const CLIENT_TLS_SUFFIX: &str = "-buildkit-client";
-/// How often the records are swept for repositories of deleted `Build`s.
-const SWEEP: Duration = Duration::from_mins(10);
 /// How long a run's registry token outlives the Job's deadline.
 const TOKEN_MARGIN: Duration = Duration::from_mins(10);
 /// How long an upload token lasts.
@@ -166,8 +159,6 @@ struct Context {
     github: Arc<GitHub>,
     /// Held from a run's admission until its slot is recorded.
     admitting: Arc<tokio::sync::Mutex<decide::Turns>>,
-    /// Held while repositories are deleted, so a new `Build` of the name waits before it pushes.
-    clearing: tokio::sync::Mutex<()>,
     /// The `BuildRun`s the reconciler watches.
     runs: Store<BuildRun>,
 }
@@ -256,8 +247,6 @@ pub(crate) enum ControllerError {
     /// The registry's key, a Docker config or the registry itself refused.
     #[error(transparent)]
     Registry(#[from] registry::RegistryError),
-    #[error(transparent)]
-    Record(#[from] record::RecordError),
     /// The registry has a CA of its own that the controller has not read yet.
     #[error("the registry CA's Secret has not been read yet")]
     RegistryCaUnread,
@@ -368,7 +357,6 @@ pub(crate) async fn run(client: Client, settings: Settings) -> Result<(), Contro
     let context = Arc::new(Context {
         runs: store,
         admitting: Arc::default(),
-        clearing: tokio::sync::Mutex::new(()),
         github: Arc::clone(&github),
         recorder: Recorder::new(
             client.clone(),
@@ -409,7 +397,6 @@ pub(crate) async fn run(client: Client, settings: Settings) -> Result<(), Contro
                 tracing::warn!(error = %e, "build reconcile");
             }
         });
-    let janitor = janitor(Arc::clone(&context));
     let sweep = daemon::sweep_forever(
         client.clone(),
         daemon_settings,
@@ -433,7 +420,6 @@ pub(crate) async fn run(client: Client, settings: Settings) -> Result<(), Contro
     tokio::select! {
         ((), ()) = async { tokio::join!(builds, runs) } => {}
         () = sweep => {}
-        () = janitor => {}
         () = follow_ca => {}
         served = receive => served?,
     }
@@ -558,8 +544,10 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     let generation = build.metadata.generation;
     let builds: Api<Build> = Api::namespaced(ctx.client.clone(), &namespace);
     let runs_api: Api<BuildRun> = Api::namespaced(ctx.client.clone(), &namespace);
+    if build.metadata.deletion_timestamp.is_some() {
+        return remove(&ctx, &build).await;
+    }
     let at = now();
-    claim_repositories(&ctx, &build).await?;
     let mut status = build.status.clone().unwrap_or_default();
     let interval = decide::poll_interval(&build, ctx.settings.webhook.is_some());
     let (woken, wake_after) = match decide::wake(build.status.as_ref(), at) {
@@ -572,11 +560,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
 
     let builder = find_builder(&ctx, &build, &mut status, at).await?;
 
-    let mut runs = runs_api
-        .list(&ListParams::default().fields(&format!("spec.buildRef={name}")))
-        .await?
-        .items;
-    runs.retain(|run| decide::belongs_to(run, &build));
+    let mut runs = runs_of(&runs_api, &build).await?;
     // Runs are ordered by their creation times. The next one gets a later second than these.
     if decide::same_second(&runs, now()) {
         return Ok(Action::requeue(Duration::from_secs(1)));
@@ -596,30 +580,37 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     for old in decide::replaced(&build, &runs) {
         cancel_run(&ctx, &build, &old).await?;
     }
-    if let (Some(sha), Some(_)) = (&resolved, &builder) {
+    let next = if let (Some(sha), Some(_)) = (&resolved, &builder) {
         let found_by = if woken {
             Trigger::Webhook
         } else {
             Trigger::Poll
         };
-        let next = decide::next_run(&build, sha, &runs, found_by);
-        for cancel in &next.cancel {
-            cancel_run(&ctx, &build, cancel).await?;
-        }
-        if let Some(trigger) = next.create {
-            let run = create_run(
-                &runs_api,
-                &build,
-                sha,
-                status.source.git_ref.clone(),
-                trigger,
-                decide::previous_run(build.status.as_ref(), &runs),
-            )
-            .await?;
-            tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
-            if !runs.iter().any(|r| r.metadata.name == run.metadata.name) {
-                runs.push(run);
-            }
+        let Some(next) = next_run(&runs_api, &build, sha, &mut runs, found_by).await? else {
+            return Ok(Action::requeue(Duration::from_secs(1)));
+        };
+        next
+    } else {
+        decide::NextRun::default()
+    };
+    let has_runs = next.create.is_some() || !runs.is_empty() || status.last_run.is_some();
+    let build = hold_for_runs(&ctx, build, has_runs).await?;
+    for cancel in &next.cancel {
+        cancel_run(&ctx, &build, cancel).await?;
+    }
+    if let (Some(sha), Some(trigger)) = (&resolved, next.create) {
+        let run = create_run(
+            &runs_api,
+            &build,
+            sha,
+            status.source.git_ref.clone(),
+            trigger,
+            decide::previous_run(build.status.as_ref(), &runs),
+        )
+        .await?;
+        tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
+        if !runs.iter().any(|r| r.metadata.name == run.metadata.name) {
+            runs.push(run);
         }
     }
     let hash = decide::spec_hash(&build);
@@ -654,6 +645,35 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         notify_targets(&ctx, &build, run).await?;
     }
     Ok(Action::requeue(requeue))
+}
+
+/// The runs of `build`, whoever made them.
+async fn runs_of(api: &Api<BuildRun>, build: &Build) -> Result<Vec<BuildRun>, ControllerError> {
+    let selector = ListParams::default().fields(&format!("spec.buildRef={}", build.name_any()));
+    let mut runs = api.list(&selector).await?.items;
+    runs.retain(|run| decide::belongs_to(run, build));
+    Ok(runs)
+}
+
+/// [`decide::next_run`]. Before a run is made it reads `runs` again: a run that someone made while
+/// the controller asked the Git server counts too. `None` when the next run has to wait for a
+/// later second than those.
+async fn next_run(
+    api: &Api<BuildRun>,
+    build: &Build,
+    sha: &str,
+    runs: &mut Vec<BuildRun>,
+    found_by: Trigger,
+) -> Result<Option<decide::NextRun>, ControllerError> {
+    let next = decide::next_run(build, sha, runs, found_by);
+    if next.create.is_none() {
+        return Ok(Some(next));
+    }
+    *runs = runs_of(api, build).await?;
+    if decide::same_second(runs, now()) {
+        return Ok(None);
+    }
+    Ok(Some(decide::next_run(build, sha, runs, found_by)))
 }
 
 /// The commit the ref points at now.
@@ -778,7 +798,7 @@ async fn uploaded(
         }
     } else {
         let expires = at.checked_add(UPLOAD_TTL)?;
-        record_push(ctx, build, &repository, expires).await?;
+        hold(ctx, build, None).await?;
         let token = signer.token(
             &[(repository.as_str(), registry::Access::PUSH)],
             at,
@@ -1634,11 +1654,9 @@ async fn build_and_builder(
         |what: &str, name: &str| Refusal::new(Reason::InfraError, format!("no {what} `{name}`"));
     let builds: Api<Build> =
         Api::namespaced(ctx.client.clone(), &run.namespace().unwrap_or_default());
-    let Some(build) = builds
-        .get_opt(&run.spec.build_ref)
-        .await?
-        .filter(|build| decide::belongs_to(run, build))
-    else {
+    let Some(build) = builds.get_opt(&run.spec.build_ref).await?.filter(|build| {
+        decide::belongs_to(run, build) && build.metadata.deletion_timestamp.is_none()
+    }) else {
         return Ok(Err(missing("Build", &run.spec.build_ref)));
     };
     let builder = Api::<ClusterBuilder>::all(ctx.client.clone())
@@ -1741,6 +1759,22 @@ async fn admit(
     ) {
         return Ok(Err(full));
     }
+    if let Some(previous) = running_run(ctx, build, Some(&run.name_any())).await? {
+        return Ok(Err(Refusal::new(
+            Reason::PreviousRunRunning,
+            format!("waiting for the previous run {previous} to stop"),
+        )));
+    }
+    registry_auth(ctx, build, owned).await
+}
+
+/// A run of `build` other than `except` whose Job or Pod has not stopped.
+async fn running_run(
+    ctx: &Context,
+    build: &Build,
+    except: Option<&str>,
+) -> Result<Option<String>, ControllerError> {
+    let namespace = build.namespace().unwrap_or_default();
     let selector = ListParams::default().labels(&format!("{}={}", labels::BUILD, build.name_any()));
     let jobs = Api::<Job>::namespaced(ctx.client.clone(), &namespace)
         .list(&selector)
@@ -1748,13 +1782,7 @@ async fn admit(
     let pods = Api::<Pod>::namespaced(ctx.client.clone(), &namespace)
         .list(&selector)
         .await?;
-    if let Some(previous) = decide::previous_running(&jobs.items, &pods.items, &run.name_any()) {
-        return Ok(Err(Refusal::new(
-            Reason::PreviousRunRunning,
-            format!("waiting for the previous run {previous} to stop"),
-        )));
-    }
-    registry_auth(ctx, build, owned).await
+    Ok(decide::running_run(&jobs.items, &pods.items, except))
 }
 
 /// [`admit`], then the slot recorded in `status`, one run at a time: an admitted run holds its
@@ -2101,12 +2129,10 @@ async fn registry_auth(
         Err(e) => return Ok(Err(registry_missing(e.to_string()))),
     };
     let deadline = job_deadline(settings);
-    let at = now();
-    if let Some(image) = &owned.image {
-        let until = at.checked_add(deadline + TOKEN_MARGIN)?;
-        record_push(ctx, build, image, until).await?;
+    if owned.image.is_some() {
+        hold(ctx, build, None).await?;
     }
-    let token = signer.token(&grants, at, deadline + TOKEN_MARGIN);
+    let token = signer.token(&grants, now(), deadline + TOKEN_MARGIN);
     let config = registry::with_token(&base, &owned.host, &token)?;
     Ok(Ok(ByteString(config)))
 }
@@ -2175,29 +2201,6 @@ async fn push_credentials(
     Ok(registry::push_config(name, &secret).map_err(|e| registry_missing(e.to_string())))
 }
 
-/// For a `Build` the controller has not acted on yet, deletes what an earlier `Build` of the same
-/// name left in its repositories, before any token names them. Its first status write records
-/// that it is done. Until then the record of its own pushes, under its UID, keeps them.
-async fn claim_repositories(ctx: &Context, build: &Build) -> Result<(), ControllerError> {
-    let new = build
-        .status
-        .as_ref()
-        .and_then(|s| s.observed_generation)
-        .is_none();
-    if !new {
-        return Ok(());
-    }
-    let namespace = build.namespace().unwrap_or_default();
-    let uid = build
-        .metadata
-        .uid
-        .as_deref()
-        .ok_or(ControllerError::NoUid)?;
-    clear_repositories(ctx, &namespace, &build.name_any(), Some(uid))
-        .await
-        .map(drop)
-}
-
 /// The key that signs registry tokens, or what is missing.
 async fn signer(ctx: &Context) -> Result<Signer, registry::RegistryError> {
     let (namespace, name) = &ctx.settings.registry_token_key;
@@ -2240,171 +2243,109 @@ fn registry(ctx: &Context) -> Result<Registry, ControllerError> {
     ))
 }
 
-/// The records, in the controller's namespace.
-fn records(ctx: &Context) -> Api<ConfigMap> {
-    Api::namespaced(ctx.client.clone(), &ctx.settings.namespace)
-}
-
-/// Records that `repository` gets a token for `build` that pushes to it until `until`.
-async fn record_push(
+/// Keeps `build` from going before the controller has deleted its images. Every token that pushes
+/// to the default registry is made after this. Returns the `Build` when this changed it; with
+/// `version`, only if it is still at that `resourceVersion`.
+async fn hold(
     ctx: &Context,
     build: &Build,
-    repository: &str,
-    until: Timestamp,
-) -> Result<(), ControllerError> {
+    version: Option<String>,
+) -> Result<Option<Build>, ControllerError> {
+    if decide::is_held(build) {
+        return Ok(None);
+    }
     let namespace = build.namespace().unwrap_or_default();
-    let owner = record::Owner {
-        uid: build.metadata.uid.clone().ok_or(ControllerError::NoUid)?,
-        registry: decide::registry_host(&ctx.settings.default_registry).to_owned(),
-    };
-    record::add(
-        &records(ctx),
-        &namespace,
-        &build.name_any(),
-        &owner,
-        repository,
-        until,
-    )
-    .await?;
-    Ok(())
+    let builds = Api::<Build>::namespaced(ctx.client.clone(), &namespace);
+    let held = write::add_finalizer(&builds, build, FINALIZER, version).await?;
+    Ok(Some(held))
 }
 
-/// Deletes the repositories in the default registry that an earlier `Build` `namespace/name`
-/// pushed to, and says whether it did. `claimant` is the UID of the `Build` of that name now, or
-/// `None` when there is none; if the API server knows another one, nothing is deleted. The record
-/// goes once no token pushes to them any more. Until then it becomes the claimant's.
-async fn clear_repositories(
+/// [`hold`] for a `Build` that has runs or is about to get its first: a run that does it would
+/// change the version the `Build`'s status is written at, and an earlier version of the controller
+/// did not do it.
+async fn hold_for_runs(
     ctx: &Context,
-    namespace: &str,
-    name: &str,
-    claimant: Option<&str>,
-) -> Result<bool, ControllerError> {
-    let _clearing = ctx.clearing.lock().await;
-    let records = records(ctx);
-    let host = decide::registry_host(&ctx.settings.default_registry);
-    let Some((record, version)) = record::get(&records, namespace, name)
-        .await?
-        .filter(|(record, _)| record.left_by_another(claimant, host))
-    else {
-        return Ok(false);
-    };
-    let now_there = Api::<Build>::namespaced(ctx.client.clone(), namespace)
-        .get_metadata_opt(name)
-        .await?
-        .and_then(|b| b.metadata.uid);
-    if now_there.as_deref() != claimant {
-        return Ok(false);
+    build: Arc<Build>,
+    has_runs: bool,
+) -> Result<Arc<Build>, ControllerError> {
+    if !has_runs || !decide::pushes_to(&build, &ctx.settings.default_registry) {
+        return Ok(build);
     }
-    // A push token the registry still accepted when the pass started could add a tag it misses.
-    let started = now();
-    if !record.repositories.is_empty() {
-        let signer = signer(ctx).await?;
-        let grants: Vec<_> = record
-            .repositories
-            .iter()
-            .map(|r| (r.as_str(), registry::Access::DELETE))
-            .collect();
-        let token = signer.token(&grants, now(), DELETE_TTL);
-        let registry = registry(ctx)?;
-        for repository in &record.repositories {
-            registry.delete_repository(repository, &token).await?;
-        }
-    }
-    if decide::tokens_expired(record.tokens_until, started) {
-        record::remove(&records, namespace, name, &version).await?;
-    } else if let Some(uid) = claimant {
-        record::hand_over(&records, record, version, uid).await?;
-    }
-    Ok(true)
+    let held = hold(ctx, &build, build.resource_version()).await?;
+    Ok(held.map_or(build, Arc::new))
 }
 
-/// Clears the repositories of a `Build` unless one of that name exists again.
-async fn clear_if_gone(ctx: &Context, namespace: &str, name: &str) -> Result<(), ControllerError> {
-    if clear_repositories(ctx, namespace, name, None).await? {
-        tracing::info!(
-            namespace,
-            build = name,
-            "deleted the repositories of a deleted Build"
+/// A deleted `Build`: stops its builds, deletes its images, then lets Kubernetes remove it.
+async fn remove(ctx: &Context, build: &Build) -> Result<Action, ControllerError> {
+    let namespace = build.namespace().unwrap_or_default();
+    let name = build.name_any();
+    let builds = Api::<Build>::namespaced(ctx.client.clone(), &namespace);
+    // The cache can be behind. The images of a later `Build` of this name stay.
+    let Some(build) = builds
+        .get_opt(&name)
+        .await?
+        .filter(|now| now.uid() == build.uid() && decide::is_held(now))
+    else {
+        return Ok(Action::await_change());
+    };
+    if !stop_runs(ctx, &build).await? {
+        return Ok(Action::requeue(STOP_POLL));
+    }
+    if let Err(error) = delete_images(ctx, &namespace, &name).await {
+        let mut status = build.status.clone().unwrap_or_default();
+        // Owned by the receiver's field manager.
+        status.source.webhook_time = None;
+        decide::set_condition(
+            &mut status.conditions,
+            ConditionType::Ready,
+            ConditionStatus::False,
+            ConditionReason::ImagesNotDeleted,
+            &format!(
+                "the Build stays until its images are deleted: {}",
+                error_chain(&error)
+            ),
+            now(),
+            build.metadata.generation,
         );
+        apply_status(&builds, &build, &status).await?;
+        return Err(error);
+    }
+    write::remove_finalizer(&builds, &build, FINALIZER).await?;
+    tracing::info!(
+        namespace,
+        build = name,
+        "deleted the images of a deleted Build"
+    );
+    Ok(Action::await_change())
+}
+
+/// Deletes the runs of `build`, and Kubernetes their Jobs. Says whether everything has stopped, so
+/// no build pushes any more.
+async fn stop_runs(ctx: &Context, build: &Build) -> Result<bool, ControllerError> {
+    let namespace = build.namespace().unwrap_or_default();
+    let api = Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace);
+    let runs = runs_of(&api, build).await?;
+    for run in &runs {
+        api.delete(&run.name_any(), &DeleteParams::background())
+            .await
+            .map(drop)
+            .or_else(not_found)?;
+    }
+    Ok(runs.is_empty() && running_run(ctx, build, None).await?.is_none())
+}
+
+/// Deletes every image in the archive and image repositories of the `Build` `namespace/name`.
+async fn delete_images(ctx: &Context, namespace: &str, name: &str) -> Result<(), ControllerError> {
+    let repositories = decide::repositories(&ctx.settings.default_registry, namespace, name);
+    let grants = repositories
+        .each_ref()
+        .map(|repository| (repository.as_str(), registry::Access::DELETE));
+    let token = signer(ctx).await?.token(&grants, now(), DELETE_TTL);
+    let registry = registry(ctx)?;
+    for repository in &repositories {
+        registry.delete_repository(repository, &token).await?;
     }
     Ok(())
-}
-
-/// Every `Build`, as namespace and name.
-async fn all_builds(
-    client: &Client,
-) -> Result<std::collections::HashSet<(String, String)>, ControllerError> {
-    let api = Api::<Build>::all(client.clone());
-    let mut params = ListParams::default().limit(PAGE);
-    let mut all = std::collections::HashSet::new();
-    loop {
-        let page = api.list_metadata(&params).await?;
-        all.extend(
-            page.items
-                .into_iter()
-                .map(|b| (b.namespace().unwrap_or_default(), b.name_any())),
-        );
-        match page.metadata.continue_ {
-            Some(next) if !next.is_empty() => params = params.continue_token(&next),
-            _ => return Ok(all),
-        }
-    }
-}
-
-/// Deletes the recorded repositories of every `Build` that no longer exists.
-async fn sweep_registry(ctx: &Context) -> Result<(), ControllerError> {
-    let records = record::list(&records(ctx), PAGE).await?;
-    let builds = all_builds(&ctx.client).await?;
-    let mut result = Ok(());
-    for record in records {
-        if !builds.contains(&(record.namespace.clone(), record.name.clone()))
-            && let Err(error) = clear_if_gone(ctx, &record.namespace, &record.name).await
-        {
-            tracing::warn!(%error, namespace = %record.namespace, build = %record.name, "deleting repositories");
-            result = Err(error);
-        }
-    }
-    result
-}
-
-/// Deletes the repositories of deleted `Build`s: on each delete event, and by a sweep at start and
-/// every [`SWEEP`], which also catches events missed while the controller was down. A failed
-/// sweep, such as one a network policy refuses while it does not yet admit a new Pod, tries again
-/// after [`SWEEP_RETRY`].
-async fn janitor(ctx: Arc<Context>) {
-    let events = watcher(
-        Api::<Build>::all(ctx.client.clone()),
-        watcher::Config::default(),
-    )
-    .default_backoff();
-    let mut events = std::pin::pin!(events);
-    let mut next_sweep = tokio::time::Instant::now();
-    loop {
-        tokio::select! {
-            event = events.next() => match event {
-                Some(Ok(watcher::Event::Delete(build))) => {
-                    let namespace = build.namespace().unwrap_or_default();
-                    let name = build.name_any();
-                    if let Err(error) = clear_if_gone(&ctx, &namespace, &name).await {
-                        tracing::warn!(%error, namespace, build = name, "deleting repositories; the sweep tries again");
-                    }
-                }
-                Some(Err(error)) => tracing::warn!(%error, "watching Builds for deletion"),
-                None => return,
-                Some(Ok(_)) => {}
-            },
-            () = tokio::time::sleep_until(next_sweep) => {
-                let wait = match sweep_registry(&ctx).await {
-                    Ok(()) => SWEEP,
-                    Err(error) => {
-                        tracing::warn!(%error, "sweeping the registry; trying again soon");
-                        SWEEP_RETRY
-                    }
-                };
-                next_sweep = tokio::time::Instant::now() + wait;
-            }
-        }
-    }
 }
 
 /// The run's installation token, as a `kubernetes.io/basic-auth` Secret owned by the `BuildRun`,

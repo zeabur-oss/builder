@@ -25,20 +25,34 @@ printf '{"auths":{"zot.zot.svc:5000":{"registrytoken":"%s"}}}' "$TOKEN" > auth.j
 oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./file
 ```
 
-即使路徑是 `<namespace>/<name>` 格式，控制器也不會刪除這些映像檔。控制器只會刪除為 Build 記錄的倉庫，詳見下方說明。如果控制器之後為某個 Build 記錄了同一個倉庫，即使該 Build 從未成功推送映像檔，刪除它時也會一併刪除你推送的 tag。
+控制器不會刪除這些映像檔，除非路徑和某個推送到這個 registry 的 Build 相同。刪除那個 Build 時，也會一併刪除你推送的 tag。
 
 ## 清理映像檔與來源
 
-不論單獨刪除 Build，或連同 Namespace 一起刪除，控制器都會刪除下列倉庫及其所有 tag：
+不論單獨刪除 Build，或連同 Namespace 一起刪除，控制器都會先停止它的建置，再刪除下列倉庫和所有 tag，最後 Build 才會消失。
 
 - `<namespace>/<build>/source`
 - `<namespace>/<build>`
 
-控制器只會刪除為這個 Build 記錄的倉庫，即使從未成功推送也一樣。發出能推送到某個倉庫的權杖前，控制器會先把倉庫記在自己 Namespace 的 ConfigMap 裡，每個 Build 一個。沒有紀錄的倉庫會留著，即使路徑相符也一樣。
+在這之前，finalizer `builder.zeabur.com/images` 會讓 Build 留著。控制器在第一次發出能推送的權杖前加上它。從未拿到這種權杖的 Build 會立刻刪除，registry 裡的映像檔也都會留著。其他 registry 裡的映像檔會留著。
 
-紀錄裡還有 Build 的 UID 和 registry 的位址。同名的新 Build 會刪除前一個 Build 留下的映像檔，並保留自己的。更換預設 registry 後，控制器不會再刪除舊 registry 裡的映像檔。
+### Build 一直停在刪除中
 
-控制器會處理刪除事件，也會在啟動時及每 10 分鐘檢查這些紀錄，清理先前遺漏的資料。如果某個 Build 清理失敗，控制器會繼續清理其他 Build，這輪結束後等 15 秒再掃描一次。移除映像檔可能需要超過一個掃描週期。
+registry 沒有回應時，Build 會留著，控制器每 30 秒重試一次。這時 `Ready` condition 的 reason 是 `ImagesNotDeleted`，message 會寫出失敗原因：
+
+```sh
+kubectl -n team-a get build api -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+```
+
+如果 registry 或控制器不會再恢復，就移除 finalizer。Build 會刪除，映像檔則留在 registry 裡：
+
+```sh
+kubectl -n team-a patch build api --type merge -p '{"metadata":{"finalizers":null}}'
+```
+
+解除安裝 Zeabur Builder 前，先刪除不再需要的 Build。解除安裝後，帶有這個 finalizer 的 Build 要由你移除 finalizer 才能刪除。
+
+### 自行刪除映像檔
 
 管理員可以從控制器 Pod 取得刪除用的權杖。
 
@@ -106,16 +120,7 @@ Helm chart 會在金鑰所在的 Namespace 新增 Role，只授予該 Secret 的
 
 控制器使用既有的 Secret 權限寫入 `<run>-upload` Secret。
 
-紀錄是控制器 Namespace 中帶有 `builder.zeabur.com/repositories: "true"` 標籤的 ConfigMap。Build 刪除後，紀錄會留到它的權杖都過期為止。
-
-v0.3.10 以前的紀錄沒有 UID，控制器不會依這些紀錄刪除任何映像檔。Build 下次推送時，紀錄就會補上 UID。用這個指令列出紀錄和 UID：
-
-```sh
-kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true \
-  -o custom-columns=RECORD:.metadata.name,NAMESPACE:.data.namespace,BUILD:.data.name,UID:.data.uid
-```
-
 ## 已知限制
 
-- **刪除 Build 不會撤銷權杖**。權杖在到期前仍然有效。持有 run 權杖的人可以在清理後再次推送映像檔，如果沒有更換 registry，且該 Namespace 裡沒有同名的 Build，控制器會在後續掃描成功時刪除這些映像檔。
+- **刪除 Build 不會撤銷權杖**。權杖到期前仍然有效：上傳權杖是 15 分鐘，run 權杖在預設的 Job 執行期限下是 70 分鐘。Build 刪除後才用這些權杖推送的映像檔會留在 registry 裡，之後建立同名的 Build 再刪除，才會一起清掉。
 - **權杖綁定倉庫名稱，不綁定 Namespace UID**。刪除 Namespace 後，如果有人建立同名 Namespace，舊 run 權杖到期前，還是能推送到新 Namespace 的倉庫。使用預設 Job 執行期限時，run 權杖的有效期限為 70 分鐘（60 分鐘加上 10 分鐘）。還要預留 1 分鐘的時鐘誤差。刪除 Namespace 後，請等超過 71 分鐘再把名稱交給其他團隊。

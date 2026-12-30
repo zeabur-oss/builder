@@ -786,17 +786,17 @@ fn a_run_waits_for_the_previous_one_to_stop() {
         ..PodStatus::default()
     });
     assert_eq!(
-        previous_running(&[old_job.clone()], &[], "api-b").as_deref(),
+        running_run(&[old_job.clone()], &[], Some("api-b")).as_deref(),
         Some("api-a")
     );
     assert_eq!(
-        previous_running(&[], &[old_pod], "api-b").as_deref(),
+        running_run(&[], &[old_pod], Some("api-b")).as_deref(),
         Some("api-a"),
         "the Job is gone but its Pod is not"
     );
-    assert_eq!(previous_running(&[old_job], &[], "api-a"), None);
+    assert_eq!(running_run(&[old_job], &[], Some("api-a")), None);
     assert_eq!(
-        previous_running(&[finished_job], &[done_pod], "api-b"),
+        running_run(&[finished_job], &[done_pod], Some("api-b")),
         None
     );
 }
@@ -1914,15 +1914,6 @@ fn a_deleted_run_is_not_created_again() {
         next_run(&build, A, &[], Trigger::Poll).create,
         Some(Trigger::Poll)
     );
-}
-
-#[test]
-fn tokens_count_as_expired_once_the_registry_clock_has_passed_them_too() {
-    let until: Timestamp = "2026-11-01T10:20:00Z".parse().unwrap();
-    let at = |t: &str| t.parse::<Timestamp>().unwrap();
-    assert!(!tokens_expired(until, at("2026-11-01T10:20:30Z")));
-    assert!(!tokens_expired(until, at("2026-11-01T10:21:00Z")));
-    assert!(tokens_expired(until, at("2026-11-01T10:21:01Z")));
 }
 
 #[test]

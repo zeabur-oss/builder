@@ -10,7 +10,6 @@ mod github;
 mod github_app;
 mod notify;
 mod output;
-mod record;
 mod registry;
 mod registry_ca;
 mod remote;

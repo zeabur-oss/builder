@@ -178,8 +178,13 @@ for resource in secrets jobs; do
     exit 1
   fi
 done
+own=$(role "$plain" Role zeabur-builder)
+if [[ $(verbs "$own" configmaps) != get ]]; then
+  echo "own role: configmaps verbs are $(verbs "$own" configmaps), not get" >&2
+  exit 1
+fi
 for resource in builds clusterbuilders; do
-  want=$([[ $resource == builds ]] && echo get,list,watch || echo get)
+  want=$([[ $resource == builds ]] && echo get,list,patch,watch || echo get)
   if [[ $(verbs "$shared" "$resource") != "$want" ]]; then
     echo "cluster role: $resource verbs are $(verbs "$shared" "$resource"), not $want" >&2
     exit 1

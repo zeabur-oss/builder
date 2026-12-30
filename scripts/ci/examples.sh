@@ -39,9 +39,6 @@ kubectl() {
       cat >/dev/null
       echo "digest=$digest"
       ;;
-    *'get configmap '*)
-      printf '%s\n' '{"items":[{"data":{"namespace":"team-a","name":"app","repositories":"team-a/app\nteam-a/app/source"}}]}'
-      ;;
     *'exec -i registry-check '*)
       case "${!#}" in
         team-a/app|team-a/app/source)

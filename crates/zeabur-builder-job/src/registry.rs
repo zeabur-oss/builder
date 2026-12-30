@@ -1274,15 +1274,14 @@ mod tests {
         let blob = b"the archive".to_vec();
         let manifest = manifest(&blob);
         let digest = sha256(&manifest);
-        let addr = std::net::TcpListener::bind("127.0.0.1:0")
-            .unwrap()
-            .local_addr()
-            .unwrap();
+        // Holds the port, so no other test gets it, and refuses connections until it listens.
+        let socket = tokio::net::TcpSocket::new_v4().unwrap();
+        socket.bind(([127, 0, 0, 1], 0).into()).unwrap();
+        let addr = socket.local_addr().unwrap();
         let late = blob.clone();
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(2)).await;
-            let listener = tokio::net::TcpListener::bind(addr).await.unwrap();
-            serve_on(listener, manifest, late);
+            serve_on(socket.listen(16).unwrap(), manifest, late);
         });
         let to = scratch("late");
         pull(addr, &digest, &to).await.unwrap();

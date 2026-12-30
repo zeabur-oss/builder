@@ -25,20 +25,34 @@ printf '{"auths":{"zot.zot.svc:5000":{"registrytoken":"%s"}}}' "$TOKEN" > auth.j
 oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./file
 ```
 
-The controller doesn't delete these images, even when the path has the `<namespace>/<name>` format. It deletes only repositories recorded for a Build, as described below. If the controller later records the same repository for a Build, deleting that Build also deletes your tags, even if the Build never successfully pushes an image.
+The controller doesn't delete these images, unless the path is the one of a Build that pushes to this registry. Deleting that Build deletes your tags too.
 
 ## Clean up images and sources
 
-When you delete a Build, either on its own or along with its Namespace, the controller deletes the following repositories and all their tags:
+When you delete a Build, either on its own or along with its Namespace, the controller first stops its running builds and deletes these repositories with all their tags. Only then is the Build gone.
 
 - `<namespace>/<build>/source`
 - `<namespace>/<build>`
 
-The controller deletes only repositories recorded for that Build, even if no push succeeded. Before it issues a token that pushes to a repository, it records the repository in a ConfigMap in its own Namespace, one per Build. A repository without a record stays, even if its path matches.
+The finalizer `builder.zeabur.com/images` holds the Build until then. The controller adds it before it issues the first token that can push. A Build that never got one is deleted at once, and nothing is deleted from the registry. Images in other registries stay.
 
-The record also names the Build's UID and the registry. A new Build of the same name deletes what the earlier Build left, and keeps its own images. After you change the default registry, the controller no longer deletes images in the old one.
+### When a Build stays in deletion
 
-The controller handles deletion events. It also checks its records at startup and every 10 minutes to catch missed cleanup. If cleanup fails for one Build, the controller continues with the other Builds and retries the sweep after 15 seconds. Removing images can take more than one scan cycle.
+While the registry does not answer, the Build stays and the controller tries again every 30 seconds. The `Ready` condition has the reason `ImagesNotDeleted`, and its message says what failed:
+
+```sh
+kubectl -n team-a get build api -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+```
+
+If the registry or the controller is not coming back, remove the finalizer. The Build is then deleted, and its images stay in the registry:
+
+```sh
+kubectl -n team-a patch build api --type merge -p '{"metadata":{"finalizers":null}}'
+```
+
+Before you uninstall Zeabur Builder, delete the Builds you no longer need. Afterwards, you have to remove the finalizer yourself to delete a Build.
+
+### Delete images yourself
 
 Admins can get a deletion token from the controller Pod.
 
@@ -106,16 +120,7 @@ The Helm chart adds a Role in the Namespace that holds the key. The Role grants 
 
 The controller uses its existing Secret permissions to write the `<run>-upload` Secret.
 
-The records are ConfigMaps in the controller's Namespace with the label `builder.zeabur.com/repositories: "true"`. A record stays after its Build is deleted until the Build's tokens expire.
-
-Records from v0.3.10 and earlier have no UID, and the controller deletes nothing based on them. A record gets its UID the next time the Build pushes. To list the records and their UIDs:
-
-```sh
-kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true \
-  -o custom-columns=RECORD:.metadata.name,NAMESPACE:.data.namespace,BUILD:.data.name,UID:.data.uid
-```
-
 ## Known limitations
 
-- **Deleting a Build doesn't revoke its tokens.** Tokens remain valid until they expire. A run token can push images again after cleanup. A later successful scan removes those images if the registry is unchanged and no Build with the same name exists in that Namespace.
+- **Deleting a Build doesn't revoke its tokens.** They work until they expire: an upload token for 15 minutes, a run token for 70 minutes with the default Job deadline. An image pushed with one after the Build is gone stays in the registry until a Build of the same name is deleted.
 - **Tokens bind to repository names, not Namespace UIDs.** After you delete a Namespace, if someone creates a Namespace with the same name, the old Namespace's run tokens can still push to the new Namespace's repositories until the tokens expire. With the default Job execution deadline, a run token lasts 70 minutes (60 minutes plus 10 minutes). Allow another minute for clock skew. Wait more than 71 minutes after deletion before giving the Namespace name to another team.
