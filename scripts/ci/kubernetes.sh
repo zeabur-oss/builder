@@ -2,7 +2,7 @@
 # The chart from this checkout on k3s, with the images built here: a Dockerfile build in two
 # namespaces and a Railpack build, the ClusterBuilders' status, the two failures the samples make
 # on purpose, the isolation between the namespaces and the admission policy, an uploaded archive,
-# a rotation of the registry's CA and a build that moves to a second node, after the controller's
+# a rotation of the registry's CA and a build that leaves its cache for a second node, after the controller's
 # tests that need a kube-apiserver. It creates the k3d cluster `zeabur-builder` with a k3d registry, pushes the images there and deletes the cluster when it ends;
 # set ZEABUR_CI_KEEP=1 to keep it.
 # K3S_IMAGE picks the k3s release. K3D_REGISTRY_CONFIG passes a registries.yaml to k3d, such as
@@ -145,6 +145,13 @@ cluster_failure_context() {
   network_context 2>&1 | tee "$artifacts/network.txt"
 }
 
+example_moves() {
+  local move
+  for move in "${moves[@]}"; do
+    ./scripts/example-move.sh k3d-zeabur-builder "$move" || return 1
+  done
+}
+
 # A Build in a namespace that has no RoleBinding of the controller's namespace role fails, and its
 # status says so and names the binding to create.
 unbound_namespace() {
@@ -208,9 +215,9 @@ EOF
 
 tag="${ZEABUR_CI_IMAGE_TAG:-ci}"
 rbac="${ZEABUR_CI_RBAC:-clusterWide}"
-# Each takes about five minutes, so the two runs of CI share them.
-move=full
-[[ $rbac != namespaced ]] || move=label
+# Each takes about four minutes, so the two runs of CI share them.
+moves=(both-full)
+[[ $rbac != namespaced ]] || moves=(one-full label)
 start_cluster
 # The controller's tests that need a real kube-apiserver.
 cargo nextest run -p zeabur-builder --locked --run-ignored only --no-tests=fail
@@ -234,7 +241,7 @@ if ! {
     ./scripts/example-archive.sh k3d-zeabur-builder &&
     ./scripts/example-registry-ca.sh k3d-zeabur-builder &&
     ./scripts/example-cache-size.sh k3d-zeabur-builder &&
-    ./scripts/example-move.sh k3d-zeabur-builder "$move" &&
+    example_moves &&
     { [[ $rbac != namespaced ]] || unbound_namespace; }
 }; then
   cluster_failure_context

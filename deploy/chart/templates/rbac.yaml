@@ -117,7 +117,7 @@ rules:
   - apiGroups: [""]
     resources: [services]
     verbs: [get, create, patch]
-  # The node for which the volume of a build cache was made.
+  # Whether a build cache has a volume.
   - apiGroups: [""]
     resources: [persistentvolumeclaims]
     verbs: [get]

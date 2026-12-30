@@ -35,7 +35,6 @@ const DAEMONS: &str = "builder-system";
 const NAMESPACE: &str = "team-a";
 const NAME: &str = "buildkitd-team-a";
 const POD: &str = "buildkitd-team-a-0";
-const ROOM: &str = "buildkit-room-96c2886c51d1dfb4";
 
 /// One request the fake API server answered.
 #[derive(Debug, Clone)]
@@ -65,7 +64,6 @@ impl Object {
             "services" => Self::Service(Box::new(serde_json::from_slice(body).ok()?)),
             "networkpolicies" => Self::NetworkPolicy(Box::new(serde_json::from_slice(body).ok()?)),
             "secrets" => Self::Secret(Box::new(serde_json::from_slice(body).ok()?)),
-            "pods" => Self::Pod(Box::new(serde_json::from_slice(body).ok()?)),
             _ => return None,
         })
     }
@@ -108,8 +106,6 @@ struct Cluster {
     apply: Option<(u16, &'static str, &'static str)>,
     /// Another wake scales the `StatefulSet` up just before the next delete reaches it.
     scale_up_before_delete: bool,
-    /// The daemon's Pod gets a node right after the Pod that looks for room is read.
-    daemon_gets_a_node: bool,
     /// The Warning events a list of events returns.
     warnings: Vec<Event>,
     /// The lock a new admission must take.
@@ -182,7 +178,6 @@ impl Cluster {
         &mut self,
         method: &Method,
         path: &str,
-        query: &str,
         body: &[u8],
     ) -> Option<(u16, Vec<u8>)> {
         fn list<K: k8s_openapi::ListableResource + Default + Serialize>(items: Vec<K>) -> Vec<u8> {
@@ -234,12 +229,7 @@ impl Cluster {
             }
             ("GET", "statefulsets") => {
                 let sets = self.objects.values().filter_map(|o| match o {
-                    Object::StatefulSet(set) => {
-                        let app = &set.labels()["app.kubernetes.io/name"];
-                        query
-                            .contains(&format!("name%3D{app}"))
-                            .then(|| set.as_ref().clone())
-                    }
+                    Object::StatefulSet(set) => Some(set.as_ref().clone()),
                     Object::Namespace(_)
                     | Object::Service(_)
                     | Object::NetworkPolicy(_)
@@ -266,18 +256,11 @@ impl Cluster {
         let object =
             || Object::parse(resource, body).ok_or_else(|| status(400, "BadRequest", "unreadable"));
         match (method.as_str(), key) {
-            ("GET", Some(key)) => {
-                let found = self.objects.get(&key).cloned();
-                if key == format!("pods/{ROOM}-0") && std::mem::take(&mut self.daemon_gets_a_node) {
-                    self.put(
-                        &format!("pods/{POD}"),
-                        Object::Pod(Box::new(scheduled_pod())),
-                    );
-                }
-                found
-                    .map(|object| (200, object))
-                    .ok_or_else(|| status(404, "NotFound", "not found"))
-            }
+            ("GET", Some(key)) => self
+                .objects
+                .get(&key)
+                .map(|object| (200, object.clone()))
+                .ok_or_else(|| status(404, "NotFound", "not found")),
             ("PATCH", Some(key)) => self.apply(&key, object()?),
             ("POST", None) => {
                 let object = object()?;
@@ -370,7 +353,6 @@ fn client(cluster: &Shared) -> Client {
         async move {
             let method = request.method().clone();
             let path = request.uri().path().to_owned();
-            let query = request.uri().query().unwrap_or_default().to_owned();
             let body = request.into_body().collect().await.unwrap().to_bytes();
             let answer = {
                 let mut cluster = lock(&cluster);
@@ -378,7 +360,7 @@ fn client(cluster: &Shared) -> Client {
                     method: method.clone(),
                     body: body.clone(),
                 });
-                if let Some((code, answer)) = cluster.list_or_scale(&method, &path, &query, &body) {
+                if let Some((code, answer)) = cluster.list_or_scale(&method, &path, &body) {
                     let response = Response::builder()
                         .status(code)
                         .header("content-type", "application/json")
@@ -483,14 +465,7 @@ fn writes(cluster: &Shared) -> Vec<Call> {
 }
 
 async fn wake_namespace(cluster: &Shared) -> Result<Wake, kube::Error> {
-    Box::pin(super::wake(
-        &client(cluster),
-        &settings(),
-        NAMESPACE,
-        &limits(),
-        None,
-    ))
-    .await
+    super::wake(&client(cluster), &settings(), NAMESPACE, &limits(), None).await
 }
 
 #[tokio::test]
@@ -1087,19 +1062,10 @@ async fn the_reported_memory_limit_matches_the_worker_after_clamping() {
     assert_eq!(actual["cpu"].0, "1500m");
 }
 
-fn scheduled_pod() -> Pod {
-    serde_json::from_value(serde_json::json!({
-        "metadata": {"name": POD},
-        "spec": {"nodeName": "a", "containers": []},
-        "status": {"conditions": [{"type": "PodScheduled", "status": "True"}]},
-    }))
-    .unwrap()
-}
-
 /// The namespace's daemon, which the scheduler has found no node for since `minutes` ago, and its
-/// cache on a volume made for the node `cache_node`.
-async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>) -> Shared {
-    let cluster = daemon_at(1, false).await;
+/// cache claim in `phase`.
+async fn daemon_without_a_node(minutes: i64, phase: &str, changed: bool) -> Shared {
+    let cluster = daemon_at(1, changed).await;
     let since = Timestamp::now() - SignedDuration::from_mins(minutes);
     let pod = serde_json::from_value(serde_json::json!({
         "metadata": {"name": POD},
@@ -1110,11 +1076,8 @@ async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>) -> Shared
     }))
     .unwrap();
     let claim = serde_json::from_value(serde_json::json!({
-        "metadata": {
-            "name": format!("cache-{POD}"),
-            "annotations": cache_node.map(|node| BTreeMap::from([(super::SELECTED_NODE, node)])),
-        },
-        "spec": {"volumeName": "pvc-1"},
+        "metadata": {"name": format!("cache-{POD}")},
+        "status": {"phase": phase},
     }))
     .unwrap();
     let mut locked = lock(&cluster);
@@ -1127,162 +1090,50 @@ async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>) -> Shared
     cluster
 }
 
-fn room_key() -> String {
-    format!("statefulsets/{ROOM}")
-}
+#[tokio::test]
+async fn a_daemon_lets_go_of_a_cache_that_finds_no_node() {
+    let cluster = daemon_without_a_node(3, "Bound", false).await;
 
-/// The scheduler finds the node `b` for the Pod that looks for room.
-fn find_room(cluster: &Shared) {
-    let uid = lock(cluster)
-        .uid(&room_key())
-        .expect("something looks for room");
-    let pod = serde_json::from_value(serde_json::json!({
-        "metadata": {"name": format!("{ROOM}-0"), "ownerReferences": [{
-            "apiVersion": "apps/v1", "kind": "StatefulSet", "name": ROOM, "uid": uid,
-            "controller": true,
-        }]},
-        "spec": {"nodeName": "b", "containers": []},
-    }))
-    .unwrap();
-    lock(cluster).put(&format!("pods/{ROOM}-0"), Object::Pod(Box::new(pod)));
-}
+    let woken = wake_namespace(&cluster).await;
+    assert!(matches!(woken, Ok(Wake::CacheDropped(_))), "{woken:?}");
+    let woken = wake_namespace(&cluster).await;
+    assert!(matches!(woken, Ok(Wake::Starting(_))), "{woken:?}");
 
-fn is_deleted(cluster: &Shared, key: &str) -> bool {
-    object(cluster, key).meta().deletion_timestamp.is_some()
+    assert_eq!(deletes(&cluster).len(), 1, "no second delete");
 }
 
 #[tokio::test]
-async fn a_daemon_moves_without_its_cache_once_another_node_has_room() {
-    let cluster = daemon_without_a_node(3, Some("a")).await;
-    for _ in 0..2 {
-        let waiting = wake_namespace(&cluster).await;
-        assert!(matches!(waiting, Ok(Wake::Short { .. })), "{waiting:?}");
+async fn a_daemon_keeps_its_cache_while_that_may_not_be_what_holds_it_up() {
+    for (minutes, phase) in [(1, "Bound"), (3, "Pending")] {
+        let cluster = daemon_without_a_node(minutes, phase, false).await;
+        let woken = wake_namespace(&cluster).await;
+        assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
         assert!(deletes(&cluster).is_empty());
     }
-    let Object::StatefulSet(room) = object(&cluster, &room_key()) else {
-        panic!("{} is not a StatefulSet", room_key());
-    };
-    let affinity = room.spec.unwrap().template.spec.unwrap().affinity.unwrap();
-    assert_eq!(
-        serde_json::to_value(affinity).unwrap(),
-        serde_json::json!({"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
-            "nodeSelectorTerms": [{"matchFields": [
-                {"key": "metadata.name", "operator": "NotIn", "values": ["a"]},
-            ]}],
-        }}})
-    );
-
-    find_room(&cluster);
-    let moved = wake_namespace(&cluster).await;
-
-    assert!(
-        matches!(&moved, Ok(Wake::Moved(m)) if m.contains("moves to b")),
-        "{moved:?}"
-    );
-    assert!(is_deleted(&cluster, &set_key()));
-    assert!(is_deleted(&cluster, &room_key()));
 }
 
+/// A build gets a Job only once its daemon is ready, and that changes the `StatefulSet`.
 #[tokio::test]
-async fn a_daemon_that_its_cache_does_not_hold_up_looks_for_no_room() {
-    for (minutes, cache_node) in [
-        // It has just started to wait.
-        (1, Some("a")),
-        // The volume was not made for a node.
-        (3, None),
-    ] {
-        let cluster = daemon_without_a_node(minutes, cache_node).await;
-        let woken = wake_namespace(&cluster).await;
-        assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
-        assert_eq!(lock(&cluster).uid(&room_key()), None);
-    }
-    // It has no claim yet.
-    let cluster = daemon_without_a_node(3, Some("a")).await;
-    lock(&cluster).collect(&format!("persistentvolumeclaims/cache-{POD}"));
+async fn a_daemon_that_got_ready_for_a_build_keeps_its_cache() {
+    let cluster = daemon_without_a_node(3, "Bound", false).await;
+    lock(&cluster).scale_up_before_delete = true;
+
     let woken = wake_namespace(&cluster).await;
+
     assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
-    assert_eq!(lock(&cluster).uid(&room_key()), None);
-}
-
-#[tokio::test]
-async fn the_cache_stays_when_something_changed_since_the_first_look() {
-    let changes: [fn(&mut Cluster); 3] = [
-        |cluster| cluster.daemon_gets_a_node = true,
-        |cluster| cluster.scale_up_before_delete = true,
-        |cluster| {
-            let mut run: BuildRun = serde_json::from_value(serde_json::json!({
-                "apiVersion": "builder.zeabur.com/v1alpha1",
-                "kind": "BuildRun",
-                "metadata": {"name": "api-x7k2p", "namespace": NAMESPACE},
-                "spec": {"buildRef": "api"},
-            }))
-            .unwrap();
-            run.status = Some(BuildRunStatus {
-                phase: Some(Phase::Building),
-                job_ref: Some("api-x7k2p".to_owned()),
-                ..BuildRunStatus::default()
-            });
-            cluster.runs = vec![run];
-        },
-    ];
-    for change in changes {
-        let cluster = daemon_without_a_node(3, Some("a")).await;
-        wake_namespace(&cluster).await.unwrap();
-        find_room(&cluster);
-        change(&mut lock(&cluster));
-
-        let woken = wake_namespace(&cluster).await;
-
-        assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
-        assert!(!is_deleted(&cluster, &set_key()));
-    }
+    let set = stored_set(&cluster);
+    assert_eq!(set.metadata.deletion_timestamp, None);
 }
 
 #[tokio::test]
 async fn a_daemon_without_a_node_takes_new_settings_at_once() {
-    let cluster = daemon_at(1, true).await;
-    let waiting = daemon_without_a_node(0, Some("a")).await;
-    let pod = object(&waiting, &format!("pods/{POD}"));
-    lock(&cluster).put(&format!("pods/{POD}"), pod);
+    let cluster = daemon_without_a_node(0, "Bound", true).await;
 
     let woken = wake_namespace(&cluster).await;
 
-    assert!(matches!(woken, Ok(Wake::Starting(_))), "{woken:?}");
-    assert!(is_deleted(&cluster, &set_key()));
-}
-
-#[tokio::test]
-async fn the_sweep_gives_the_room_back_when_no_run_waits_for_it() {
-    let cluster = daemon_without_a_node(3, Some("a")).await;
-    wake_namespace(&cluster).await.unwrap();
-    let (cache, mut writer) = kube::runtime::reflector::store();
-    for (reason, given_back) in [
-        (Reason::InsufficientResources, false),
-        (Reason::BuildkitdStarting, true),
-    ] {
-        let mut run: BuildRun = serde_json::from_value(serde_json::json!({
-            "apiVersion": "builder.zeabur.com/v1alpha1",
-            "kind": "BuildRun",
-            "metadata": {"name": "api-x7k2p", "namespace": NAMESPACE},
-            "spec": {"buildRef": "api"},
-        }))
-        .unwrap();
-        run.status = Some(BuildRunStatus {
-            phase: Some(Phase::Pending),
-            reason: Some(reason),
-            buildkitd_instance: Some(POD.to_owned()),
-            ..BuildRunStatus::default()
-        });
-        writer.apply_watcher_event(&kube::runtime::watcher::Event::Apply(run));
-        super::sweep(
-            &client(&cluster),
-            &settings(),
-            &cache,
-            &tokio::sync::Mutex::default(),
-        )
-        .await
-        .unwrap();
-        assert_eq!(is_deleted(&cluster, &room_key()), given_back);
-        assert!(!is_deleted(&cluster, &set_key()));
-    }
+    assert!(
+        matches!(&woken, Ok(Wake::Starting(m)) if m.contains("new settings")),
+        "{woken:?}"
+    );
+    assert_eq!(deletes(&cluster).len(), 1);
 }

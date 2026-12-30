@@ -38,15 +38,6 @@ pub fn pod(namespace: &str) -> String {
     format!("{}-0", name(namespace))
 }
 
-/// The `StatefulSet` that looks for room on another node for a namespace's buildkitd. No
-/// namespace's daemon can have its name.
-#[must_use]
-pub fn room(namespace: &str) -> String {
-    let digest = Sha256::digest(namespace.as_bytes());
-    let hash = crate::archive::hex(digest.first_chunk::<8>().map_or(&[], |first| first));
-    format!("buildkit-room-{hash}")
-}
-
 /// The address build Jobs dial, through the headless Service in `daemon_namespace`.
 #[must_use]
 pub fn address(namespace: &str, daemon_namespace: &str) -> String {

@@ -1930,12 +1930,13 @@ async fn daemon_for(
         Ok(daemon::Wake::Starting(message)) => {
             pending(ctx, run, status, Reason::BuildkitdStarting, message).await?
         }
-        Ok(daemon::Wake::Moved(message)) => {
+        Ok(daemon::Wake::CacheDropped(message)) => {
+            let object = run.object_ref(&());
             record(
                 ctx,
-                &run.object_ref(&()),
+                &object,
                 EventType::Normal,
-                "BuildMoved",
+                "CacheDropped",
                 "Build",
                 &message,
             )
@@ -2019,7 +2020,7 @@ async fn start(
     let settings = &ctx.settings;
     let limits = namespace_limits(ctx, &namespace).await?;
     if decide::waits_for_room(run)
-        && let Err(action) = Box::pin(daemon_for(ctx, run, status.clone(), &limits)).await?
+        && let Err(action) = daemon_for(ctx, run, status.clone(), &limits).await?
     {
         // The daemon still has no room, or has just got it.
         return Ok(action);
@@ -2030,7 +2031,7 @@ async fn start(
             return pending(ctx, run, status, reason, message).await;
         }
     };
-    let woken = match Box::pin(daemon_for(ctx, run, status.clone(), &limits)).await? {
+    let woken = match daemon_for(ctx, run, status.clone(), &limits).await? {
         Ok(woken) => woken,
         Err(action) => return Ok(action),
     };
@@ -2071,8 +2072,6 @@ async fn start(
     });
     status.builder = Some(build.spec.builder_ref.clone());
     status.image = Some(image.clone());
-    status.moved_from =
-        decide::moved_from(ctx.runs.state().iter().map(AsRef::as_ref), run, &woken.node);
     status.node = Some(woken.node);
     status.plan_source = saved_plan.is_some().then_some(PlanSource::Saved);
     status.plan_digest = saved_plan;

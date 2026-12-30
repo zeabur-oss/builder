@@ -9,10 +9,6 @@
 //! cache size, storage class, build node or build limits, keeps running as it is. Once it has
 //! scaled to zero, the next wake deletes it with its cache and creates it again. A new registry CA
 //! is the exception: it is outside the spec hash, so the apply rolls the running Pod at once.
-//!
-//! The cache must not keep a build waiting. When the cache's volume ties the daemon to nodes
-//! without room and another node has room, the daemon is deleted with its cache and created again
-//! there ([`move_away`]).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -33,18 +29,14 @@ use zeabur_builder_jobspec::buildkitd::{self, DaemonInputs, Resources};
 
 use crate::decide;
 use crate::tls::{self, Pems};
-use crate::write::{self, MANAGER};
+use crate::write::MANAGER;
 
 /// How often idle daemons are looked for.
 const SWEEP: Duration = Duration::from_secs(30);
 
-/// How long a daemon waits for the node with its cache before it looks for room elsewhere. A node
-/// that restarts and an idle daemon that the sweep scales to zero ([`decide::QUIET`]) give the room
-/// back within it.
-const MOVE_AFTER: Duration = Duration::from_mins(2);
-
-/// The scheduler's annotation on a claim whose volume is made for the node it names.
-const SELECTED_NODE: &str = "volume.kubernetes.io/selected-node";
+/// How long a daemon waits for a node before it lets go of its cache. A node that restarts and an
+/// idle daemon that the sweep scales to zero ([`decide::QUIET`]) give the room back within it.
+const LET_GO_AFTER: Duration = Duration::from_mins(2);
 
 /// How every namespace's buildkitd runs, from the command line.
 #[derive(Debug, Clone)]
@@ -159,8 +151,8 @@ pub(crate) enum Wake {
     Ready(Woken),
     /// The daemon is starting or being replaced; why the run waits.
     Starting(String),
-    /// The daemon and its cache were deleted, to start on a node that has room; what people read.
-    Moved(String),
+    /// The daemon found no node with its cache and was deleted, to start on any node without it.
+    CacheDropped(String),
     /// The daemon's Pod has not been ready since the given time, for the cause its Warning events
     /// or container states give.
     NotReady {
@@ -213,8 +205,7 @@ pub(crate) async fn wake(
     else {
         return gone();
     };
-    let inputs = inputs(settings, namespace, &uid, limits, registry_ca);
-    let objects = buildkitd::daemon(&inputs);
+    let objects = buildkitd::daemon(&inputs(settings, namespace, &uid, limits, registry_ca));
     apply(client, &settings.namespace, &objects.network_policy).await?;
     apply(client, &settings.namespace, &objects.service).await?;
     let desired = &objects.stateful_set;
@@ -257,110 +248,45 @@ pub(crate) async fn wake(
     if let Some(node) = pod
         .as_deref()
         .filter(|p| ready(p, &set))
-        .and_then(|p| node(p))
+        .and_then(|p| p.spec.as_ref()?.node_name.clone())
     {
         return Ok(Wake::Ready(Woken {
             pod: pod_name,
             address: daemon::address(namespace, &settings.namespace),
-            node: node.to_owned(),
+            node,
             client: client_pems,
         }));
     }
-    if let Some(pod) = pod.as_deref()
-        && let Some(node) = Box::pin(move_away(client, settings, &inputs, &set, pod)).await?
+    // A Pod without a node runs no build. If it got ready since, the StatefulSet changed and the
+    // deletion fails.
+    if pod.as_deref().is_some_and(waited_for_a_node)
+        && has_volume(client, settings, namespace).await?
+        && replace(&sets, &set, "no node for the cache").await?
     {
-        return Ok(Wake::Moved(format!(
-            "{name} cannot start on the server with its cache, so it moves to {node} and starts \
-             with an empty cache"
-        )));
+        return Ok(Wake::CacheDropped(
+            "the build could not start on the server with its cache, so it starts with an empty cache"
+                .to_owned(),
+        ));
     }
     Box::pin(not_ready(client, settings, pod.as_deref(), &set, pod_name)).await
 }
 
-fn node(pod: &Pod) -> Option<&str> {
-    pod.spec.as_ref()?.node_name.as_deref()
+fn waited_for_a_node(pod: &Pod) -> bool {
+    decide::unschedulable_since(pod)
+        .is_some_and(|since| Timestamp::now().duration_since(since).unsigned_abs() >= LET_GO_AFTER)
 }
 
-/// Deletes the daemon `set` with its cache when only the cache's volume keeps its Pod `pod` from a
-/// node that has room, and returns that node.
-///
-/// The scheduler's message does not say so in a form a program can rely on: it is text that
-/// changes between Kubernetes releases, and it names only the first reason against each node. So
-/// the scheduler gets the question itself: [`buildkitd::room`] is the same Pod with a new volume,
-/// kept off the node the old volume was made for. While it finds no node, the cache stays.
-async fn move_away(
-    client: &Client,
-    settings: &Settings,
-    inputs: &DaemonInputs<'_>,
-    set: &StatefulSet,
-    pod: &Pod,
-) -> Result<Option<String>, kube::Error> {
-    let waited = decide::unschedulable_since(pod)
-        .is_some_and(|since| Timestamp::now().duration_since(since).unsigned_abs() >= MOVE_AFTER);
-    if !waited {
-        return Ok(None);
-    }
-    let Some(cache_node) = cache_node(client, settings, inputs.namespace).await? else {
-        return Ok(None);
-    };
-    let sets: Api<StatefulSet> = Api::namespaced(client.clone(), &settings.namespace);
-    let pods: Api<Pod> = Api::namespaced(client.clone(), &settings.namespace);
-    let room = buildkitd::room(inputs, &cache_node);
-    let name = room.name_any();
-    let Some(current) = sets.get_opt(&name).await? else {
-        write::create_once(&sets, &room).await?;
-        return Ok(None);
-    };
-    if current.metadata.deletion_timestamp.is_some() {
-        return Ok(None);
-    }
-    if spec_hash(&current) != spec_hash(&room)
-        || buildkitd::of_deleted_namespace(&current.metadata, inputs.namespace_uid)
-    {
-        delete(&sets, &current).await?;
-        return Ok(None);
-    }
-    let found = pods.get_opt(&format!("{name}-0")).await?;
-    let Some(node) = found
-        .as_ref()
-        .filter(|p| controlled_by(p, &current))
-        .and_then(node)
-    else {
-        return Ok(None);
-    };
-    // The daemon may have got a node, and a build may have started, since the first read. The
-    // deletion fails if the StatefulSet changed, as it does when its Pod gets ready.
-    let still = pods.get_opt(&pod.name_any()).await?;
-    let runs = Api::<BuildRun>::namespaced(client.clone(), inputs.namespace)
-        .list(&ListParams::default())
-        .await?;
-    if still.as_ref().and_then(decide::unschedulable).is_none()
-        || decide::any_builds(&runs.items)
-        || !replace(&sets, set, "room on another node").await?
-    {
-        return Ok(None);
-    }
-    delete(&sets, &current).await?;
-    Ok(Some(node.to_owned()))
-}
-
-/// The node that the scheduler chose for the volume of the namespace's cache. `None` when the
-/// volume was not made for a node: then the cache may not be what keeps the daemon from one.
-///
-/// The scheduler writes it on the claim before the volume is made. It is only taken off when making
-/// the volume fails ([`AssumePodVolumes`], [`rescheduleProvisioning`]).
-///
-/// [`AssumePodVolumes`]: https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/scheduler/framework/plugins/volumebinding/binder.go#L450
-/// [`rescheduleProvisioning`]: https://github.com/kubernetes/kubernetes/blob/v1.37.4/pkg/controller/volume/persistentvolume/pv_controller.go#L1848-L1859
-async fn cache_node(
+/// Whether the namespace's cache has a volume, which can tie the daemon to a node. A new claim gets
+/// its volume only after the scheduler has found a node (`WaitForFirstConsumer`).
+async fn has_volume(
     client: &Client,
     settings: &Settings,
     namespace: &str,
-) -> Result<Option<String>, kube::Error> {
+) -> Result<bool, kube::Error> {
     let claim = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &settings.namespace)
         .get_opt(&buildkitd::cache_claim(namespace))
         .await?;
-    Ok(claim.and_then(|mut c| c.annotations_mut().remove(SELECTED_NODE)))
+    Ok(claim.and_then(|c| c.status?.phase).as_deref() == Some("Bound"))
 }
 
 /// Why the daemon's Pod `pod_name`, `pod` when it exists, is not ready, and since when.
@@ -413,17 +339,15 @@ async fn warnings(client: &Client, namespace: &str) -> Result<Vec<Event>, kube::
 /// deleted, and is of the revision that `set` rolls out. A Pod of the old revision is about to be
 /// replaced.
 fn ready(pod: &Pod, set: &StatefulSet) -> bool {
+    let owned = pod
+        .owner_references()
+        .iter()
+        .any(|o| o.controller == Some(true) && Some(&o.uid) == set.metadata.uid.as_ref());
     let status = set.status.as_ref();
     let seen = status.and_then(|s| s.observed_generation) == set.metadata.generation;
     let revision = status.and_then(|s| s.update_revision.as_ref());
     let current = revision.is_some() && pod.labels().get("controller-revision-hash") == revision;
-    controlled_by(pod, set) && seen && current && pod_ready(pod)
-}
-
-fn controlled_by(pod: &Pod, set: &StatefulSet) -> bool {
-    pod.owner_references()
-        .iter()
-        .any(|o| o.controller == Some(true) && Some(&o.uid) == set.metadata.uid.as_ref())
+    owned && seen && current && pod_ready(pod)
 }
 
 fn pod_ready(pod: &Pod) -> bool {
@@ -439,10 +363,10 @@ fn spec_hash(set: &StatefulSet) -> Option<&String> {
     set.annotations().get(annotations::SPEC_HASH)
 }
 
-/// Deletes the daemon's `StatefulSet` for the reason `why` and returns whether it did. It deletes
-/// in the foreground, so a new one of the same name cannot take
-/// over the old cache claim ([`updateClaimOwnerRefForSetAndPod`]). The `uid` and `resourceVersion`
-/// preconditions spare a `StatefulSet` created or scaled up after the read.
+/// Deletes the daemon's `StatefulSet` for the reason `why`, and returns whether it did. It deletes
+/// in the foreground, so a new one of the same name cannot take over the old cache claim
+/// ([`updateClaimOwnerRefForSetAndPod`]). The `uid` and `resourceVersion` preconditions spare a
+/// `StatefulSet` created or scaled up after the read.
 ///
 /// [`updateClaimOwnerRefForSetAndPod`]: https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/controller/statefulset/stateful_set_utils.go#L305-L350
 async fn replace(
@@ -450,15 +374,7 @@ async fn replace(
     old: &StatefulSet,
     why: &str,
 ) -> Result<bool, kube::Error> {
-    let deleted = delete(sets, old).await?;
-    if deleted {
-        tracing::info!(statefulset = %old.name_any(), %why, "buildkitd and its cache deleted, to be created again");
-    }
-    Ok(deleted)
-}
-
-/// Deletes the `StatefulSet` `old` unless it changed since it was read, and returns whether it did.
-async fn delete(sets: &Api<StatefulSet>, old: &StatefulSet) -> Result<bool, kube::Error> {
+    let name = old.name_any();
     let delete = DeleteParams {
         preconditions: Some(Preconditions {
             uid: old.metadata.uid.clone(),
@@ -466,19 +382,22 @@ async fn delete(sets: &Api<StatefulSet>, old: &StatefulSet) -> Result<bool, kube
         }),
         ..DeleteParams::foreground()
     };
-    match sets.delete(&old.name_any(), &delete).await {
-        Ok(_) => Ok(true),
-        Err(kube::Error::Api(status)) if matches!(status.code, 404 | 409) => Ok(false),
+    match sets.delete(&name, &delete).await {
+        Ok(_) => {
+            tracing::info!(statefulset = %name, %why, "buildkitd replaced");
+            Ok(true)
+        }
+        Err(kube::Error::Api(status)) if status.code == 404 || status.code == 409 => Ok(false),
         Err(e) => Err(e),
     }
 }
 
-/// Selects the `StatefulSet`s of every namespace with `app` as their `app.kubernetes.io/name`.
-fn selector(app: &str) -> String {
+fn selector() -> String {
     format!(
-        "{}={},app.kubernetes.io/name={app}",
+        "{}={},app.kubernetes.io/name={}",
         labels::MANAGED_BY,
         labels::MANAGER,
+        buildkitd::APP
     )
 }
 
@@ -517,23 +436,6 @@ async fn scale_to_zero(
     }
 }
 
-/// Deletes what looks for room for a daemon that no run waits to have scheduled any more.
-async fn sweep_rooms(sets: &Api<StatefulSet>, runs: &[&BuildRun]) -> Result<(), kube::Error> {
-    let rooms = sets
-        .list(&ListParams::default().labels(&selector(buildkitd::ROOM_APP)))
-        .await?;
-    for room in &rooms.items {
-        let namespace = room.labels().get(labels::NAMESPACE);
-        let wanted = runs
-            .iter()
-            .any(|run| run.metadata.namespace.as_ref() == namespace && decide::waits_for_room(run));
-        if !wanted {
-            delete(sets, room).await?;
-        }
-    }
-    Ok(())
-}
-
 /// One pass: scales idle daemons to zero. The runs come from the `BuildRun` reconciler's cache.
 async fn sweep(
     client: &Client,
@@ -541,13 +443,12 @@ async fn sweep(
     runs: &Store<BuildRun>,
     admitting: &tokio::sync::Mutex<decide::Turns>,
 ) -> Result<(), kube::Error> {
-    let all: Api<StatefulSet> = Api::namespaced(client.clone(), &settings.namespace);
-    let sets = all
-        .list(&ListParams::default().labels(&selector(buildkitd::APP)))
+    let sets: Api<StatefulSet> = Api::namespaced(client.clone(), &settings.namespace);
+    let sets = sets
+        .list(&ListParams::default().labels(&selector()))
         .await?;
     let runs = runs.state();
     let runs: Vec<&BuildRun> = runs.iter().map(AsRef::as_ref).collect();
-    sweep_rooms(&all, &runs).await?;
     let up: BTreeMap<&str, &StatefulSet> = sets
         .items
         .iter()

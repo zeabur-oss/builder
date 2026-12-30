@@ -1508,12 +1508,6 @@
                     "nullable": true,
                     "type": "string"
                   },
-                  "movedFrom": {
-                    "description": "The node that ran the namespace's build before this one, when it was another. buildkitd\nmoved, and if its cache volume cannot be used on both nodes, this build started without a\ncache.",
-                    "maxLength": 253,
-                    "nullable": true,
-                    "type": "string"
-                  },
                   "node": {
                     "description": "The node of that Pod, which runs the build.",
                     "maxLength": 253,

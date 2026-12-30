@@ -13,8 +13,6 @@
 //!   would not do: project members create Pods with any label they like.
 //! - **Cache.** One volume per namespace, kept when the daemon scales to zero (`whenScaled:
 //!   Retain`) and deleted with the `StatefulSet` (`whenDeleted: Delete`).
-//! - **Room elsewhere.** A volume that only one node can use keeps the daemon there. [`room`] asks
-//!   the scheduler whether the daemon would start on another node with a new cache.
 //! - **Owner.** Every object names the build Namespace as its owner ([`owner`]), so Kubernetes
 //!   garbage collection deletes the daemon and its cache when the Namespace is deleted.
 //! - **Spec hash.** The `StatefulSet` carries the SHA-256 of its spec ([`annotations::SPEC_HASH`]),
@@ -37,9 +35,8 @@ use k8s_openapi::api::apps::v1::{
     StatefulSet, StatefulSetPersistentVolumeClaimRetentionPolicy, StatefulSetSpec,
 };
 use k8s_openapi::api::core::v1::{
-    Affinity, AppArmorProfile, Capabilities, ConfigMapVolumeSource, Container, ContainerPort,
-    ExecAction, KeyToPath, NodeAffinity, NodeSelector, NodeSelectorRequirement, NodeSelectorTerm,
-    PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSpec, PodTemplateSpec, Probe,
+    AppArmorProfile, Capabilities, ConfigMapVolumeSource, Container, ContainerPort, ExecAction,
+    KeyToPath, PersistentVolumeClaim, PersistentVolumeClaimSpec, PodSpec, PodTemplateSpec, Probe,
     ResourceRequirements, SeccompProfile, SecretVolumeSource, SecurityContext, Service,
     ServicePort, ServiceSpec, Volume, VolumeMount, VolumeResourceRequirements,
 };
@@ -61,8 +58,6 @@ use crate::Placement;
 pub const PORT: i32 = 1234;
 /// `app.kubernetes.io/name` of every buildkitd Pod, which the egress policy selects.
 pub const APP: &str = "buildkitd";
-/// `app.kubernetes.io/name` of the Pods that look for room on another node ([`room`]).
-pub const ROOM_APP: &str = "buildkit-room";
 const APP_LABEL: &str = "app.kubernetes.io/name";
 const SOCKET: &str = "unix:///run/buildkit/buildkitd.sock";
 /// The volume claim template of the cache.
@@ -339,7 +334,7 @@ pub fn daemon(inputs: &DaemonInputs<'_>) -> Daemon {
         }]),
         ..StatefulSetSpec::default()
     };
-    let hash = spec_hash(&spec);
+    let hash = sha256(&serde_json::to_vec(&spec).unwrap_or_default());
     // Outside the spec hash, so a new CA rolls the Pod and keeps the cache volume.
     if let (Some(ca), Some(template)) = (inputs.registry_ca, spec.template.metadata.as_mut()) {
         template.annotations = Some(BTreeMap::from([(
@@ -361,72 +356,6 @@ pub fn daemon(inputs: &DaemonInputs<'_>) -> Daemon {
         stateful_set,
         network_policy,
     }
-}
-
-fn spec_hash(spec: &StatefulSetSpec) -> String {
-    sha256(&serde_json::to_vec(spec).unwrap_or_default())
-}
-
-/// A `StatefulSet` that asks the scheduler whether the daemon would start with a new cache on a
-/// node other than `cache_node`.
-///
-/// Its Pod has the daemon's requests, node selector, tolerations, runtime class and claim, and only
-/// sleeps. The scheduler gives a Pod its node after the Pod's volume is made, so a Pod with a node
-/// shows that the node has the room and the disk. It keeps the room until it is deleted.
-#[must_use]
-pub fn room(inputs: &DaemonInputs<'_>, cache_node: &str) -> StatefulSet {
-    let mut set = daemon(inputs).stateful_set;
-    let name = daemon::room(inputs.namespace);
-    let relabel = |labels: Option<&mut BTreeMap<String, String>>| {
-        if let Some(labels) = labels {
-            labels.insert(APP_LABEL.to_owned(), ROOM_APP.to_owned());
-        }
-    };
-    relabel(set.metadata.labels.as_mut());
-    set.metadata.name = Some(name.clone());
-    if let Some(spec) = &mut set.spec {
-        spec.service_name = Some(name);
-        spec.replicas = Some(1);
-        relabel(spec.selector.match_labels.as_mut());
-        if let Some(meta) = &mut spec.template.metadata {
-            relabel(meta.labels.as_mut());
-            meta.annotations = None;
-        }
-        if let Some(pod) = &mut spec.template.spec {
-            pod.affinity = Some(Affinity {
-                node_affinity: Some(NodeAffinity {
-                    required_during_scheduling_ignored_during_execution: Some(NodeSelector {
-                        node_selector_terms: vec![NodeSelectorTerm {
-                            match_fields: Some(vec![NodeSelectorRequirement {
-                                key: "metadata.name".to_owned(),
-                                operator: "NotIn".to_owned(),
-                                values: Some(vec![cache_node.to_owned()]),
-                            }]),
-                            ..NodeSelectorTerm::default()
-                        }],
-                    }),
-                    ..NodeAffinity::default()
-                }),
-                ..Affinity::default()
-            });
-            pod.termination_grace_period_seconds = Some(1);
-            pod.volumes = None;
-            for container in &mut pod.containers {
-                *container = Container {
-                    name: container.name.clone(),
-                    image: container.image.take(),
-                    command: Some(["sleep", "infinity"].map(str::to_owned).to_vec()),
-                    resources: container.resources.take(),
-                    ..Container::default()
-                };
-            }
-        }
-        set.metadata.annotations = Some(BTreeMap::from([(
-            annotations::SPEC_HASH.to_owned(),
-            spec_hash(spec),
-        )]));
-    }
-    set
 }
 
 /// Admits Pods of `namespace` on [`PORT`]; every other ingress is dropped once a policy selects
@@ -789,55 +718,6 @@ mod tests {
         let pod = set.template.spec.unwrap();
         assert_eq!(pod.runtime_class_name.as_deref(), Some("kata"));
         assert_eq!(pod.host_users, Some(false));
-    }
-
-    #[test]
-    fn the_room_is_what_the_daemon_needs_on_another_node() {
-        let resources = Resources {
-            memory_request: Some("512Mi".to_owned()),
-            ..Resources::default()
-        };
-        let placement = crate::tests::build_node();
-        let mut inputs = inputs(&resources);
-        inputs.placement = &placement;
-        inputs.runtime_class = Some("kata");
-        inputs.storage_class = Some("local-path");
-        inputs.registry_ca = Some("ca");
-        let daemon = daemon(&inputs).stateful_set;
-        let room = room(&inputs, "a");
-        assert_eq!(
-            room.metadata.owner_references,
-            daemon.metadata.owner_references
-        );
-        let (room, daemon) = (room.spec.unwrap(), daemon.spec.unwrap());
-        // The scheduler and the policy of the chart look at these.
-        assert_eq!(room.volume_claim_templates, daemon.volume_claim_templates);
-        assert_eq!(
-            room.persistent_volume_claim_retention_policy,
-            daemon.persistent_volume_claim_retention_policy
-        );
-        assert_ne!(room.selector, daemon.selector);
-        assert_eq!(
-            room.selector.match_labels.as_ref().unwrap()[APP_LABEL],
-            room.template.metadata.unwrap().labels.unwrap()[APP_LABEL]
-        );
-        let (room, daemon) = (room.template.spec.unwrap(), daemon.template.spec.unwrap());
-        assert_eq!(room.node_selector, daemon.node_selector);
-        assert_eq!(room.tolerations, daemon.tolerations);
-        assert_eq!(room.runtime_class_name, daemon.runtime_class_name);
-        assert_eq!(room.host_users, Some(false));
-        assert_eq!(room.automount_service_account_token, Some(false));
-        assert_eq!(room.containers[0].image, daemon.containers[0].image);
-        assert_eq!(room.containers[0].resources, daemon.containers[0].resources);
-        assert_eq!(room.containers[0].security_context, None);
-        assert_eq!(
-            serde_json::to_value(room.affinity).unwrap(),
-            serde_json::json!({"nodeAffinity": {"requiredDuringSchedulingIgnoredDuringExecution": {
-                "nodeSelectorTerms": [{"matchFields": [
-                    {"key": "metadata.name", "operator": "NotIn", "values": ["a"]},
-                ]}],
-            }}})
-        );
     }
 
     #[test]

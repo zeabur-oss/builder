@@ -1588,7 +1588,6 @@ fn a_finished_run_keeps_what_it_recorded_before_its_job() {
         plan_source: Some(PlanSource::Saved),
         plan_digest: Some(PLAN.to_owned()),
         node: Some("b".to_owned()),
-        moved_from: Some("a".to_owned()),
         ..admitted(BuildRunStatus::default())
     };
     let result = BuildRunStatus {
@@ -1602,7 +1601,6 @@ fn a_finished_run_keeps_what_it_recorded_before_its_job() {
     assert_eq!(status.builder.as_deref(), Some("railpack"));
     assert_eq!(status.image.as_deref(), Some("r/team-a/api"));
     assert_eq!(status.node.as_deref(), Some("b"));
-    assert_eq!(status.moved_from.as_deref(), Some("a"));
 }
 
 #[test]
@@ -3109,25 +3107,4 @@ fn a_run_is_not_created_in_the_second_of_another() {
     assert!(!same_second(&runs, now()));
     assert!(same_second(&runs, ts("2026-10-22T07:59:59.999Z")));
     assert!(!same_second(&[], now()));
-}
-
-#[test]
-fn a_run_says_from_which_node_its_namespace_moved() {
-    let ran = |namespace: &str, name: &str, at: &str, node: &str| {
-        let mut run = started(namespace, name, at);
-        let status = run.status.as_mut().unwrap();
-        status.start_time = Some(at.parse().unwrap());
-        status.node = Some(node.to_owned());
-        run
-    };
-    let run = waiting("team-a", "new", "2026-10-22T09:00:00Z");
-    let before = [
-        ran("team-a", "older", "2026-10-22T01:00:00Z", "c"),
-        ran("team-a", "last", "2026-10-22T02:00:00Z", "a"),
-        ran("team-b", "other", "2026-10-22T03:00:00Z", "c"),
-    ];
-    let from = |runs: &[BuildRun], node| moved_from(runs.iter(), &run, node);
-    assert_eq!(from(&before, "b").as_deref(), Some("a"));
-    assert_eq!(from(&before, "a"), None);
-    assert_eq!(from(&[], "b"), None);
 }

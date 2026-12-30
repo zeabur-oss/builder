@@ -79,11 +79,9 @@ buildkitd 閒置 10 分鐘後，控制器會再確認一次，沒有建置在用
 
 ### 存放快取的節點滿了
 
-如果儲存空間只屬於一個節點（例如 K3s 的 `local-path`），快取就會把 buildkitd 綁在那個節點上。當 buildkitd 在那裡等了 2 分鐘還無法啟動，而另一個可以跑建置的節點有空間時，控制器會刪掉快取，讓 buildkitd 改到那個節點啟動。這次建置會有一筆 `BuildMoved` 事件，並從空的快取開始，所以比平常久。如果所有節點都沒有空間，建置會繼續等，快取也會保留。
+如果儲存空間只屬於一個節點（例如 K3s 的 `local-path`），快取就會把 buildkitd 綁在那個節點上。buildkitd 等了 2 分鐘還找不到節點時，控制器會刪掉快取，讓 buildkitd 在任何可以跑建置又有空間的節點啟動。這次建置會從空的快取開始，所以比平常久，BuildRun 也會有一筆 `CacheDropped` 事件。如果所有節點都沒有空間，建置會繼續等。
 
-控制器會在自己的 Namespace 建立名為 `buildkit-room-<hash>` 的 StatefulSet，看看別的節點放不放得下 buildkitd。它的資源請求、節點選擇器和容忍度都和 buildkitd 相同，並使用新的磁碟區，Pod 只會休眠。排程器替它找到節點，就表示 buildkitd 可以在那裡啟動。buildkitd 搬過去之後，或不再有建置等待空間時，控制器就會刪掉這個 StatefulSet。
-
-`kubectl get buildruns -o wide` 會列出每次建置所在的節點。如果同一個 Namespace 的上一次建置在別的節點，`status.movedFrom` 會寫出那個節點。
+`kubectl get buildruns -o wide` 會列出每次建置所在的節點。
 
 ## 建置權限與隔離
 

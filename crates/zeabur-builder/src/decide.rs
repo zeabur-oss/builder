@@ -890,14 +890,6 @@ pub(crate) fn unschedulable(pod: &Pod) -> Option<String> {
     condition_unschedulable(pod).map(|c| c.message.clone().unwrap_or_default())
 }
 
-fn condition_unschedulable(pod: &Pod) -> Option<&PodCondition> {
-    pod.status.as_ref()?.conditions.iter().flatten().find(|c| {
-        c.type_ == "PodScheduled"
-            && c.status == "False"
-            && c.reason.as_deref() == Some("Unschedulable")
-    })
-}
-
 /// Since when the scheduler finds no node for the daemon's Pod.
 pub(crate) fn unschedulable_since(pod: &Pod) -> Option<Timestamp> {
     condition_unschedulable(pod)?
@@ -906,28 +898,12 @@ pub(crate) fn unschedulable_since(pod: &Pod) -> Option<Timestamp> {
         .map(|t| t.0)
 }
 
-/// Whether a build of `runs` has a Job that has not ended.
-pub(crate) fn any_builds(runs: &[BuildRun]) -> bool {
-    runs.iter().any(|run| {
-        !is_finished(phase(run)) && run.status.as_ref().is_some_and(|s| s.job_ref.is_some())
+fn condition_unschedulable(pod: &Pod) -> Option<&PodCondition> {
+    pod.status.as_ref()?.conditions.iter().flatten().find(|c| {
+        c.type_ == "PodScheduled"
+            && c.status == "False"
+            && c.reason.as_deref() == Some("Unschedulable")
     })
-}
-
-/// The node of the namespace's last build before `run`, unless it is `node`.
-pub(crate) fn moved_from<'a>(
-    runs: impl Iterator<Item = &'a BuildRun>,
-    run: &BuildRun,
-    node: &str,
-) -> Option<String> {
-    runs.filter(|r| r.metadata.namespace == run.metadata.namespace && !same(r, run))
-        .filter_map(|r| {
-            let status = r.status.as_ref()?;
-            Some((status.start_time?, status.node.as_ref()?))
-        })
-        .max()
-        .map(|(_, last)| last)
-        .filter(|last| *last != node)
-        .cloned()
 }
 
 /// Since when the daemon's Pod has not been ready: the last transition of its `Ready` condition,
@@ -1368,7 +1344,6 @@ pub(crate) fn finished(started: BuildRunStatus, result: BuildRunStatus) -> Build
         job_ref: started.job_ref,
         buildkitd_instance: started.buildkitd_instance,
         node: started.node,
-        moved_from: started.moved_from,
         start_time: started.start_time,
         spec_hash: started.spec_hash,
         source: started.source,

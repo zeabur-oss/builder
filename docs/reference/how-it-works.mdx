@@ -79,11 +79,9 @@ While a build waits for buildkitd to start, its message gives the cause, such as
 
 ### When the node with the cache is full
 
-With storage that belongs to one node, such as K3s's `local-path`, the cache ties buildkitd to that node. If buildkitd can't start there for 2 minutes and another node that may run builds has room, the controller deletes the cache and buildkitd starts on that node. The build gets a `BuildMoved` event and starts with an empty cache, so it takes longer than usual. If no node has room, the build waits and the cache stays.
+With storage that belongs to one node, such as K3s's `local-path`, the cache ties buildkitd to that node. If buildkitd finds no node for 2 minutes, the controller deletes the cache, and buildkitd starts on any node that may run builds and has room. That build starts with an empty cache, so it takes longer than usual, and its BuildRun gets a `CacheDropped` event. If no node has room, the build waits.
 
-To find out, the controller creates a StatefulSet named `buildkit-room-<hash>` in its own Namespace, with the same requests, node selector and tolerations as buildkitd and a new volume. Its Pod only sleeps. If the scheduler gives it a node, buildkitd can start there. The controller deletes it when buildkitd moves or no build waits for room any more.
-
-`kubectl get buildruns -o wide` shows the node of each build. If the Namespace's build before it ran on another node, `status.movedFrom` names that node.
+`kubectl get buildruns -o wide` shows the node of each build.
 
 ## Build permissions and isolation
 

@@ -79,11 +79,9 @@ buildkitd 空闲 10 分钟后，控制器会再次检查有没有构建在用它
 
 ### 存放缓存的节点满了
 
-如果存储只属于一个节点（例如 K3s 的 `local-path`），缓存就会把 buildkitd 绑定在那个节点上。当 buildkitd 在那里等了 2 分钟仍无法启动，而另一个可以运行构建的节点有空间时，控制器会删除缓存，让 buildkitd 改到那个节点启动。这次构建会有一条 `BuildMoved` 事件，并从空缓存开始，所以比平时久。如果所有节点都没有空间，构建会继续等待，缓存也会保留。
+如果存储只属于一个节点（例如 K3s 的 `local-path`），缓存就会把 buildkitd 绑定在那个节点上。buildkitd 等了 2 分钟仍找不到节点时，控制器会删除缓存，让 buildkitd 在任何可以运行构建且有空间的节点启动。这次构建会从空缓存开始，所以比平时久，BuildRun 也会有一条 `CacheDropped` 事件。如果所有节点都没有空间，构建会继续等待。
 
-控制器会在自己的 Namespace 中创建名为 `buildkit-room-<hash>` 的 StatefulSet，看看别的节点能不能放下 buildkitd。它的资源请求、节点选择器和容忍度都与 buildkitd 相同，并使用新的存储卷，Pod 只会休眠。调度器为它找到节点，就说明 buildkitd 可以在那里启动。buildkitd 迁移之后，或不再有构建等待空间时，控制器就会删除这个 StatefulSet。
-
-`kubectl get buildruns -o wide` 会列出每次构建所在的节点。如果同一个 Namespace 的上一次构建在别的节点，`status.movedFrom` 会写出那个节点。
+`kubectl get buildruns -o wide` 会列出每次构建所在的节点。
 
 ## 构建权限与隔离
 
