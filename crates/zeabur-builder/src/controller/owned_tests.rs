@@ -1513,6 +1513,7 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
         last_run: Some(LastRun {
             name: old.name_any(),
             revision: old.spec.revision.clone(),
+            time: None,
             spec_hash: Some(decide::spec_hash(&build)),
         }),
         ..BuildStatus::default()

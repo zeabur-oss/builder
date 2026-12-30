@@ -997,6 +997,12 @@
                         "maxLength": 64,
                         "nullable": true,
                         "type": "string"
+                      },
+                      "time": {
+                        "description": "When it was created.",
+                        "format": "date-time",
+                        "nullable": true,
+                        "type": "string"
                       }
                     },
                     "required": [

@@ -520,13 +520,20 @@ fn created_at(run: &BuildRun) -> Option<Timestamp> {
     run.metadata.creation_timestamp.as_ref().map(|t| t.0)
 }
 
+/// The newest of `runs`, unless the `Build` recorded one that was newer and is deleted.
+fn newest_run<'a>(status: Option<&BuildStatus>, runs: &'a [BuildRun]) -> Option<&'a BuildRun> {
+    let recorded = status.and_then(|s| s.last_run.as_ref()?.time);
+    runs.iter()
+        .max_by_key(|r| creation_order(r))
+        .filter(|r| created_at(r) >= recorded)
+}
+
 /// The name of the newest run there was, deleted ones included.
 pub(crate) fn previous_run<'a>(
     status: Option<&'a BuildStatus>,
     runs: &'a [BuildRun],
 ) -> Option<&'a str> {
-    runs.iter()
-        .max_by_key(|r| creation_order(r))
+    newest_run(status, runs)
         .and_then(|r| r.metadata.name.as_deref())
         .or_else(|| status?.last_run.as_ref().map(|r| r.name.as_str()))
 }
@@ -1473,10 +1480,11 @@ pub(crate) fn summarise(
         }
     }
     status.source.last_attempt = last_attempt(Some(status), runs);
-    if let Some(run) = runs.iter().max_by_key(|r| creation_order(r)) {
+    if let Some(run) = newest_run(Some(status), runs) {
         status.last_run = Some(LastRun {
             name: run.metadata.name.clone().unwrap_or_default(),
             revision: run.revision().map(str::to_owned),
+            time: created_at(run),
             spec_hash: run_hash(run, hash)
                 .map(str::to_owned)
                 .or_else(|| recorded.clone()),

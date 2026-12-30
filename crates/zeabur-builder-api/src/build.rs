@@ -469,7 +469,7 @@ pub struct Attempt {
     pub time: Option<Timestamp>,
 }
 
-/// The newest `BuildRun` of a `Build`.
+/// The newest `BuildRun` of a `Build`, also when it was deleted.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
@@ -481,6 +481,10 @@ pub struct LastRun {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
     pub revision: Option<String>,
+    /// When it was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
+    pub time: Option<Timestamp>,
     /// The `specHash` of the last run that read the settings. Settings with another hash build
     /// the revision again.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -108,6 +108,7 @@ fn attempted(revision: &str) -> BuildStatus {
         last_run: Some(LastRun {
             name: "api-0".to_owned(),
             revision: Some(revision.to_owned()),
+            time: Some(ts("2026-10-22T07:00:00Z")),
             spec_hash: Some(hash()),
         }),
         ..BuildStatus::default()
@@ -1873,6 +1874,35 @@ fn an_image_elsewhere_is_not_owned() {
     let found = owned(&build, "registry.local:5000/builds").unwrap();
     assert_eq!(found.image, None);
     assert_eq!(found.source, "builds/team-a/api/source");
+}
+
+#[test]
+fn settings_already_built_stay_built_when_their_run_is_deleted() {
+    let mut build = build();
+    let mut old = run("api-1", A, Some(Phase::Succeeded), "2026-10-22T08:00:00Z");
+    old.status.as_mut().unwrap().spec_hash = Some("other settings".to_owned());
+    let new = run("api-2", A, Some(Phase::Succeeded), "2026-10-22T09:00:00Z");
+
+    let mut status = BuildStatus::default();
+    for runs in [&[old.clone(), new][..], &[old.clone()]] {
+        summarise(
+            &mut status,
+            runs,
+            ts("2026-10-22T10:00:00Z"),
+            Some(1),
+            &hash(),
+        );
+        assert_eq!(status.last_run.as_ref().unwrap().name, "api-2");
+    }
+    build.status = Some(status);
+    assert_eq!(
+        previous_run(build.status.as_ref(), &[old.clone()]),
+        Some("api-2")
+    );
+    assert_eq!(
+        next_run(&build, A, &[old], Trigger::Poll),
+        NextRun::default()
+    );
 }
 
 #[test]
