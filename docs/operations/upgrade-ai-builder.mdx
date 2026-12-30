@@ -118,7 +118,7 @@ kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n
 
 For `ModelKeyMissing`, fix the Secret or ServiceAccount named in the message. After success, check that `status.plan.modelCalled` is `true`. The run's `status.planDigest` must match the digest after `@` in the Build's `status.plan.image`.
 
-If the run has no digest, look for `cannot push the plan` in `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`. Fix the problem and create another BuildRun.
+If the run has no digest, look for `cannot push the plan` in `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`. Fix the problem and build with `cachePolicy: Ignore` again.
 
 </Step>
 

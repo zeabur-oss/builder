@@ -4,7 +4,7 @@ default: major
 
 # Every build is one `BuildRun`
 
-To build again, create a `BuildRun` that names the `Build`. Without `spec.revision` it builds the newest commit, also while the `Build` is suspended. With `cachePolicy: Ignore` it uses no cached layer and no saved plan. A run counts for its `Build` whoever created it, so a successful run made by hand sets `Ready` back to `True`.
+To build again, create a `BuildRun` that names the `Build`. Without `spec.revision` it builds the newest commit, even while the `Build` is suspended. With `cachePolicy: Ignore` it uses no cached layer and no saved plan. A run counts for its `Build` whoever created it, so a successful run made by hand sets `Ready` back to `True`.
 
 An upload belongs to one `BuildRun` too. Its `status.upload` names where to push the archive and the Secret with the token.
 
@@ -21,6 +21,6 @@ An upload belongs to one `BuildRun` too. Its `status.upload` names where to push
 | `status.lastBuildRunRef` | `status.lastRun.name` |
 | `status.remoteRevision` and `resolvedRef` | `status.source.revision` and `status.source.ref` |
 
-The upgrade starts no build. Images stay, and the controller fills the new fields from the BuildRuns. When two runs of a `Build` are unfinished and its `concurrency` is `Replace`, the newer one replaces the older one, also when you created both.
+The upgrade starts no build. Images stay, and the controller fills the new fields from the BuildRuns. When two runs of a `Build` are unfinished and its `concurrency` is `Replace`, the newer one replaces the older one, even when you created both.
 
 The controller no longer needs `patch` on Secrets in the namespaces that build.

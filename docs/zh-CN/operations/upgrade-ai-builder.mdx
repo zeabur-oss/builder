@@ -89,7 +89,7 @@ ClusterBuilder 应该还在：
 kubectl get clusterbuilder agent
 ```
 
-选择使用 `agent` 且构建上下文根目录下没有 `Dockerfile` 的 Build，不复用已保存的计划构建一次。构建结束或停在 `ModelKeyMissing` 时，按 Ctrl+C。
+选择使用 `agent` 且构建上下文根目录下没有 `Dockerfile` 的 Build，不复用已保存的计划，重新构建一次。构建结束或停在 `ModelKeyMissing` 时，按 Ctrl+C。
 
 ```sh
 NAMESPACE=team-a  # Build 所在的 Namespace
@@ -118,7 +118,7 @@ kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n
 
 如果看到 `ModelKeyMissing`，请根据消息修正 Secret 或 ServiceAccount。构建成功后，确认 `status.plan.modelCalled` 为 `true`。本次构建的 `status.planDigest` 必须与 Build 的 `status.plan.image` 中 `@` 后的 digest 一致。
 
-如果没有 `status.planDigest`，请执行 `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`，检查是否出现 `cannot push the plan`。解决问题后，再创建一个 BuildRun。
+如果没有 `status.planDigest`，请执行 `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`，检查是否出现 `cannot push the plan`。解决问题后，再用 `cachePolicy: Ignore` 构建一次。
 
 </Step>
 

@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 use std::convert::Infallible;
 use std::sync::{Mutex, PoisonError};
 
+use backon::{ConstantBuilder, Retryable as _};
 use bytes::Bytes;
 use http::{Method, Request, Response};
 use http_body_util::{BodyExt as _, Full};
@@ -553,14 +554,25 @@ async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
     assert_eq!(world.runs().await.len(), 1);
 
     world.run_pushes(&new, "new").await;
-    let replay = reconcile_build(new, Arc::clone(&world.ctx)).await;
+    let replay = || reconcile_build(Arc::clone(&new), Arc::clone(&world.ctx));
     if failing {
-        replay.unwrap();
+        replay().await.unwrap();
     } else {
-        assert!(
-            matches!(replay, Err(ControllerError::Kube(kube::Error::Api(e))) if e.is_conflict())
-        );
+        // In the second the run was created in, a reconcile only asks to be called again.
+        let refused = (async || match replay().await {
+            Ok(action) => Err(action),
+            Err(error) => Ok(error),
+        })
+        .retry(
+            ConstantBuilder::default()
+                .with_delay(Duration::from_millis(500))
+                .with_max_times(6),
+        )
+        .await
+        .unwrap();
+        assert!(matches!(refused, ControllerError::Kube(kube::Error::Api(e)) if e.is_conflict()));
     }
+    assert_eq!(world.runs().await.len(), 1);
     assert_eq!(world.tags(), ["new"]);
 }
 

@@ -126,19 +126,27 @@ kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}
 kubectl -n zot port-forward svc/zot 5000:5000
 ```
 
-照上面的步驟建立 BuildRun，再用 Secret 的 `token` 欄位推送到 `localhost:5000`，並保留 TLS：
+照上面的步驟建立 BuildRun，再用同一個終端機在原始碼資料夾中執行：
 
 ```sh
-image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
-secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
-token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
-printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > auth.json
-kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d > ca.crt
-oras push --registry-config auth.json --plain-http=false --ca-file ca.crt \
-  "localhost:5000/${image#*/}" ...
+(
+  set -eu
+  umask 077
+  work=$(mktemp -d /tmp/zeabur-source.XXXXXXXX)
+  trap 'rm -f "$work/auth.json" "$work/ca.crt" "$work/source.tar.gz"; rmdir "$work"' EXIT
+  image=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.image}')
+  secret=$(kubectl -n team-a get "$run" -o jsonpath='{.status.upload.secretName}')
+  token=$(kubectl -n team-a get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
+  printf '{"auths":{"localhost:5000":{"registrytoken":"%s"}}}' "$token" > "$work/auth.json"
+  kubectl -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' |
+    base64 -d > "$work/ca.crt"
+  tar -czf "$work/source.tar.gz" .
+  cd "$work"
+  oras push --registry-config auth.json --ca-file ca.crt "localhost:5000/${image#*/}" \
+    --artifact-type application/vnd.zeabur.source.v1+tar \
+    source.tar.gz:application/vnd.oci.image.layer.v1.tar+gzip
+)
 ```
-
-`...` 代表直接連線範例中的 artifact type 與來源檔案參數。
 
 ## 重新建置先前上傳的內容
 

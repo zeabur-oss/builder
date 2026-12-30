@@ -118,7 +118,7 @@ kubectl -n "$NAMESPACE" get build "$BUILD" -o jsonpath='{.status.plan.image}{"\n
 
 如果看到 `ModelKeyMissing`，請依訊息修正 Secret 或 ServiceAccount。建置成功後，確認 `status.plan.modelCalled` 為 `true`。這次建置的 `status.planDigest` 必須與 Build 的 `status.plan.image` 中 `@` 後面的 digest 相符。
 
-如果沒有 `status.planDigest`，請執行 `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`，查看是否有 `cannot push the plan`。排除問題後，再建立一個 BuildRun。
+如果沒有 `status.planDigest`，請執行 `kubectl -n "$NAMESPACE" logs "job/${RUN#*/}" -c build`，查看是否有 `cannot push the plan`。排除問題後，再用 `cachePolicy: Ignore` 建置一次。
 
 </Step>
 

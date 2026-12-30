@@ -88,7 +88,7 @@ Two fields change what the run builds:
 | Field | Behavior |
 | --- | --- |
 | `spec.revision` | Builds this commit instead of the newest one. Use the full SHA. |
-| `spec.cachePolicy: Ignore` | Runs every step again and plans again, without the build cache or the saved plan. Directories of `RUN --mount=type=cache` stay. The next run uses the cache again. |
+| `spec.cachePolicy: Ignore` | Runs every step again and plans again, without the build cache or the saved plan. Directories of `RUN --mount=type=cache` are kept. The next run uses the cache again. |
 
 Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still run.
 
@@ -99,7 +99,7 @@ Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still 
 | Value | Behavior |
 | --- | --- |
 | `Replace` (default) | Cancels the unfinished run. |
-| `Queue` | Lets the unfinished run end first. |
+| `Queue` | Lets the unfinished run finish first. |
 
 A finished Job keeps its result even if a replacement arrives before the controller reads it. Cancelling a running Job cannot recall a push already sent to the registry. To deploy a specific result, use its digest.
 

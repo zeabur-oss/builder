@@ -221,7 +221,7 @@ spec:
 EOF
 ```
 
-If the agent can read a `Dockerfile` at the root of the build context, it uses that file without calling the model. After the run succeeds, later runs reuse the new Dockerfile once the run's `status.planDigest` is the digest in the Build's `status.plan.image`.
+If the agent can read a `Dockerfile` at the root of the build context, it uses that file without calling the model. After the run succeeds, later runs reuse the new Dockerfile once the run's `status.planDigest` matches the digest in the Build's `status.plan.image`.
 
 ## Commit the Dockerfile to the repository
 
