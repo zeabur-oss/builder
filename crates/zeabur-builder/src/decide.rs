@@ -1367,6 +1367,8 @@ pub(crate) fn finished(started: BuildRunStatus, result: BuildRunStatus) -> Build
         github_status_pending: started.github_status_pending,
         job_ref: started.job_ref,
         buildkitd_instance: started.buildkitd_instance,
+        node: started.node,
+        moved_from: started.moved_from,
         start_time: started.start_time,
         spec_hash: started.spec_hash,
         source: started.source,

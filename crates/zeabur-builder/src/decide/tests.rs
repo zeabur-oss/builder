@@ -1580,12 +1580,15 @@ fn a_federated_run_waits_for_its_service_account() {
     );
 }
 
-/// A run whose Job restored a saved plan reports that plan as its own, with `planSource: saved`.
+/// A run whose Job restored a saved plan reports that plan as its own, with `planSource: saved`,
+/// and keeps where it ran.
 #[test]
-fn a_restored_run_reports_the_saved_plan() {
+fn a_finished_run_keeps_what_it_recorded_before_its_job() {
     let started = BuildRunStatus {
         plan_source: Some(PlanSource::Saved),
         plan_digest: Some(PLAN.to_owned()),
+        node: Some("b".to_owned()),
+        moved_from: Some("a".to_owned()),
         ..admitted(BuildRunStatus::default())
     };
     let result = BuildRunStatus {
@@ -1598,6 +1601,8 @@ fn a_restored_run_reports_the_saved_plan() {
     assert_eq!(status.plan_digest.as_deref(), Some(PLAN));
     assert_eq!(status.builder.as_deref(), Some("railpack"));
     assert_eq!(status.image.as_deref(), Some("r/team-a/api"));
+    assert_eq!(status.node.as_deref(), Some("b"));
+    assert_eq!(status.moved_from.as_deref(), Some("a"));
 }
 
 #[test]
