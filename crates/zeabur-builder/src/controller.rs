@@ -577,12 +577,10 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         requeue = requeue.min(wait);
     }
 
-    let has_runs = resolved.is_some() || status.last_run.is_some();
-    let build = hold_for_runs(&ctx, build, has_runs).await?;
     for old in decide::replaced(&build, &runs) {
         cancel_run(&ctx, &build, &old).await?;
     }
-    if let (Some(sha), Some(_)) = (&resolved, &builder) {
+    let next = if let (Some(sha), Some(_)) = (&resolved, &builder) {
         let found_by = if woken {
             Trigger::Webhook
         } else {
@@ -591,23 +589,28 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         let Some(next) = next_run(&runs_api, &build, sha, &mut runs, found_by).await? else {
             return Ok(Action::requeue(Duration::from_secs(1)));
         };
-        for cancel in &next.cancel {
-            cancel_run(&ctx, &build, cancel).await?;
-        }
-        if let Some(trigger) = next.create {
-            let run = create_run(
-                &runs_api,
-                &build,
-                sha,
-                status.source.git_ref.clone(),
-                trigger,
-                decide::previous_run(build.status.as_ref(), &runs),
-            )
-            .await?;
-            tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
-            if !runs.iter().any(|r| r.metadata.name == run.metadata.name) {
-                runs.push(run);
-            }
+        next
+    } else {
+        decide::NextRun::default()
+    };
+    let has_runs = next.create.is_some() || !runs.is_empty() || status.last_run.is_some();
+    let build = hold_for_runs(&ctx, build, has_runs).await?;
+    for cancel in &next.cancel {
+        cancel_run(&ctx, &build, cancel).await?;
+    }
+    if let (Some(sha), Some(trigger)) = (&resolved, next.create) {
+        let run = create_run(
+            &runs_api,
+            &build,
+            sha,
+            status.source.git_ref.clone(),
+            trigger,
+            decide::previous_run(build.status.as_ref(), &runs),
+        )
+        .await?;
+        tracing::info!(build = %name, namespace = %namespace, buildrun = %run.name_any(), revision = %sha, ?trigger, "new run");
+        if !runs.iter().any(|r| r.metadata.name == run.metadata.name) {
+            runs.push(run);
         }
     }
     let hash = decide::spec_hash(&build);

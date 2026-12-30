@@ -659,6 +659,17 @@ async fn a_reconcile_that_runs_again_makes_no_second_run(world: &World, failing:
 async fn images_by_hand_stay_when_the_build_never_pushed(world: &World) {
     world.put_image("by-hand");
     world.create_build().await;
+    // The controller resolves the source of a suspended `Build` and starts no run.
+    let suspended = json!({"spec": {"suspend": true}});
+    let build = world
+        .api::<Build>()
+        .patch(NAME, &PatchParams::default(), &Patch::Merge(suspended))
+        .await
+        .unwrap();
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert!(world.runs().await.is_empty());
     world.delete_build().await;
     assert!(world.build().await.is_none(), "the Build waits for nothing");
     assert_eq!(world.tags(), ["by-hand"]);
