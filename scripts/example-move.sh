@@ -82,7 +82,11 @@ cache_dropped() {
   k -n "$ns" get events.events.k8s.io -o json |
     jq -e --arg run "$1" 'any(.items[]; .reason == "CacheDropped" and .regarding.name == $run)' >/dev/null
 }
-# Builds as $1 and checks that it ran on the node $2.
+stop_buildkitd() {
+  k -n builder-system scale statefulset "buildkitd-$ns" --replicas 0 >/dev/null
+  k -n builder-system wait --for=delete "pod/buildkitd-$ns-0" --timeout 120s >/dev/null
+}
+# Waits for the BuildRun $1 and checks that it ran on the node $2.
 builds_on() {
   until_true "$ns/$1 did not finish within ${timeout}s" finished "$1"
   [[ $(run_field "$1" node) == "$2" ]] || fail "$ns/$1 ran on $(run_field "$1" node), not on $2"
@@ -102,12 +106,12 @@ if [[ $scenario == label ]]; then
   k -n builder-system rollout status deployment/zeabur-builder --timeout 120s
 fi
 
-# A cache on $first with the current settings, and no buildkitd.
+# A cache on $first with the current settings, and no buildkitd. A running one keeps old settings.
+stop_buildkitd
 k cordon "$other" >/dev/null
 request_run "$ns" whoami "first-$suffix"
 builds_on "first-$suffix" "$first"
-k -n builder-system scale statefulset "buildkitd-$ns" --replicas 0 >/dev/null
-k -n builder-system wait --for=delete "pod/buildkitd-$ns-0" --timeout 120s >/dev/null
+stop_buildkitd
 k uncordon "$other" >/dev/null
 
 case $scenario in
