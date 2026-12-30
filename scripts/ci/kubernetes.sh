@@ -206,6 +206,44 @@ EOF
     { kubectl -n "$ns" get builds -o jsonpath='{.items[*].status.conditions}' >&2; return 1; }
 }
 
+# TEMPORARY: the memory that buildkitd uses for real builds, without the page cache.
+measure_memory() {
+  [[ ${ZEABUR_CI_RBAC:-} == clusterWide ]] || return 0
+  local name url line anon peak
+  kubectl create namespace measure
+  while read -r name url; do
+    kubectl apply -f - <<YAML
+apiVersion: builder.zeabur.com/v1alpha1
+kind: Build
+metadata: {name: $name, namespace: measure}
+spec:
+  source: {type: git, git: {url: $url}}
+  builderRef: railpack
+YAML
+    peak=0
+    for _ in $(seq 1 450); do
+      line=$(kubectl -n builder-system exec buildkitd-measure-0 -- grep -E '^(anon|kernel) ' /sys/fs/cgroup/memory.stat 2>/dev/null || true)
+      anon=$(awk '{s += $2} END {print int(s / 1048576)}' <<<"$line")
+      ((anon <= peak)) || peak=$anon
+      line=$(kubectl -n measure get buildrun -l "builder.zeabur.com/build=$name" -o jsonpath='{.items[0].status.phase} {.items[0].status.reason}' 2>/dev/null || true)
+      [[ $line != Succeeded* && $line != Failed* ]] || break
+      sleep 1
+    done
+    echo "MEASURE $name: anon+kernel peak $peak MiB, $line, memory.peak $(kubectl -n builder-system exec buildkitd-measure-0 -- cat /sys/fs/cgroup/memory.peak)"
+    kubectl -n measure delete build "$name" --wait=false
+  done <<LIST
+next-template https://github.com/shadcn-ui/next-template
+next-hello https://github.com/render-examples/nextjs-hello-world
+sveltekit https://github.com/render-examples/sveltekit
+vue https://github.com/render-examples/vue-hello-world
+flask https://github.com/render-examples/flask-hello-world
+express https://github.com/render-examples/express-hello-world
+go https://github.com/render-examples/go-gin-web-server
+rust https://github.com/render-examples/rocket-rust-hello-world
+LIST
+  kubectl -n builder-system scale statefulset buildkitd-measure --replicas 0
+}
+
 tag="${ZEABUR_CI_IMAGE_TAG:-ci}"
 rbac="${ZEABUR_CI_RBAC:-clusterWide}"
 start_cluster
@@ -231,6 +269,7 @@ if ! {
     ./scripts/example-archive.sh k3d-zeabur-builder &&
     ./scripts/example-registry-ca.sh k3d-zeabur-builder &&
     ./scripts/example-cache-size.sh k3d-zeabur-builder &&
+    measure_memory &&
     ./scripts/example-move.sh k3d-zeabur-builder &&
     { [[ $rbac != namespaced ]] || unbound_namespace; }
 }; then
