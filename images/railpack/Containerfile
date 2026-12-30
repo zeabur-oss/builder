@@ -2,7 +2,7 @@
 # match the frontend's (ghcr.io/railwayapp/railpack-frontend) in the `railpack` ClusterBuilder.
 # Railpack is MIT-licensed: https://github.com/railwayapp/railpack
 FROM docker.io/library/alpine:3.25.1@sha256:deacde40308b959536d03736c06b3d40e090189155a25fe244ec5c606cf9dc2e
-ARG RAILPACK_VERSION=v0.43.0
+ARG RAILPACK_VERSION=v0.46.2
 ARG TARGETARCH
 RUN set -eu; \
     case "$TARGETARCH" in arm64) arch=arm64 ;; amd64) arch=x86_64 ;; *) exit 1 ;; esac; \

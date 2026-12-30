@@ -25,7 +25,7 @@ const SHA: &str = "3e1a9c2d4f0b5a6c7d8e9f0a1b2c3d4e5f6a7b8c";
 /// The `Build`'s uid, which names its saved plan.
 const UID: &str = "0b6e3f52-8c1d-4a7e-b0f9-1d2c3e4f5a6b";
 const DIGEST: &str = "sha256:5d2a8f1c0b9e7d6a4c3b2a1f0e9d8c7b6a5f4e3d2c1b0a9f8e7d6c5b4a3f2e1d";
-const RAILPACK: &str = "v0.43.0";
+const RAILPACK: &str = "v0.46.2";
 
 fn build(url: &str, context_dir: Option<&str>, env: Vec<BuildEnvVar>) -> Build {
     let mut build = Build::new(

@@ -33,7 +33,7 @@ railpackImage:
 # railpackImage.
 railpackFrontend:
   repository: ghcr.io/railwayapp/railpack-frontend
-  tag: v0.43.0
+  tag: v0.46.2
   digest: ""
 
 # Each namespace's buildkitd, rootful. The admission policy below allows only this image.
