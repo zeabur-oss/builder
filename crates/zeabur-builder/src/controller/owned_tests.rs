@@ -802,6 +802,32 @@ async fn a_build_says_why_its_images_are_not_deleted() {
 }
 
 #[tokio::test]
+async fn a_run_made_while_the_ref_was_asked_is_not_replaced() {
+    let world = World::in_memory().await;
+    let build = world.create_build().await;
+    let by_hand: BuildRun = serde_json::from_value(json!({
+        "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "BuildRun",
+        "metadata": {"name": "by-hand"},
+        "spec": {"buildRef": NAME},
+    }))
+    .unwrap();
+    let mut before = Vec::new();
+    write::create_once(&world.api(), &by_hand).await.unwrap();
+
+    let next = next_run(
+        &world.api(),
+        &build,
+        &digest('b'),
+        &mut before,
+        Trigger::Poll,
+    )
+    .await
+    .unwrap();
+    assert_eq!(next, Some(decide::NextRun::default()));
+    assert_eq!(before.len(), 1);
+}
+
+#[tokio::test]
 async fn a_run_of_a_deleted_build_starts_no_job() {
     let world = World::in_memory().await;
     let (build, mut run) = world.build_with_run().await;

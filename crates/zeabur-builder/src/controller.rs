@@ -560,11 +560,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
 
     let builder = find_builder(&ctx, &build, &mut status, at).await?;
 
-    let mut runs = runs_api
-        .list(&ListParams::default().fields(&format!("spec.buildRef={name}")))
-        .await?
-        .items;
-    runs.retain(|run| decide::belongs_to(run, &build));
+    let mut runs = runs_of(&runs_api, &build).await?;
     // Runs are ordered by their creation times. The next one gets a later second than these.
     if decide::same_second(&runs, now()) {
         return Ok(Action::requeue(Duration::from_secs(1)));
@@ -592,7 +588,9 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         } else {
             Trigger::Poll
         };
-        let next = decide::next_run(&build, sha, &runs, found_by);
+        let Some(next) = next_run(&runs_api, &build, sha, &mut runs, found_by).await? else {
+            return Ok(Action::requeue(Duration::from_secs(1)));
+        };
         for cancel in &next.cancel {
             cancel_run(&ctx, &build, cancel).await?;
         }
@@ -644,6 +642,35 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         notify_targets(&ctx, &build, run).await?;
     }
     Ok(Action::requeue(requeue))
+}
+
+/// The runs of `build`, whoever made them.
+async fn runs_of(api: &Api<BuildRun>, build: &Build) -> Result<Vec<BuildRun>, ControllerError> {
+    let selector = ListParams::default().fields(&format!("spec.buildRef={}", build.name_any()));
+    let mut runs = api.list(&selector).await?.items;
+    runs.retain(|run| decide::belongs_to(run, build));
+    Ok(runs)
+}
+
+/// [`decide::next_run`]. Before a run is made it reads `runs` again: a run that someone made while
+/// the controller asked the Git server counts too. `None` when the next run has to wait for a
+/// later second than those.
+async fn next_run(
+    api: &Api<BuildRun>,
+    build: &Build,
+    sha: &str,
+    runs: &mut Vec<BuildRun>,
+    found_by: Trigger,
+) -> Result<Option<decide::NextRun>, ControllerError> {
+    let next = decide::next_run(build, sha, runs, found_by);
+    if next.create.is_none() {
+        return Ok(Some(next));
+    }
+    *runs = runs_of(api, build).await?;
+    if decide::same_second(runs, now()) {
+        return Ok(None);
+    }
+    Ok(Some(decide::next_run(build, sha, runs, found_by)))
 }
 
 /// The commit the ref points at now.
@@ -2294,18 +2321,14 @@ async fn remove(ctx: &Context, build: &Build) -> Result<Action, ControllerError>
 async fn stop_runs(ctx: &Context, build: &Build) -> Result<bool, ControllerError> {
     let namespace = build.namespace().unwrap_or_default();
     let api = Api::<BuildRun>::namespaced(ctx.client.clone(), &namespace);
-    let runs = api
-        .list(&ListParams::default().fields(&format!("spec.buildRef={}", build.name_any())))
-        .await?;
-    let mut stopped = true;
-    for run in runs.iter().filter(|run| decide::belongs_to(run, build)) {
-        stopped = false;
+    let runs = runs_of(&api, build).await?;
+    for run in &runs {
         api.delete(&run.name_any(), &DeleteParams::background())
             .await
             .map(drop)
             .or_else(not_found)?;
     }
-    Ok(stopped && running_run(ctx, build, None).await?.is_none())
+    Ok(runs.is_empty() && running_run(ctx, build, None).await?.is_none())
 }
 
 /// Deletes every image in the archive and image repositories of the `Build` `namespace/name`.
