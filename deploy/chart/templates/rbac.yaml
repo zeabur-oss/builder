@@ -10,9 +10,10 @@ metadata:
   name: {{ .Release.Name }}-zeabur-builder
   labels: {{- include "builder.labels" . | nindent 4 }}
 rules:
+  # patch: the finalizer that keeps a Build until its images are deleted.
   - apiGroups: [builder.zeabur.com]
     resources: [builds]
-    verbs: [get, list, watch]
+    verbs: [get, list, watch, patch]
   - apiGroups: [builder.zeabur.com]
     resources: [clusterbuilders]
     verbs: [get]
@@ -100,8 +101,7 @@ subjects:
   - {kind: ServiceAccount, name: zeabur-builder, namespace: {{ .Release.Namespace }}}
 {{- end }}
 ---
-# Each namespace's buildkitd, the GitHub App's installation grants and the records of
-# the repositories pushed for each Build, in this namespace only.
+# Each namespace's buildkitd and the GitHub App's installation grants, in this namespace only.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
@@ -131,10 +131,10 @@ rules:
     resourceNames: [registry-ca]
     verbs: [patch]
   {{- end }}
-  # The grants, and one record per Build. `create` and `list` cannot be limited to names.
+  # The grants.
   - apiGroups: [""]
     resources: [configmaps]
-    verbs: [get, list, create, update, delete]
+    verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding

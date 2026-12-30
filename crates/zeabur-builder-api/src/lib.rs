@@ -39,6 +39,10 @@ use kube::CustomResourceExt as _;
 /// The API group.
 pub const GROUP: &str = "builder.zeabur.com";
 
+/// On a `Build` that may have images in the default registry: the controller deletes them before
+/// the `Build` goes.
+pub const FINALIZER: &str = "builder.zeabur.com/images";
+
 /// Labels on every Job and Pod of a build, for log collectors and selectors.
 pub mod labels {
     /// The `Build`.

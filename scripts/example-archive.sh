@@ -212,34 +212,18 @@ curl -fsS -H "$AUTH" -X PUT -H 'Content-Type: application/vnd.oci.image.manifest
   --data-binary @manifest.json "$BASE/v2/$REPO/manifests/1" -o /dev/null
 EOF
 
-recorded=$(k -n builder-system get configmap -l builder.zeabur.com/repositories=true -o json |
-  jq -r --arg ns "$a" '.items[].data | select(.namespace == $ns and .name == "app") | .repositories')
-if [[ $recorded == "$a/app"$'\n'"$a/app/source" ]]; then
-  ok "the controller records $a/app's repositories"
-else
-  wrong "the record of $a/app: $recorded"
-fi
-
-# A Build of that name claims its repositories when it starts and clears them when it goes. The
-# controller handles delete events in order, so A/handmade is done once A/app's repositories are.
+# A Build that never got a token to push goes at once, and leaves what others pushed.
 build "$a" handmade "{type: archive}" | k apply -f - >/dev/null
 k -n "$a" wait build/handmade --timeout 60s --for=jsonpath='{.status.observedGeneration}'=1 >/dev/null
-k -n "$a" delete build handmade >/dev/null
-k -n "$a" delete build app >/dev/null
-deadline=$(($(date +%s) + 120))
+k -n "$a" delete build handmade --timeout 60s >/dev/null
+k -n "$a" delete build app --timeout 120s >/dev/null
 for repository in "$a/app" "$a/app/source"; do
-  while :; do
-    state=$(tags "$repository")
-    if [[ $state == missing ]]; then
-      ok "deleting $a/app deletes $repository"
-      break
-    fi
-    if (($(date +%s) >= deadline)); then
-      wrong "$repository has tags after deleting $a/app"
-      break
-    fi
-    sleep 3
-  done
+  state=$(tags "$repository")
+  if [[ $state == missing ]]; then
+    ok "deleting $a/app deletes $repository"
+  else
+    wrong "$repository has tags after deleting $a/app"
+  fi
 done
 code=$(status "$a/handmade/manifests/1") || {
   echo "cannot check $a/handmade: registry request failed" >&2

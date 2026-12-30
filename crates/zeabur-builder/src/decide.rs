@@ -21,7 +21,7 @@ use zeabur_builder_api::build_run::{
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilderSpec, ModelAuth, Planner};
 use zeabur_builder_api::common::{Condition, ConditionStatus, ConditionType, SecretKeyRef};
-use zeabur_builder_api::{annotations, labels};
+use zeabur_builder_api::{FINALIZER, annotations, labels};
 use zeabur_builder_core::plan::{self, Info};
 use zeabur_builder_core::refusal::Refusal;
 use zeabur_builder_core::result::{self, BuildResult, FailureReason, Outcome, Step};
@@ -109,14 +109,6 @@ pub(crate) fn next_poll(status: &BuildStatus, interval: Duration, now: Timestamp
     status.source.resolved_time.map_or(interval, |last| {
         interval.saturating_sub(now.duration_since(last).unsigned_abs())
     })
-}
-
-/// Whether the registry refuses, at `now`, every token that expires by `until`, even with its
-/// clock [`crate::registry::CLOCK_SKEW`] behind the controller's.
-pub(crate) fn tokens_expired(until: Timestamp, now: Timestamp) -> bool {
-    until
-        .checked_add(crate::registry::CLOCK_SKEW)
-        .is_ok_and(|t| t < now)
 }
 
 /// Finished `BuildRun`s kept when the `Build` sets no limit.
@@ -1175,10 +1167,10 @@ pub(crate) fn idlest<'a>(
         .map(|(namespace, _)| namespace)
 }
 
-/// Whether another run of the `Build` still has a Job, or a Pod that has not stopped, which a
-/// run waits for: a replaced build never overlaps the one that replaced it.
-pub(crate) fn previous_running(jobs: &[Job], pods: &[Pod], run: &str) -> Option<String> {
-    let other = |name: &Option<String>| name.as_deref() != Some(run);
+/// A run other than `except` that still has a Job, or a Pod that has not stopped. A new run waits
+/// for it: a replaced build never overlaps the one that replaced it.
+pub(crate) fn running_run(jobs: &[Job], pods: &[Pod], except: Option<&str>) -> Option<String> {
+    let other = |name: &Option<String>| except.is_none() || name.as_deref() != except;
     let label = |meta: &ObjectMeta| {
         meta.labels
             .as_ref()
@@ -1319,6 +1311,17 @@ pub(crate) fn repositories(default_registry: &str, namespace: &str, name: &str) 
         ),
         image,
     ]
+}
+
+/// Whether [`FINALIZER`] keeps `build` until its images are deleted.
+pub(crate) fn is_held(build: &Build) -> bool {
+    build.finalizers().iter().any(|f| f == FINALIZER)
+}
+
+/// Whether the runs of `build` push to `default_registry`, or the client its archives.
+pub(crate) fn pushes_to(build: &Build, default_registry: &str) -> bool {
+    matches!(build.spec.source.kind, SourceKind::Archive)
+        || owned(build, default_registry).is_ok_and(|owned| owned.image.is_some())
 }
 
 /// The repositories of `build` in `default_registry`. An image on the default registry's host

@@ -48,8 +48,8 @@ enum Fault {
     Replace,
 }
 
-/// An in-memory API server. It keeps `uid`, `resourceVersion` and delete preconditions as
-/// kube-apiserver does.
+/// An in-memory API server. It keeps `uid`, `resourceVersion`, finalizers and delete preconditions
+/// as kube-apiserver does.
 #[derive(Default)]
 struct Cluster {
     /// By path.
@@ -65,6 +65,23 @@ fn failure(code: u16, reason: &str) -> (u16, Value) {
         "reason": reason, "message": reason, "code": code,
     });
     (code, status)
+}
+
+fn has_finalizers(object: &Value) -> bool {
+    object["metadata"]["finalizers"]
+        .as_array()
+        .is_some_and(|all| !all.is_empty())
+}
+
+/// A JSON merge patch (RFC 7386).
+fn merge(target: &mut Value, patch: &Value) {
+    let Some(patch) = patch.as_object() else {
+        *target = patch.clone();
+        return;
+    };
+    for (key, value) in patch {
+        merge(&mut target[key], value);
+    }
 }
 
 impl Cluster {
@@ -162,12 +179,30 @@ impl Cluster {
                 stored["status"] = sent["status"].clone();
                 (200, self.put(path.to_owned(), stored))
             }
-            "PUT" => {
-                if sent["metadata"]["resourceVersion"] != meta["resourceVersion"] {
+            "PATCH" => {
+                if ["uid", "resourceVersion"].iter().any(|key| {
+                    !sent["metadata"][key].is_null() && sent["metadata"][key] != meta[key]
+                }) {
                     return failure(409, "Conflict");
                 }
-                stored["data"] = sent["data"].clone();
-                stored["spec"] = sent["spec"].clone();
+                // A server-side apply names the object's kind; a merge patch here does not.
+                if sent["kind"].is_null() {
+                    merge(&mut stored, &sent);
+                } else {
+                    let own = &sent["metadata"]["finalizers"][0];
+                    let mut all = meta["finalizers"].as_array().cloned().unwrap_or_default();
+                    if !all.contains(own) {
+                        if !meta["deletionTimestamp"].is_null() {
+                            return failure(422, "Invalid");
+                        }
+                        all.push(own.clone());
+                    }
+                    stored["metadata"]["finalizers"] = json!(all);
+                }
+                if !stored["metadata"]["deletionTimestamp"].is_null() && !has_finalizers(&stored) {
+                    self.objects.remove(path);
+                    return (200, stored);
+                }
                 (200, self.put(path.to_owned(), stored))
             }
             "DELETE" => {
@@ -177,6 +212,10 @@ impl Cluster {
                     .any(|key| !want[key].is_null() && want[key] != meta[key])
                 {
                     return failure(409, "Conflict");
+                }
+                if has_finalizers(&stored) {
+                    stored["metadata"]["deletionTimestamp"] = json!("2026-10-22T07:00:00Z");
+                    return (200, self.put(path.to_owned(), stored));
                 }
                 self.objects.remove(path);
                 (200, stored)
@@ -324,7 +363,6 @@ fn context(client: &Client, namespace: &str, default_registry: &str) -> Arc<Cont
         settings,
         github: Arc::new(github),
         admitting: Arc::default(),
-        clearing: tokio::sync::Mutex::new(()),
         runs: kube::runtime::reflector::store().0,
     })
 }
@@ -419,11 +457,41 @@ impl World {
         apply_status(&self.api(), &build, &status).await.unwrap()
     }
 
+    /// A `Build` that pushed before.
+    async fn held_build(&self) -> Build {
+        let build = self.create_build().await;
+        hold(&self.ctx, &build, None).await.unwrap().unwrap()
+    }
+
     async fn delete_build(&self) {
         self.api::<Build>()
             .delete(NAME, &DeleteParams::default())
             .await
             .unwrap();
+    }
+
+    async fn build(&self) -> Option<Build> {
+        self.api::<Build>().get_opt(NAME).await.unwrap()
+    }
+
+    /// Reconciles the `Build` until it is gone, as the controller does.
+    async fn build_goes(&self) {
+        (async || match self.build().await {
+            Some(build) => {
+                reconcile_build(Arc::new(build), Arc::clone(&self.ctx))
+                    .await
+                    .unwrap();
+                Err("the Build stays")
+            }
+            None => Ok(()),
+        })
+        .retry(
+            ConstantBuilder::default()
+                .with_delay(Duration::from_millis(200))
+                .with_max_times(150),
+        )
+        .await
+        .unwrap();
     }
 
     fn repository(&self) -> String {
@@ -507,40 +575,52 @@ fn digest(of: char) -> String {
     format!("sha256:{}", of.to_string().repeat(64))
 }
 
-async fn a_build_made_again_clears_only_the_earlier_ones_images(world: &World) {
-    let old = world.create_build().await;
-    world.run_pushes(&old, "old").await;
+async fn a_deleted_build_goes_after_its_images(world: &World) {
+    let (build, run) = world.build_with_run().await;
+    world.run_pushes(&build, "old").await;
+    world.create_job(&run, true).await;
     world.delete_build().await;
-    let new = world.create_build().await;
-    let namespace = &world.namespace;
 
-    claim_repositories(&world.ctx, &new).await.unwrap();
-    assert!(world.tags().is_empty(), "the earlier Build's image stays");
-    let (record, _) = record::get(&records(&world.ctx), namespace, NAME)
+    let build = world.build().await.expect("the Build waits for its images");
+    let action = reconcile_build(Arc::new(build.clone()), Arc::clone(&world.ctx))
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(record.owner.map(|o| o.uid), new.metadata.uid);
+    assert_eq!(action, Action::requeue(STOP_POLL));
+    assert!(world.runs().await.is_empty(), "the run stays");
+    assert_eq!(world.tags(), ["old"], "its Job can still push");
 
+    if world.fake.is_some() {
+        // Kubernetes deletes the Job of a deleted run, some time later.
+        let action = reconcile_build(Arc::new(build.clone()), Arc::clone(&world.ctx))
+            .await
+            .unwrap();
+        assert_eq!(action, Action::requeue(STOP_POLL));
+        assert_eq!(world.tags(), ["old"], "its Job can still push");
+        delete_job(
+            &world.api(),
+            &world.api::<Job>().get(&run.name_any()).await.unwrap(),
+        )
+        .await
+        .unwrap();
+    }
+    world.build_goes().await;
+    assert!(world.tags().is_empty(), "the image stays");
+
+    // A reconcile of the deleted Build from a cache that is behind.
+    let new = world.create_build().await;
     world.run_pushes(&new, "new").await;
-    // The delete event of the earlier Build, and a reconcile of it from a cache that is behind.
-    clear_if_gone(&world.ctx, namespace, NAME).await.unwrap();
-    claim_repositories(&world.ctx, &old).await.unwrap();
-    assert_eq!(world.tags(), ["new"]);
-
     world.delete_build().await;
-    sweep_registry(&world.ctx).await.unwrap();
-    assert!(world.tags().is_empty(), "the deleted Build's image stays");
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_eq!(world.tags(), ["new"]);
+    world.build_goes().await;
 }
 
 /// `failing`: the status write after the run is made fails. Otherwise the second reconcile only
 /// starts from the `Build` as it was before that write.
-async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
-    let old = world.create_build().await;
-    world.run_pushes(&old, "old").await;
-    world.delete_build().await;
-    let new = Arc::new(world.create_build().await);
-
+async fn a_reconcile_that_runs_again_makes_no_second_run(world: &World, failing: bool) {
+    let build = Arc::new(world.create_build().await);
     if failing {
         world.fault(
             Method::PATCH,
@@ -548,15 +628,16 @@ async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
             Fault::Refuse,
         );
     }
-    let first = reconcile_build(Arc::clone(&new), Arc::clone(&world.ctx)).await;
+    let first = reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx)).await;
     assert_eq!(first.is_err(), failing, "{first:?}");
-    assert!(world.tags().is_empty(), "the earlier Build's image stays");
     assert_eq!(world.runs().await.len(), 1);
 
-    world.run_pushes(&new, "new").await;
-    let replay = || reconcile_build(Arc::clone(&new), Arc::clone(&world.ctx));
+    let replay = || reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx));
     if failing {
-        replay().await.unwrap();
+        let build = world.build().await.unwrap();
+        reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+            .await
+            .unwrap();
     } else {
         // In the second the run was created in, a reconcile only asks to be called again.
         let refused = (async || match replay().await {
@@ -573,64 +654,41 @@ async fn images_stay_when_a_reconcile_runs_again(world: &World, failing: bool) {
         assert!(matches!(refused, ControllerError::Kube(kube::Error::Api(e)) if e.is_conflict()));
     }
     assert_eq!(world.runs().await.len(), 1);
-    assert_eq!(world.tags(), ["new"]);
 }
 
-async fn images_stay_when_the_record_is_of_another_registry(world: &World) {
-    let before = context(&world.ctx.client, &world.namespace, "registry.example.com");
-    let old = world.create_build().await;
-    let until = now() + Duration::from_mins(10);
-    record_push(&before, &old, &world.repository(), until)
-        .await
-        .unwrap();
+async fn images_by_hand_stay_when_the_build_never_pushed(world: &World) {
     world.put_image("by-hand");
+    world.create_build().await;
     world.delete_build().await;
-
-    sweep_registry(&world.ctx).await.unwrap();
+    assert!(world.build().await.is_none(), "the Build waits for nothing");
     assert_eq!(world.tags(), ["by-hand"]);
-    let new = world.create_build().await;
-    claim_repositories(&world.ctx, &new).await.unwrap();
-    assert_eq!(world.tags(), ["by-hand"]);
-
-    // The new Build's own push is recorded for this registry.
-    world.run_pushes(&new, "new").await;
-    world.delete_build().await;
-    sweep_registry(&world.ctx).await.unwrap();
-    assert_eq!(world.tags(), Vec::<String>::new());
 }
 
-async fn images_stay_when_the_record_names_no_uid(world: &World) {
-    let record: ConfigMap = serde_json::from_value(json!({
-        "metadata": {
-            "name": record::object_name(&world.namespace, NAME),
-            "labels": {"builder.zeabur.com/repositories": "true"},
-        },
-        "data": {
-            "namespace": world.namespace,
-            "name": NAME,
-            "repositories": format!("{0}\n{0}/source", world.repository()),
-            "tokensUntil": "2026-12-01T00:00:00Z",
-        },
-    }))
-    .unwrap();
-    write::create_once(&records(&world.ctx), &record)
+/// Another manager holds the finalizers of a `Build` restored from a backup.
+async fn a_restored_build_goes_and_keeps_the_finalizers_of_others(world: &World) {
+    let other = "example.com/other";
+    let build = world.create_build().await;
+    let restored = json!({"metadata": {"finalizers": [other, FINALIZER]}});
+    world
+        .api::<Build>()
+        .patch(NAME, &PatchParams::apply("backup"), &Patch::Merge(restored))
         .await
         .unwrap();
+    hold(&world.ctx, &build, None).await.unwrap();
     world.put_image("old");
+    world.delete_build().await;
 
-    sweep_registry(&world.ctx).await.unwrap();
-    assert_eq!(world.tags(), ["old"]);
-    let new = world.create_build().await;
-    claim_repositories(&world.ctx, &new).await.unwrap();
-    assert_eq!(world.tags(), ["old"]);
-
-    world.run_pushes(&new, "new").await;
-    let (record, _) = record::get(&records(&world.ctx), &world.namespace, NAME)
+    let build = world.build().await.unwrap();
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
         .await
-        .unwrap()
         .unwrap();
-    assert_eq!(record.owner.map(|o| o.uid), new.metadata.uid);
-    assert_eq!(record.repositories, BTreeSet::from([world.repository()]));
+    assert_eq!(world.tags(), Vec::<String>::new());
+    let build = world.build().await.unwrap();
+    assert_eq!(build.finalizers(), [other]);
+    write::remove_finalizer(&world.api(), &build, other)
+        .await
+        .unwrap();
+    assert!(world.build().await.is_none());
 }
 
 async fn a_cancelled_run_takes_its_own_job_along(world: &World) {
@@ -666,23 +724,93 @@ async fn a_cancelled_run_leaves_a_job_it_does_not_control(world: &World) {
 }
 
 #[tokio::test]
-async fn a_build_made_again_clears_only_the_earlier_ones_images_in_memory() {
-    a_build_made_again_clears_only_the_earlier_ones_images(&World::in_memory().await).await;
+async fn a_deleted_build_goes_after_its_images_in_memory() {
+    Box::pin(a_deleted_build_goes_after_its_images(
+        &World::in_memory().await,
+    ))
+    .await;
 }
 
 #[tokio::test]
-async fn images_stay_when_the_status_write_failed_after_the_run_was_made() {
-    images_stay_when_a_reconcile_runs_again(&World::in_memory().await, true).await;
+async fn a_failed_status_write_makes_no_second_run() {
+    a_reconcile_that_runs_again_makes_no_second_run(&World::in_memory().await, true).await;
 }
 
 #[tokio::test]
-async fn images_stay_when_the_record_is_of_another_registry_in_memory() {
-    images_stay_when_the_record_is_of_another_registry(&World::in_memory().await).await;
+async fn images_by_hand_stay_when_the_build_never_pushed_in_memory() {
+    images_by_hand_stay_when_the_build_never_pushed(&World::in_memory().await).await;
 }
 
 #[tokio::test]
-async fn images_stay_when_the_record_names_no_uid_in_memory() {
-    images_stay_when_the_record_names_no_uid(&World::in_memory().await).await;
+async fn a_restored_build_goes_and_keeps_the_finalizers_of_others_in_memory() {
+    a_restored_build_goes_and_keeps_the_finalizers_of_others(&World::in_memory().await).await;
+}
+
+#[tokio::test]
+async fn a_build_that_pushed_before_the_upgrade_gets_the_finalizer() {
+    let world = World::in_memory().await;
+    let mut build = world.create_build().await;
+    build.spec.suspend = true;
+    build.status = Some(BuildStatus {
+        last_run: Some(LastRun {
+            name: "before".to_owned(),
+            revision: Some(digest('a')),
+            time: None,
+            spec_hash: None,
+        }),
+        ..BuildStatus::default()
+    });
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert!(decide::is_held(&world.build().await.unwrap()));
+}
+
+#[tokio::test]
+async fn a_build_says_why_its_images_are_not_deleted() {
+    let world = World::in_memory().await;
+    let build = world.create_build().await;
+    world.run_pushes(&build, "old").await;
+    world.delete_build().await;
+    let key = world.api::<Secret>().get("registry-key").await.unwrap();
+    world
+        .api::<Secret>()
+        .delete("registry-key", &DeleteParams::default())
+        .await
+        .unwrap();
+
+    let build = world.build().await.unwrap();
+    assert!(
+        reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+            .await
+            .is_err()
+    );
+    let build = world.build().await.expect("the Build waits");
+    let ready = build
+        .status
+        .as_ref()
+        .and_then(|s| s.conditions.iter().find(|c| c.kind == ConditionType::Ready))
+        .unwrap();
+    assert_eq!(ready.reason, ConditionReason::ImagesNotDeleted.to_string());
+    assert!(ready.message.contains("registry-key"), "{}", ready.message);
+
+    write::create_once(&world.api::<Secret>(), &key)
+        .await
+        .unwrap();
+    world.build_goes().await;
+    assert_eq!(world.tags(), Vec::<String>::new());
+}
+
+#[tokio::test]
+async fn a_run_of_a_deleted_build_starts_no_job() {
+    let world = World::in_memory().await;
+    let (build, mut run) = world.build_with_run().await;
+    world.run_pushes(&build, "old").await;
+    world.delete_build().await;
+    Box::pin(start(&world.ctx, &mut run, BuildRunStatus::default()))
+        .await
+        .unwrap();
+    assert!(!world.has_job(&run).await);
 }
 
 #[tokio::test]
@@ -851,21 +979,21 @@ async fn deletes_only_its_own_on_a_cluster() {
             .unwrap()
             .unwrap();
     }
-    on_a_cluster(
-        "made-again",
-        a_build_made_again_clears_only_the_earlier_ones_images,
-    )
+    Box::pin(on_a_cluster(
+        "deleted",
+        a_deleted_build_goes_after_its_images,
+    ))
     .await;
     on_a_cluster("runs-again", async |world: &World| {
-        images_stay_when_a_reconcile_runs_again(world, false).await;
+        a_reconcile_that_runs_again_makes_no_second_run(world, false).await;
     })
     .await;
+    on_a_cluster("by-hand", images_by_hand_stay_when_the_build_never_pushed).await;
     on_a_cluster(
-        "registry",
-        images_stay_when_the_record_is_of_another_registry,
+        "restored",
+        a_restored_build_goes_and_keeps_the_finalizers_of_others,
     )
     .await;
-    on_a_cluster("no-uid", images_stay_when_the_record_names_no_uid).await;
     on_a_cluster("own-job", a_cancelled_run_takes_its_own_job_along).await;
     on_a_cluster(
         "other-job",
@@ -1000,6 +1128,7 @@ async fn a_recreated_build_starts_its_own_run_for_the_same_revision() {
     let world = World::in_memory().await;
     let (_, old) = world.build_with_run().await;
     world.delete_build().await;
+    world.build_goes().await;
     let new = world.create_build().await;
     reconcile_build(Arc::new(new.clone()), Arc::clone(&world.ctx))
         .await
@@ -1026,7 +1155,7 @@ async fn a_recreated_build_starts_its_own_run_for_the_same_revision() {
 #[tokio::test]
 async fn the_run_recovers_a_lost_build_status_before_it_is_deleted() {
     let world = World::in_memory().await;
-    let build = Arc::new(world.create_build().await);
+    let build = Arc::new(world.held_build().await);
     world.fault(
         Method::PATCH,
         &format!("builds/{NAME}/status"),
@@ -1446,29 +1575,6 @@ async fn a_run_that_finished_since_the_list_keeps_its_result() {
 }
 
 #[tokio::test]
-async fn a_failed_cleanup_does_not_block_other_deleted_builds() {
-    let world = World::in_memory().await;
-    let mut names = ["first", "second"];
-    names.sort_by_key(|name| record::object_name(&world.namespace, name));
-    let mut build = world.create_build().await;
-    world.delete_build().await;
-    for name in names {
-        build.metadata.name = Some(name.to_owned());
-        let image = format!("{}/{name}", world.namespace);
-        record_push(&world.ctx, &build, &image, now())
-            .await
-            .unwrap();
-        lock(&world.images).insert(format!("{image}:latest"));
-    }
-    let [failed, other] = names;
-    world.fault(Method::GET, &format!("builds/{failed}"), Fault::Refuse);
-    assert!(sweep_registry(&world.ctx).await.is_err());
-    assert!(!lock(&world.images).contains(&format!("{}/{other}:latest", world.namespace)));
-    sweep_registry(&world.ctx).await.unwrap();
-    assert!(lock(&world.images).is_empty());
-}
-
-#[tokio::test]
 async fn a_stale_build_cannot_write_the_status_of_its_replacement() {
     let world = World::in_memory().await;
     let old = world.create_build().await;
@@ -1485,7 +1591,7 @@ async fn a_stale_build_cannot_write_the_status_of_its_replacement() {
 #[tokio::test]
 async fn pruning_waits_until_the_build_records_its_newest_attempt() {
     let world = World::in_memory().await;
-    let mut build = world.create_build().await;
+    let mut build = world.held_build().await;
     build.spec.history_limit = Some(1);
     let runs = world.api::<BuildRun>();
     let old = create_run(&runs, &build, &digest('b'), None, Trigger::Poll, None)
@@ -1569,7 +1675,7 @@ async fn reconciled(world: &World) -> BuildRunStatus {
 #[tokio::test]
 async fn a_run_builds_the_archive_uploaded_for_it_and_nothing_else_starts() {
     let world = World::in_memory().await;
-    let build = Arc::new(world.create_build().await);
+    world.create_build().await;
     let run = ask(&world).await;
 
     // The cluster has no slot left, so the run waits with what it found.
@@ -1600,7 +1706,9 @@ async fn a_run_builds_the_archive_uploaded_for_it_and_nothing_else_starts() {
     // It keeps its token while it waits, and no other run starts.
     assert_eq!(reconciled(&world).await, waits);
     assert_eq!(secrets.get(&upload.secret_name).await.unwrap(), secret);
-    reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
+    let build = world.build().await.unwrap();
+    assert!(decide::is_held(&build), "the archive outlives the Build");
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
         .await
         .unwrap();
     assert_eq!(world.runs().await.len(), 1);
@@ -1612,9 +1720,12 @@ async fn a_run_builds_the_archive_uploaded_for_it_and_nothing_else_starts() {
     assert_eq!(status.source.unwrap().revision, found);
 
     // Other settings build the same archive, whatever the registry has by then.
-    let mut build = world.api::<Build>().get(NAME).await.unwrap();
-    build.spec.output.get_or_insert_default().extra_tags = vec!["latest".to_owned()];
-    write::replace_at(&world.api(), &build).await.unwrap();
+    let changed = json!({"spec": {"output": {"extraTags": ["latest"]}}});
+    let build = world
+        .api::<Build>()
+        .patch(NAME, &PatchParams::default(), &Patch::Merge(changed))
+        .await
+        .unwrap();
     lock(&world.images).clear();
     let status = reconciled(&world).await;
     assert_eq!(status.source.unwrap().revision, found);

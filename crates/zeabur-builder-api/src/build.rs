@@ -572,6 +572,8 @@ pub enum ConditionReason {
     Succeeded,
     /// `Ready`: the newest attempt of the current settings failed without a reason.
     Failed,
+    /// `Ready`: the `Build` is being deleted, and the registry has not deleted its images.
+    ImagesNotDeleted,
     /// A reason this version does not know.
     #[serde(other)]
     Unknown,

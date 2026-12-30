@@ -25,20 +25,34 @@ printf '{"auths":{"zot.zot.svc:5000":{"registrytoken":"%s"}}}' "$TOKEN" > auth.j
 oras push --registry-config auth.json zot.zot.svc:5000/zeabur_admin/tools:v1 ./file
 ```
 
-即使路径是 `<namespace>/<name>` 格式，控制器也不会删除这些镜像。控制器只会删除为 Build 记录的仓库，详见下方说明。如果控制器之后为某个 Build 记录了同一个仓库，即使该 Build 从未成功推送镜像，删除它时也会一并删除你推送的标签。
+控制器不会删除这些镜像，除非路径与某个推送到这个镜像仓库的 Build 相同。删除那个 Build 时，也会一并删除你推送的标签。
 
 ## 清理镜像与源代码
 
-删除 Build 时，无论单独删除还是随 Namespace 一起删除，控制器都会删除下列仓库及其所有标签（tag）：
+无论单独删除 Build，还是随 Namespace 一起删除，控制器都会先停止它的构建，再删除下列仓库及其所有标签（tag），最后 Build 才会消失。
 
 - `<namespace>/<build>/source`
 - `<namespace>/<build>`
 
-控制器只会删除为这个 Build 记录的仓库，即使从未成功推送也是如此。发出能推送到某个仓库的令牌前，控制器会先把仓库记在自己 Namespace 的 ConfigMap 里，每个 Build 一个。没有记录的仓库会保留，即使路径相符也一样。
+在此之前，finalizer `builder.zeabur.com/images` 会让 Build 保留。控制器在第一次发出能推送的令牌前添加它。从未拿到这种令牌的 Build 会立刻删除，镜像仓库里的镜像也都会保留。其他镜像仓库里的镜像会保留。
 
-记录里还有 Build 的 UID 和镜像仓库的地址。同名的新 Build 会删除前一个 Build 留下的镜像，并保留自己的。更换默认镜像仓库后，控制器不会再删除旧仓库里的镜像。
+### Build 一直处于删除中
 
-控制器会处理删除事件，也会在启动时及每 10 分钟检查这些记录，补上遗漏的清理。某个 Build 清理失败时，控制器会接着处理其他 Build，等本轮结束 15 秒后再扫描。移除镜像可能需要多个扫描周期。
+镜像仓库没有响应时，Build 会保留，控制器每 30 秒重试一次。此时 `Ready` condition 的 reason 是 `ImagesNotDeleted`，message 会写明失败原因：
+
+```sh
+kubectl -n team-a get build api -o jsonpath='{.status.conditions[?(@.type=="Ready")].message}'
+```
+
+如果镜像仓库或控制器不会再恢复，就移除 finalizer。Build 会删除，镜像则留在仓库里：
+
+```sh
+kubectl -n team-a patch build api --type merge -p '{"metadata":{"finalizers":null}}'
+```
+
+卸载 Zeabur Builder 前，先删除不再需要的 Build。卸载后，带有这个 finalizer 的 Build 需要你移除 finalizer 才能删除。
+
+### 自行删除镜像
 
 管理员可以从控制器 Pod 获取用于删除镜像的令牌。
 
@@ -106,16 +120,7 @@ Helm chart 会在密钥所在的 Namespace 中添加 Role，只授予该 Secret 
 
 控制器使用现有的 Secret 权限写入 `<run>-upload` Secret。
 
-记录是控制器 Namespace 中带有 `builder.zeabur.com/repositories: "true"` 标签的 ConfigMap。Build 删除后，记录会保留到它的令牌全部过期为止。
-
-v0.3.10 及更早版本的记录没有 UID，控制器不会根据这些记录删除任何镜像。Build 下次推送时，记录会补上 UID。用这个命令列出记录和 UID：
-
-```sh
-kubectl -n builder-system get configmap -l builder.zeabur.com/repositories=true \
-  -o custom-columns=RECORD:.metadata.name,NAMESPACE:.data.namespace,BUILD:.data.name,UID:.data.uid
-```
-
 ## 已知限制
 
-- **删除 Build 不会撤销令牌**。令牌过期前会持续有效。run 令牌能在清理后再次推送镜像，如果 registry 没有变更，且该 Namespace 中没有同名的 Build，控制器会在后续扫描成功时删除这些镜像。
+- **删除 Build 不会撤销令牌**。令牌过期前仍然有效：上传令牌是 15 分钟，run 令牌在默认的 Job 运行时限下是 70 分钟。Build 删除后才用这些令牌推送的镜像会留在镜像仓库里，之后创建同名的 Build 再删除，才会一起清理。
 - **令牌绑定仓库名称，不绑定 Namespace UID**。删除 Namespace 后，如果有人创建同名 Namespace，旧 Namespace 的 run 令牌过期前，仍能推送到新 Namespace 的仓库。使用默认 Job 运行时限时，run 令牌的有效期为 70 分钟（60 分钟加上 10 分钟）。还要为时钟偏差预留 1 分钟。删除 Namespace 后，请等待超过 71 分钟，再把名称交给其他团队。
