@@ -261,8 +261,7 @@ pub(crate) async fn wake(
             client: client_pems,
         }));
     }
-    // A Pod without a node runs no build. If it got ready since, the StatefulSet changed and the
-    // deletion fails.
+    // A Pod without a node runs no build. The deletion fails if the StatefulSet changed since.
     if pod.as_deref().is_some_and(waited_for_a_node)
         && tied_to_a_node(client, settings, namespace).await?
         && replace(&sets, &set, "no node for the cache").await?
@@ -280,8 +279,9 @@ fn waited_for_a_node(pod: &Pod) -> bool {
         .is_some_and(|since| Timestamp::now().duration_since(since).unsigned_abs() >= LET_GO_AFTER)
 }
 
-/// Whether the scheduler chose a node for the volume of the namespace's cache. It does so for a
-/// storage class with `WaitForFirstConsumer`, once it has found a node for the daemon.
+/// Whether the namespace's cache has a volume that was made for the node the scheduler chose. It
+/// chooses one for a storage class with `WaitForFirstConsumer`. While the volume is being made, the
+/// claim already names the node, but is not bound.
 async fn tied_to_a_node(
     client: &Client,
     settings: &Settings,
@@ -290,7 +290,11 @@ async fn tied_to_a_node(
     let claim = Api::<PersistentVolumeClaim>::namespaced(client.clone(), &settings.namespace)
         .get_opt(&buildkitd::cache_claim(namespace))
         .await?;
-    Ok(claim.is_some_and(|c| c.annotations().contains_key(SELECTED_NODE)))
+    Ok(claim.is_some_and(|c| {
+        c.annotations().contains_key(SELECTED_NODE)
+            && c.status
+                .is_some_and(|s| s.phase.as_deref() == Some("Bound"))
+    }))
 }
 
 /// Why the daemon's Pod `pod_name`, `pod` when it exists, is not ready, and since when.

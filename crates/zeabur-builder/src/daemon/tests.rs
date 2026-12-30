@@ -1065,6 +1065,10 @@ async fn the_reported_memory_limit_matches_the_worker_after_clamping() {
 /// The namespace's daemon, which the scheduler has found no node for since `minutes` ago, and its
 /// bound cache claim, whose volume was made for `cache_node`.
 async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>, changed: bool) -> Shared {
+    with_claim(minutes, cache_node, "Bound", changed).await
+}
+
+async fn with_claim(minutes: i64, cache_node: Option<&str>, phase: &str, changed: bool) -> Shared {
     let cluster = daemon_at(1, changed).await;
     let since = Timestamp::now() - SignedDuration::from_mins(minutes);
     let pod = serde_json::from_value(serde_json::json!({
@@ -1080,7 +1084,7 @@ async fn daemon_without_a_node(minutes: i64, cache_node: Option<&str>, changed: 
             "name": format!("cache-{POD}"),
             "annotations": cache_node.map(|node| BTreeMap::from([(super::SELECTED_NODE, node)])),
         },
-        "status": {"phase": "Bound"},
+        "status": {"phase": phase},
     }))
     .unwrap();
     let mut locked = lock(&cluster);
@@ -1107,18 +1111,22 @@ async fn a_daemon_lets_go_of_a_cache_that_finds_no_node() {
 
 #[tokio::test]
 async fn a_daemon_keeps_its_cache_while_that_may_not_be_what_holds_it_up() {
-    // Without a node on the claim, the volume was bound at once (`Immediate`).
-    for (minutes, cache_node) in [(1, Some("a")), (3, None)] {
-        let cluster = daemon_without_a_node(minutes, cache_node, false).await;
+    // Without a node on the claim, the volume was bound at once (`Immediate`). A pending claim with
+    // one waits for its first volume.
+    for (minutes, cache_node, phase) in [
+        (1, Some("a"), "Bound"),
+        (3, None, "Bound"),
+        (3, Some("a"), "Pending"),
+    ] {
+        let cluster = with_claim(minutes, cache_node, phase, false).await;
         let woken = wake_namespace(&cluster).await;
         assert!(matches!(woken, Ok(Wake::Short { .. })), "{woken:?}");
         assert!(deletes(&cluster).is_empty());
     }
 }
 
-/// A build gets a Job only once its daemon is ready, and that changes the `StatefulSet`.
 #[tokio::test]
-async fn a_daemon_that_got_ready_for_a_build_keeps_its_cache() {
+async fn a_daemon_scaled_after_the_read_keeps_its_cache() {
     let cluster = daemon_without_a_node(3, Some("a"), false).await;
     lock(&cluster).scale_up_before_delete = true;
 
