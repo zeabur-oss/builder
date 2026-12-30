@@ -555,7 +555,7 @@
                   },
                   "concurrency": {
                     "default": "Replace",
-                    "description": "What a new commit does to a running build.",
+                    "description": "What a new `BuildRun` does to an unfinished one.",
                     "enum": [
                       "Replace",
                       "Queue"
@@ -628,7 +628,7 @@
                     "type": "array"
                   },
                   "historyLimit": {
-                    "description": "Finished `BuildRun`s to keep. Default 10. Always keep the newest success, the run that\nanswered the last rebuild and the newest attempts overall and for the current settings.",
+                    "description": "Finished `BuildRun`s to keep. Default 10. Always keep the newest success\nand the newest attempts overall and for the current settings.",
                     "format": "int32",
                     "maximum": 100.0,
                     "minimum": 1.0,
@@ -1007,7 +1007,7 @@
                     "type": "string"
                   },
                   "lastRunRevision": {
-                    "description": "The revision the controller last created a `BuildRun` for. Deleting that run does not\nbuild the revision again.",
+                    "description": "The revision of the last `BuildRun` that built what the ref pointed at: one the controller\ncreated, or one without `spec.revision`. Deleting that run does not build the revision\nagain.",
                     "maxLength": 71,
                     "nullable": true,
                     "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
@@ -1023,6 +1023,12 @@
                   "lastRunSpecHash": {
                     "description": "The `specHash` of the newest `BuildRun`. Settings with another hash build the revision\nagain; deleting that run does not.",
                     "maxLength": 64,
+                    "nullable": true,
+                    "type": "string"
+                  },
+                  "lastRunTime": {
+                    "description": "When the `BuildRun` of `lastRunRevision` was created.",
+                    "format": "date-time",
                     "nullable": true,
                     "type": "string"
                   },
@@ -1052,7 +1058,7 @@
                     "type": "integer"
                   },
                   "plan": {
-                    "description": "The plan of the newest successful run with a planner. A new run reuses it while the\n`Build` names the builder that made it, unless the `Build` has\n`builder.zeabur.com/plan: fresh`.",
+                    "description": "The plan of the newest successful run with a planner. A new run reuses it while the\n`Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.",
                     "nullable": true,
                     "properties": {
                       "builder": {
@@ -1178,7 +1184,7 @@
             "type": "string"
           },
           {
-            "jsonPath": ".spec.revision",
+            "jsonPath": ".status.source.revision",
             "name": "Revision",
             "priority": 1,
             "type": "string"
@@ -1221,12 +1227,21 @@
             "description": "One build of one Git commit or uploaded archive by Zeabur Builder.",
             "properties": {
               "spec": {
-                "description": "One build of one commit or archive. The spec is immutable: to build again, create another.",
+                "description": "A request for one build, and its progress. The spec is immutable: to build again, create\nanother.",
                 "properties": {
                   "buildRef": {
                     "description": "The `Build`.",
                     "maxLength": 253,
                     "minLength": 1,
+                    "type": "string"
+                  },
+                  "cachePolicy": {
+                    "default": "Use",
+                    "description": "Whether the run may use the results of earlier builds.",
+                    "enum": [
+                      "Use",
+                      "Ignore"
+                    ],
                     "type": "string"
                   },
                   "ref": {
@@ -1236,8 +1251,9 @@
                     "type": "string"
                   },
                   "revision": {
-                    "description": "The full commit SHA of a Git source, or the manifest digest of an archive source.",
+                    "description": "The full commit SHA of a Git source, or the manifest digest of an archive source. Without\nit, the run builds the commit the `Build`'s ref points at, or the `Build`'s archive.",
                     "maxLength": 71,
+                    "nullable": true,
                     "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
                     "type": "string"
                   },
@@ -1253,8 +1269,7 @@
                   }
                 },
                 "required": [
-                  "buildRef",
-                  "revision"
+                  "buildRef"
                 ],
                 "type": "object",
                 "x-kubernetes-validations": [
@@ -1494,12 +1509,6 @@
                     "nullable": true,
                     "type": "string"
                   },
-                  "observedRebuild": {
-                    "description": "The run's own `builder.zeabur.com/rebuild` annotation: the rebuild request it answers.\nNot set for a value longer than 1024 characters.",
-                    "maxLength": 1024,
-                    "nullable": true,
-                    "type": "string"
-                  },
                   "omittedSteps": {
                     "description": "How many earlier steps `steps` leaves out.",
                     "format": "int64",
@@ -1671,6 +1680,28 @@
                     "format": "date-time",
                     "nullable": true,
                     "type": "string"
+                  },
+                  "source": {
+                    "description": "What it builds: `spec.revision`, else what the controller found when it looked at the run.",
+                    "nullable": true,
+                    "properties": {
+                      "ref": {
+                        "description": "The full name of the ref `revision` came from, such as `refs/heads/master`.",
+                        "maxLength": 1024,
+                        "nullable": true,
+                        "type": "string"
+                      },
+                      "revision": {
+                        "description": "The full commit SHA or the archive's manifest digest.",
+                        "maxLength": 71,
+                        "pattern": "^([0-9a-f]{40}|sha256:[0-9a-f]{64})$",
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "revision"
+                    ],
+                    "type": "object"
                   },
                   "specHash": {
                     "description": "A hash of the `Build`'s settings the run built with: `source`, `builderRef`, `output` and\n`env`. The run counts for the `Build`'s `Ready` condition while the `Build` has the same.",

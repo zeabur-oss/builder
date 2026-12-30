@@ -124,12 +124,12 @@ pub struct BuildSpec {
     #[serde(default, skip_serializing_if = "is_default")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = {})))]
     pub triggers: TriggerSpec,
-    /// What a new commit does to a running build.
+    /// What a new `BuildRun` does to an unfinished one.
     #[serde(default, skip_serializing_if = "is_default")]
     #[cfg_attr(feature = "schema", schemars(extend("default" = "Replace")))]
     pub concurrency: Concurrency,
-    /// Finished `BuildRun`s to keep. Default 10. Always keep the newest success, the run that
-    /// answered the last rebuild and the newest attempts overall and for the current settings.
+    /// Finished `BuildRun`s to keep. Default 10. Always keep the newest success
+    /// and the newest attempts overall and for the current settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(range(min = 1, max = 100)))]
     pub history_limit: Option<i32>,
@@ -436,12 +436,12 @@ pub struct BuildStatus {
     #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
     pub latest_image: Option<String>,
     /// The plan of the newest successful run with a planner. A new run reuses it while the
-    /// `Build` names the builder that made it, unless the `Build` has
-    /// `builder.zeabur.com/plan: fresh`.
+    /// `Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<SavedPlan>,
-    /// The revision the controller last created a `BuildRun` for. Deleting that run does not
-    /// build the revision again.
+    /// The revision of the last `BuildRun` that built what the ref pointed at: one the controller
+    /// created, or one without `spec.revision`. Deleting that run does not build the revision
+    /// again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_REVISION), regex(pattern = REVISION_PATTERN)))]
     pub last_run_revision: Option<String>,
@@ -454,6 +454,10 @@ pub struct BuildStatus {
     /// not recorded yet. The next run takes the number after it, also when runs were deleted.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_run_sequence: Option<u64>,
+    /// When the `BuildRun` of `lastRunRevision` was created.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(with = "Option<String>", extend("format" = "date-time")))]
+    pub last_run_time: Option<Timestamp>,
     /// The newest `BuildRun` across all generations, including unfinished attempts. Compare
     /// creation time, numeric run sequence and name in that order.
     /// Missing or invalid numbers sort before present values.

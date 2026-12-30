@@ -137,7 +137,7 @@ To build newly uploaded content, update `digest`.
 
 ## Check the result
 
-`BuildRun.spec.revision` records that run's manifest digest. `Build.status.remoteRevision` records the configured digest. `Build.status.latestRevision` records the revision of the newest successful run. `status.resolvedRef` remains empty.
+`BuildRun.status.source.revision` records that run's manifest digest. `Build.status.remoteRevision` records the configured digest. `Build.status.latestRevision` records the revision of the newest successful run. `status.resolvedRef` remains empty.
 
 Image tags use `archive` as the branch name and the first seven hexadecimal digits of the digest, for example:
 

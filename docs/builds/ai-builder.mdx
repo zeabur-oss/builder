@@ -202,22 +202,26 @@ After a successful build, a run that wrote a new Dockerfile tries to push its pl
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-The Job tries to restore the saved plan if the builder name and output repository still match, the digest has the expected format and `plan=fresh` is absent. If the restore fails, the run fails.
+The Job tries to restore the saved plan if the builder name and output repository still match and the digest has the expected format. If the restore fails, the run fails.
 
 A restored plan uses no model tokens. Look for `planSource: saved` and `planDigest` in the BuildRun status. If the Job can read the saved `info.json`, `status.plan` retains the app details and reports `dockerfile: previous` and `modelCalled: false`.
 
-If the saved Dockerfile no longer builds, for example after a dependency changed, the run fails. To have the model write a new one, annotate the Build with `fresh`:
+If the saved Dockerfile no longer builds, for example after a dependency changed, the run fails. To have the model write a new one, create a BuildRun that ignores what earlier runs left:
 
 ```sh
-kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a create -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: node-hello-
+  labels: {builder.zeabur.com/build: node-hello}
+spec:
+  buildRef: node-hello
+  cachePolicy: Ignore
+EOF
 ```
 
-While the annotation is set, runs skip the saved plan. If the agent can read a `Dockerfile` at the root of the build context, it uses that file without calling the model. After the run succeeds, check that its `status.planDigest` is present and matches the digest in the Build's `status.plan.image`. Then remove the annotation to allow reuse of the new Dockerfile:
-
-```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
-```
+If the agent can read a `Dockerfile` at the root of the build context, it uses that file without calling the model. After the run succeeds, later runs reuse the new Dockerfile once the run's `status.planDigest` is the digest in the Build's `status.plan.image`.
 
 ## Commit the Dockerfile to the repository
 

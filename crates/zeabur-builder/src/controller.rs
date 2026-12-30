@@ -1,11 +1,11 @@
 //! The reconcilers, on kube-runtime.
 //!
-//! - **Build**: resolves the ref, creates a `BuildRun` for a new commit or a new `rebuild` value,
-//!   cancels or waits for older runs, prunes history, summarises the newest result in its status
-//!   and sends that result to its notify targets. Requeued every poll interval; the ref is asked
-//!   again only when the last answer is older than the interval, the spec changed or a rebuild is
-//!   pending, so status changes of its runs cost no request to the Git server. Any change to the
-//!   `Build`, annotations included, wakes it.
+//! - **Build**: resolves the ref, creates a `BuildRun` for a new commit or new settings, cancels or
+//!   waits for older runs, prunes history, summarises the newest result in its status and sends
+//!   that result to its notify targets. Requeued every poll interval; the ref is asked again only
+//!   when the last answer is older than the interval, the spec changed or a rebuild is pending, so
+//!   status changes of its runs cost no request to the Git server. Any change to the `Build`,
+//!   annotations included, wakes it.
 //! - **`BuildRun`**: waits for a slot in its namespace and for the namespace's buildkitd
 //!   ([`crate::daemon`]), creates the Job and follows it to a result.
 //!
@@ -58,12 +58,12 @@ use kube::{Client, Resource as _, ResourceExt as _};
 use serde::Serialize;
 use thiserror::Error;
 use zeabur_builder_api::build::{
-    Build, BuildStatus, ConditionReason, MAX_UPLOAD_REQUEST, NotifyTarget, NotifyType, SourceKind,
-    UploadToken,
+    Build, BuildStatus, ConditionReason, GitSource, MAX_UPLOAD_REQUEST, NotifyTarget, NotifyType,
+    SourceKind, UploadToken,
 };
 use zeabur_builder_api::build_run::{
-    BuildRun, BuildRunSpec, BuildRunStatus, CommitStatusTarget, Phase, Reason, Trigger,
-    creation_order,
+    BuildRun, BuildRunSpec, BuildRunStatus, CachePolicy, CommitStatusTarget, Phase, Reason,
+    RunSource, Trigger, creation_order,
 };
 use zeabur_builder_api::cluster_builder::{ClusterBuilder, Credential};
 use zeabur_builder_api::common::{ConditionStatus, ConditionType};
@@ -326,7 +326,7 @@ where
         .await?)
 }
 
-/// Writes a run's status with the conditions and rebuild request [`decide::run_status`] derives.
+/// Writes a run's status with the conditions [`decide::run_status`] derives.
 async fn apply_run_status(
     api: &Api<BuildRun>,
     run: &BuildRun,
@@ -382,9 +382,11 @@ pub(crate) async fn run(client: Client, settings: Settings) -> Result<(), Contro
         Api::<Build>::all(client.clone()),
         watcher::Config::default(),
     )
-    .owns(
+    // A run made by hand can have no owner.
+    .watches(
         Api::<BuildRun>::all(client.clone()),
         watcher::Config::default(),
+        |run| Some(ObjectRef::new(&run.spec.build_ref).within(&run.namespace()?)),
     );
     let receiver = receiver_settings.map(|settings| {
         let lookup = ClusterLookup {
@@ -571,15 +573,16 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
         .await?
         .items;
     runs.retain(|run| decide::belongs_to(run, &build));
-    let force = woken
-        || decide::pending_rebuild(&build, &runs).is_some()
-        || decide::unrecorded(build.status.as_ref(), &runs).is_some();
+    let force = woken || decide::unrecorded(build.status.as_ref(), &runs).is_some();
     let resolved = resolve_source(&ctx, &build, &mut status, force, interval, at).await;
     let mut requeue = jitter(decide::next_poll(&status, interval, at), &name);
     if let Some(wait) = wake_after {
         requeue = requeue.min(wait);
     }
 
+    for old in decide::replaced(&build, &runs) {
+        cancel_run(&ctx, &build, &old).await?;
+    }
     if let (Some(sha), Some(_)) = (&resolved, &builder) {
         let found_by = if woken {
             Trigger::Webhook
@@ -643,6 +646,50 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     Ok(Action::requeue(requeue))
 }
 
+/// The commit the ref points at now.
+async fn resolve_ref(
+    ctx: &Context,
+    build: &Build,
+    git: &GitSource,
+) -> Result<RunSource, Refusal<ConditionReason>> {
+    let credentials = git_credentials(ctx, build).await?;
+    let resolved = ctx
+        .resolver
+        .resolve(&git.url, &git.git_ref, credentials.as_ref())
+        .await
+        .map_err(|e| Refusal::new(e.reason(), e.to_string()))?;
+    Ok(RunSource {
+        revision: resolved.commit,
+        git_ref: Some(resolved.name),
+    })
+}
+
+/// What the run builds: the revision it asks for, else what its `Build`'s source holds now.
+async fn run_source(
+    ctx: &Context,
+    build: &Build,
+    run: &BuildRun,
+) -> Result<RunSource, Refusal<ConditionReason>> {
+    if let Some(revision) = run.spec.revision.clone() {
+        return Ok(RunSource {
+            revision,
+            git_ref: run.spec.git_ref.clone(),
+        });
+    }
+    match &build.spec.source.kind {
+        SourceKind::Git { git } => resolve_ref(ctx, build, git).await,
+        SourceKind::Archive { archive } => {
+            let (_, reason, message, digest) = decide::archive_source(archive);
+            digest
+                .map(|revision| RunSource {
+                    revision,
+                    git_ref: None,
+                })
+                .ok_or_else(|| Refusal::new(reason, message))
+        }
+    }
+}
+
 /// Resolves the ref, or reuses the last answer while it is fresh, and sets `SourceReady`.
 async fn resolve_source(
     ctx: &Context,
@@ -674,21 +721,11 @@ async fn resolve_source(
     };
     let resolved = if decide::needs_resolve(build.status.as_ref(), generation, force, interval, at)
     {
-        match git_credentials(ctx, build).await {
-            Err(refusal) => Err(refusal),
-            Ok(credentials) => match ctx
-                .resolver
-                .resolve(&git.url, &git.git_ref, credentials.as_ref())
-                .await
-            {
-                Ok(resolved) => {
-                    status.last_resolved_at = Some(at);
-                    status.resolved_ref = Some(resolved.name);
-                    Ok(resolved.commit)
-                }
-                Err(e) => Err(Refusal::new(e.reason(), e.to_string())),
-            },
-        }
+        resolve_ref(ctx, build, git).await.map(|source| {
+            status.last_resolved_at = Some(at);
+            status.resolved_ref = source.git_ref;
+            source.revision
+        })
     } else {
         status
             .remote_revision
@@ -856,8 +893,11 @@ async fn report_commits(
                 .as_ref()
                 .filter(|_| decide::built_from(run, &decide::spec_hash(build)))
         });
-        let Some(target) = destination else { continue };
-        let superseded = !newest.insert((target.repository.clone(), run.spec.revision.clone()));
+        let Some((target, revision)) = destination.zip(run.revision()) else {
+            continue;
+        };
+        let (target, revision) = (target.clone(), revision.to_owned());
+        let superseded = !newest.insert((target.repository.clone(), revision.clone()));
         if terminal && status.github_status_pending.is_some() {
             let state = match (status.phase, status.reason) {
                 (Some(Phase::Succeeded), _) => State::Success,
@@ -865,9 +905,7 @@ async fn report_commits(
                 _ => State::Error,
             };
             let description = github::finished_description(&build.name_any(), status);
-            if superseded
-                || report(ctx, build, target, &run.spec.revision, state, &description).await
-            {
+            if superseded || report(ctx, build, &target, &revision, state, &description).await {
                 let mut sent = status.clone();
                 sent.github_status_pending = None;
                 *run = apply_run_status(api, run, sent).await?;
@@ -880,19 +918,10 @@ async fn report_commits(
             && status.github_status_pending.is_none()
             && status.phase != Some(Phase::Unknown)
         {
-            let target = target.clone();
             let mut pending = status.clone();
             pending.github_status_pending = Some(target.clone());
             *run = apply_run_status(api, run, pending).await?;
-            report(
-                ctx,
-                build,
-                &target,
-                &run.spec.revision,
-                State::Pending,
-                "Building",
-            )
-            .await;
+            report(ctx, build, &target, &revision, State::Pending, "Building").await;
         }
     }
     Ok(delivered)
@@ -947,9 +976,8 @@ fn not_found(e: kube::Error) -> Result<(), ControllerError> {
     Err(e.into())
 }
 
-/// Creates a run of `sha`, carrying the `Build`'s `rebuild` value as the request it answers, with
-/// the name [`decide::run_name`] gives it. If that run exists, returns it. If another run has the
-/// name, the API server generates one.
+/// Creates a run of `sha` with the name [`decide::run_name`] gives it. If that run exists, returns
+/// it. If another run has the name, the API server generates one.
 async fn create_run(
     api: &Api<BuildRun>,
     build: &Build,
@@ -963,19 +991,12 @@ async fn create_run(
         .controller_owner_ref(&())
         .ok_or(ControllerError::NoUid)?;
     let recorded = BTreeMap::from([(annotations::RUN_SEQUENCE.to_owned(), sequence.to_string())]);
-    let annotated: BTreeMap<String, String> = build
-        .annotations()
-        .get(annotations::REBUILD)
-        .map(|v| (annotations::REBUILD.to_owned(), v.clone()))
-        .into_iter()
-        .chain(recorded)
-        .collect();
     let run_name = decide::run_name(build, sha, sequence);
     let mut run = BuildRun {
         metadata: ObjectMeta {
             name: Some(run_name.clone()),
             namespace: build.namespace(),
-            annotations: Some(annotated),
+            annotations: Some(recorded),
             labels: Some(BTreeMap::from([
                 (labels::BUILD.to_owned(), name.clone()),
                 (labels::MANAGED_BY.to_owned(), labels::MANAGER.to_owned()),
@@ -985,9 +1006,10 @@ async fn create_run(
         },
         spec: BuildRunSpec {
             build_ref: name,
-            revision: sha.to_owned(),
+            revision: Some(sha.to_owned()),
             git_ref,
             trigger: Some(trigger),
+            cache_policy: CachePolicy::Use,
         },
         status: None,
     };
@@ -997,8 +1019,6 @@ async fn create_run(
     if let Some(existing) = api.get_opt(&run_name).await?
         && existing.spec.revision == run.spec.revision
         && zeabur_builder_api::build_run::sequence(&existing) == Some(sequence)
-        && existing.annotations().get(annotations::REBUILD)
-            == run.annotations().get(annotations::REBUILD)
         && existing
             .owner_references()
             .iter()
@@ -1167,6 +1187,7 @@ async fn reconcile_run(
                 buildkitd_instance: status.buildkitd_instance,
                 start_time: status.start_time,
                 spec_hash: status.spec_hash,
+                source: status.source,
                 ..*result
             };
             let mut finished = decide::from_job(finished, &job);
@@ -1233,10 +1254,10 @@ async fn finish(
     let namespace = run.namespace().unwrap_or_default();
     let name = run.name_any();
     status.completion_time = Some(now());
-    // `start` puts the hash on the run before it can fail.
-    if status.spec_hash.is_none() {
-        status.spec_hash = run.status.as_ref().and_then(|s| s.spec_hash.clone());
-    }
+    // `start` puts both on the run before it can fail.
+    let started = run.status.clone().unwrap_or_default();
+    status.spec_hash = status.spec_hash.or(started.spec_hash);
+    status.source = status.source.or(started.source);
     if status.github_status_pending.is_none() {
         status.github_status_pending = Api::<Build>::namespaced(ctx.client.clone(), &namespace)
             .get_opt(&run.spec.build_ref)
@@ -1832,11 +1853,17 @@ async fn start(
         Ok(found) => found,
         Err(refusal) => return refused(ctx, run, status, refusal).await,
     };
-    status.spec_hash = Some(decide::spec_hash(&build));
-    run.status
-        .get_or_insert_default()
-        .spec_hash
-        .clone_from(&status.spec_hash);
+    let hash = Some(decide::spec_hash(&build));
+    if status.source.is_none() || status.spec_hash != hash {
+        status.source = match run_source(ctx, &build, run).await {
+            Ok(source) => Some(source),
+            Err(refusal) => return source_refused(ctx, run, status, refusal).await,
+        };
+        status.spec_hash = hash;
+    }
+    let started = run.status.get_or_insert_default();
+    started.spec_hash.clone_from(&status.spec_hash);
+    started.source.clone_from(&status.source);
     let (tags, owned) = match static_checks(&ctx.settings, &build, run) {
         Ok(checked) => checked,
         Err(Refusal { message, .. }) => {
@@ -1849,7 +1876,7 @@ async fn start(
         Err(refusal) => return source_refused(ctx, run, status, refusal).await,
     };
     let image = decide::image(&build, &ctx.settings.default_registry);
-    let saved_plan = decide::reused_plan(&build, &image);
+    let saved_plan = decide::reused_plan(&build, run, &image);
     if let Err(refusal) = model_key(ctx, &builder, saved_plan.is_some(), &namespace).await? {
         return refused(ctx, run, status, refusal).await;
     }

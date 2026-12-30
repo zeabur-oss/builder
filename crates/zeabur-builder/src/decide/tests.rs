@@ -11,7 +11,7 @@ use zeabur_builder_api::build::{
     ArchiveSource, BuildSpec, GitHubAppSource, GitSource, NotifyTarget, NotifyType, OutputSpec,
     SourceKind, SourceSpec, TriggerSpec,
 };
-use zeabur_builder_api::build_run::BuildRunSpec;
+use zeabur_builder_api::build_run::{BuildRunSpec, RunSource};
 
 use super::*;
 
@@ -100,7 +100,8 @@ fn run(name: &str, revision: &str, phase: Option<Phase>, at: &str) -> BuildRun {
         name,
         BuildRunSpec {
             build_ref: "api".to_owned(),
-            revision: revision.to_owned(),
+            revision: Some(revision.to_owned()),
+            cache_policy: CachePolicy::Use,
             git_ref: None,
             trigger: None,
         },
@@ -500,113 +501,102 @@ fn a_built_commit_is_not_built_again_after_pruning() {
     assert_eq!(next_run(&build, A, &[], Trigger::Poll), NextRun::default());
 }
 
-fn rebuild(mut meta: ObjectMeta, value: &str) -> ObjectMeta {
-    meta.annotations
-        .get_or_insert_default()
-        .insert(annotations::REBUILD.to_owned(), value.to_owned());
-    meta
-}
-
-#[test]
-fn a_new_rebuild_value_builds_the_commit_again() {
-    let mut build = build();
-    build.status = Some(BuildStatus {
-        latest_revision: Some(A.to_owned()),
-        ..BuildStatus::default()
+/// A run a person made for whatever the ref points at. `found`: the commit, once it has looked.
+fn asked(name: &str, found: Option<&str>, phase: Option<Phase>, at: &str) -> BuildRun {
+    let mut run = by_hand(name, A, phase, at);
+    run.spec.revision = None;
+    run.status.get_or_insert_default().source = found.map(|revision| RunSource {
+        revision: revision.to_owned(),
+        git_ref: None,
     });
-    let mut first = run("api-1", A, Some(Phase::Succeeded), "2026-10-22T07:00:00Z");
-    assert_eq!(
-        next_run(&build, A, &[first.clone()], Trigger::Poll),
-        NextRun::default()
-    );
-
-    build.metadata = rebuild(build.metadata, "1");
-    assert_eq!(pending_rebuild(&build, &[first.clone()]), Some("1"));
-    assert_eq!(
-        next_run(&build, A, &[first.clone()], Trigger::Poll),
-        NextRun {
-            create: Some(Trigger::Manual),
-            cancel: Vec::new()
-        }
-    );
-    assert_eq!(
-        next_run(&build, A, &[], Trigger::Poll).create,
-        Some(Trigger::Manual),
-        "after pruning too"
-    );
-
-    first.metadata = rebuild(first.metadata, "1");
-    let by_hand = run("api-2", A, Some(Phase::Failed), "2026-10-22T07:30:00Z");
-    let runs = [first, by_hand];
-    assert_eq!(pending_rebuild(&build, &runs), None);
-    assert_eq!(
-        next_run(&build, A, &runs, Trigger::Poll),
-        NextRun::default()
-    );
-
-    build.metadata = rebuild(build.metadata, "2");
-    assert_eq!(
-        next_run(&build, A, &runs, Trigger::Poll).create,
-        Some(Trigger::Manual)
-    );
-    assert_eq!(
-        next_run(&build, B, &runs, Trigger::Poll).create,
-        Some(Trigger::Poll),
-        "a new commit answers the rebuild too"
-    );
+    run
 }
 
 #[test]
-fn a_rebuild_follows_concurrency_and_waits_for_suspend() {
+fn a_newer_run_replaces_the_unfinished_ones() {
     let mut build = build();
-    build.metadata = rebuild(build.metadata, "2");
-    let mut running = run("api-1", A, Some(Phase::Building), "2026-10-22T07:00:00Z");
-    running.metadata = rebuild(running.metadata, "1");
-    let runs = [running.clone()];
+    let runs = [
+        run("api-1", A, Some(Phase::Succeeded), "2026-10-22T07:00:00Z"),
+        run("api-2", B, Some(Phase::Building), "2026-10-22T07:01:00Z"),
+        asked("again", None, None, "2026-10-22T07:02:00Z"),
+    ];
+    assert_eq!(replaced(&build, &runs), ["api-2"]);
+
+    let mut tied = ["api-3", "api-4"].map(|name| run(name, A, None, LATER));
+    for (run, number) in tied.iter_mut().zip(["3", "4"]) {
+        run.annotations_mut()
+            .insert(annotations::RUN_SEQUENCE.to_owned(), number.to_owned());
+    }
+    assert_eq!(replaced(&build, &tied), ["api-3"]);
+    let [_, automatic] = tied;
+    let runs_of_one_second = [automatic, asked("again", None, None, LATER)];
     assert_eq!(
-        next_run(&build, A, &runs, Trigger::Poll),
-        NextRun {
-            create: Some(Trigger::Manual),
-            cancel: vec!["api-1".to_owned()]
-        }
+        replaced(&build, &runs_of_one_second),
+        Vec::<String>::new(),
+        "nothing tells which came first"
     );
 
     build.spec.concurrency = Concurrency::Queue;
-    assert_eq!(
-        next_run(&build, A, &runs, Trigger::Poll),
-        NextRun::default()
-    );
-    assert_eq!(pending_rebuild(&build, &runs), Some("2"));
+    assert_eq!(replaced(&build, &runs), Vec::<String>::new());
+}
 
-    build.spec.suspend = true;
-    assert_eq!(pending_rebuild(&build, &runs), None);
-    let mut done = running;
-    done.status = Some(BuildRunStatus {
-        phase: Some(Phase::Succeeded),
-        ..BuildRunStatus::default()
+#[test]
+fn nothing_starts_while_a_run_has_yet_to_look_at_the_ref() {
+    let build = build_with_status(&BuildStatus {
+        last_run_revision: Some(A.to_owned()),
+        last_run_spec_hash: Some(hash()),
+        last_run_sequence: Some(1),
+        ..BuildStatus::default()
     });
+    let first = numbered("api-1", A, 1, "2026-10-22T07:00:00Z");
+    let start = |second| next_run(&build, B, &[first.clone(), second], Trigger::Poll).create;
+    assert_eq!(start(asked("again", None, None, LATER)), None);
+    assert_eq!(start(asked("again", Some(B), None, LATER)), None);
     assert_eq!(
-        next_run(&build, A, &[done.clone()], Trigger::Poll),
-        NextRun::default()
+        start(asked("again", Some(A), None, LATER)),
+        Some(Trigger::Poll),
+        "a commit pushed after it looked"
     );
-    build.spec.suspend = false;
     assert_eq!(
-        next_run(&build, A, &[done], Trigger::Poll).create,
-        Some(Trigger::Manual)
+        start(asked("again", None, Some(Phase::Failed), LATER)),
+        Some(Trigger::Poll),
+        "it never found the commit"
     );
 }
 
 #[test]
-fn pruning_keeps_the_answer_to_the_last_rebuild() {
-    let mut answered = run("api-1", A, Some(Phase::Failed), "2026-10-22T01:00:00Z");
-    answered.metadata = rebuild(answered.metadata, "1");
-    let runs = [
-        answered,
-        run("api-2", A, Some(Phase::Failed), "2026-10-22T02:00:00Z"),
-        run("api-3", A, Some(Phase::Failed), "2026-10-22T03:00:00Z"),
-    ];
-    assert_eq!(prune(&runs, 1, &hash()), ["api-2"]);
+fn a_commit_a_person_built_is_not_built_again_when_older_runs_are_gone() {
+    let mut status = BuildStatus {
+        last_run_revision: Some(A.to_owned()),
+        last_run_spec_hash: Some(hash()),
+        last_run_sequence: Some(1),
+        ..BuildStatus::default()
+    };
+    let runs = [asked("again", Some(B), Some(Phase::Succeeded), LATER)];
+    assert!(unrecorded(Some(&status), &runs).is_some());
+    summarise(&mut status, &runs, now(), Some(1), &hash());
+    assert_eq!(status.last_run_revision.as_deref(), Some(B));
+    assert_eq!(status.latest_revision.as_deref(), Some(B));
+    assert!(unrecorded(Some(&status), &runs).is_none());
+    assert_eq!(next_sequence(Some(&status), &runs), 2);
+
+    let build = build_with_status(&status);
+    assert_eq!(next_run(&build, B, &[], Trigger::Poll), NextRun::default());
+
+    // A commit found later is recorded over it, and stays when its run is deleted.
+    let newer = numbered("api-2", A, 2, "2026-10-22T09:00:00Z");
+    summarise(
+        &mut status,
+        &[runs[0].clone(), newer],
+        now(),
+        Some(1),
+        &hash(),
+    );
+    summarise(&mut status, &runs, now(), Some(1), &hash());
+    assert_eq!(status.last_run_revision.as_deref(), Some(A));
 }
+
+const LATER: &str = "2026-10-22T08:00:00Z";
 
 #[test]
 fn pruning_keeps_the_newest_success() {
@@ -1150,7 +1140,7 @@ fn sequence_orders_runs_created_at_the_same_time() {
         secret_ref: None,
     }];
     for runs in [[older.clone(), newer.clone()], [newer, older]] {
-        assert_eq!(latest_success(&runs).unwrap().spec.revision, B);
+        assert_eq!(latest_success(&runs).unwrap().revision(), Some(B));
         assert!(notify_due(&build, &runs).is_none());
     }
 }
@@ -1377,17 +1367,27 @@ fn a_saved_plan_names_the_builder_and_repository_of_its_job() {
     let mut build = build();
     build.spec.builder_ref = "agent".to_owned();
     build.status = Some(status);
-    assert_eq!(reused_plan(&build, "r/team-a/old").as_deref(), Some(PLAN));
-    assert_eq!(reused_plan(&build, "r/team-a/api"), None);
+    assert_eq!(
+        reused_plan(&build, &run("api-1", A, None, LATER), "r/team-a/old").as_deref(),
+        Some(PLAN)
+    );
+    assert_eq!(
+        reused_plan(&build, &run("api-1", A, None, LATER), "r/team-a/api"),
+        None
+    );
     build.spec.builder_ref = "railpack".to_owned();
-    assert_eq!(reused_plan(&build, "r/team-a/old"), None);
+    assert_eq!(
+        reused_plan(&build, &run("api-1", A, None, LATER), "r/team-a/old"),
+        None
+    );
 }
 
 #[test]
-fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_asked_to_plan_again() {
+fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_it_ignores_the_cache() {
     let mut build = build();
+    let mut run = run("api-1", A, None, LATER);
     let image = "r/team-a/api";
-    assert_eq!(reused_plan(&build, image), None);
+    assert_eq!(reused_plan(&build, &run, image), None);
 
     build.status = Some(BuildStatus {
         plan: Some(SavedPlan {
@@ -1396,17 +1396,14 @@ fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_asked_to_plan_again() 
         }),
         ..BuildStatus::default()
     });
-    assert_eq!(reused_plan(&build, image).as_deref(), Some(PLAN));
+    assert_eq!(reused_plan(&build, &run, image).as_deref(), Some(PLAN));
 
-    build.metadata.annotations = Some(BTreeMap::from([(
-        annotations::PLAN.to_owned(),
-        annotations::PLAN_FRESH.to_owned(),
-    )]));
-    assert_eq!(reused_plan(&build, image), None);
+    run.spec.cache_policy = CachePolicy::Ignore;
+    assert_eq!(reused_plan(&build, &run, image), None);
 
-    build.metadata.annotations = None;
+    run.spec.cache_policy = CachePolicy::Use;
     build.spec.builder_ref = "agent".to_owned();
-    assert_eq!(reused_plan(&build, image), None);
+    assert_eq!(reused_plan(&build, &run, image), None);
 }
 
 #[test]
@@ -1737,7 +1734,7 @@ fn a_run_controls_only_a_job_that_names_its_uid() {
 }
 
 #[test]
-fn a_run_name_follows_the_build_the_commit_and_the_rebuild_value() {
+fn a_run_name_follows_the_build_and_the_commit() {
     let mut build = build();
     build.metadata.uid = Some("uid-1".to_owned());
     let name = run_name(&build, A, 1);
@@ -1751,12 +1748,6 @@ fn a_run_name_follows_the_build_the_commit_and_the_rebuild_value() {
         "{name}"
     );
     assert_ne!(name, run_name(&build, B, 1), "a new commit");
-    let mut rebuilt = build.clone();
-    rebuilt.metadata.annotations = Some(BTreeMap::from([(
-        annotations::REBUILD.to_owned(),
-        "1".to_owned(),
-    )]));
-    assert_ne!(name, run_name(&rebuilt, A, 1), "a rebuild");
     let mut edited = build.clone();
     edited.metadata.generation = Some(2);
     assert_eq!(name, run_name(&edited, A, 1), "suspended and resumed");
@@ -1894,16 +1885,6 @@ fn a_deleted_run_is_not_created_again() {
     assert_eq!(
         next_run(&build, A, &[], Trigger::Poll).create,
         Some(Trigger::Poll)
-    );
-    build
-        .metadata
-        .annotations
-        .get_or_insert_default()
-        .insert(annotations::REBUILD.to_owned(), "1".to_owned());
-    assert_eq!(
-        next_run(&build, B, &[], Trigger::Poll).create,
-        Some(Trigger::Manual),
-        "a rebuild still builds it"
     );
 }
 
@@ -2572,29 +2553,6 @@ fn run_conditions_follow_the_phase() {
 }
 
 #[test]
-fn a_run_records_its_own_rebuild_request() {
-    let mut subject = run("api-1", A, None, "2026-10-22T01:00:00Z");
-    let status = BuildRunStatus {
-        phase: Some(Phase::Pending),
-        ..BuildRunStatus::default()
-    };
-    assert_eq!(
-        run_status(&subject, status.clone(), now()).observed_rebuild,
-        None
-    );
-    subject.metadata.annotations = Some(BTreeMap::from([(
-        annotations::REBUILD.to_owned(),
-        "2026-10-22T00:59:00Z".to_owned(),
-    )]));
-    assert_eq!(
-        run_status(&subject, status, now())
-            .observed_rebuild
-            .as_deref(),
-        Some("2026-10-22T00:59:00Z")
-    );
-}
-
-#[test]
 fn a_daemon_with_an_admitted_run_is_not_freed() {
     let up = ["team-a", "team-b"].map(str::to_owned);
     let busy = holding("team-a", "a", "2026-10-22T07:00:00Z");
@@ -2885,7 +2843,7 @@ fn newest_attempt_controls_ready_independently_of_the_artifact() {
         status.latest_image,
         Some(format!("r/team-a/api:old@{DIGEST}"))
     );
-    assert_eq!(notify_due(&build, &runs).unwrap().spec.revision, A);
+    assert_eq!(notify_due(&build, &runs).unwrap().revision(), Some(A));
 }
 
 #[test]

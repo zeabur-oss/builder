@@ -93,15 +93,11 @@ for build in "${builds[@]}"; do
   [[ $build == */* ]] || build="team-a/$build"
   pending+=("$build")
 done
-# Apply the request with the spec so the first install starts only one run.
-request=$(openssl rand -hex 16)
-# shellcheck disable=SC2016 # yq binds $name
-BUILDS="${pending[*]}" REQUEST="$request" yq '
-  (select(.kind == "Build") |
-   select((.metadata.namespace + "/" + .metadata.name) as $name |
-          strenv(BUILDS) | split(" ") | any_c(. == $name)) |
-   .metadata.annotations."builder.zeabur.com/rebuild") = strenv(REQUEST)
-' "$manifests/builds.yaml" | k apply -f - >/dev/null
+k apply -f "$manifests/builds.yaml" >/dev/null
+request=$(openssl rand -hex 4)
+for build in "${pending[@]}"; do
+  request_run "${build%%/*}" "${build#*/}" "${build#*/}-$request"
+done
 echo "waiting for ${pending[*]}"
 # All at once, so that the first failure stops the wait, whichever Build it is.
 while :; do
@@ -109,7 +105,7 @@ while :; do
   for build in "${pending[@]}"; do
     ns="${build%%/*}"
     name="${build#*/}"
-    result=$(build_result "$ns" "$name" "$request" "")
+    result=$(build_result "$ns" "$name" "$name-$request" "")
     case "$result" in
       "image "*)
         echo "$build: ${result#image } after $(($(date +%s) - start))s"

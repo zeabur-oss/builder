@@ -202,22 +202,26 @@ kubectl -n team-a logs "job/$run" -c plan
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-如果构建器名称和输出镜像仓库都没变、digest 格式正确，且未设置 `plan=fresh`，Job 就会尝试恢复已保存的构建计划。恢复失败会导致构建失败。
+如果构建器名称和输出镜像仓库都没变，且 digest 格式正确，Job 就会尝试恢复已保存的构建计划。恢复失败会导致构建失败。
 
 复用计划不消耗模型 token。你可以在 BuildRun 状态中查看 `planSource: saved` 和 `planDigest`。如果 Job 能读取计划中的 `info.json`，`status.plan` 会保留原有的应用信息，并显示 `dockerfile: previous` 和 `modelCalled: false`。
 
-如果保存的 Dockerfile 已经构建不了，例如依赖改了，这次构建会失败。要让模型重写一份，给 Build 加上 `fresh` annotation：
+如果保存的 Dockerfile 已经构建不了，例如依赖改了，这次构建会失败。要让模型重写一份，创建一个不复用先前结果的 BuildRun：
 
 ```sh
-kubectl -n team-a annotate build node-hello --overwrite builder.zeabur.com/plan=fresh \
-  builder.zeabur.com/rebuild="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+kubectl -n team-a create -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: node-hello-
+  labels: {builder.zeabur.com/build: node-hello}
+spec:
+  buildRef: node-hello
+  cachePolicy: Ignore
+EOF
 ```
 
-设置这个 annotation 后，构建会跳过已保存的 plan。如果 agent 能读取构建上下文根目录下的 `Dockerfile`，就会直接使用它，无需调用模型。构建成功后，确认这次 run 的 `status.planDigest` 有值，且与 Build 的 `status.plan.image` 中的 digest 一致。然后移除这个 annotation，让后续构建可以复用新的 Dockerfile：
-
-```sh
-kubectl -n team-a annotate build node-hello builder.zeabur.com/plan-
-```
+如果 agent 能读取构建上下文根目录下的 `Dockerfile`，就会直接使用它，无需调用模型。构建成功后，只要这次构建的 `status.planDigest` 与 Build 的 `status.plan.image` 中的 digest 一致，后续构建就会复用新的 Dockerfile。
 
 ## 把 Dockerfile 提交进仓库
 

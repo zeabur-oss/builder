@@ -137,7 +137,7 @@ spec:
 
 ## 确认结果
 
-`BuildRun.spec.revision` 记录本次构建使用的 manifest digest。`Build.status.remoteRevision` 记录当前配置的 digest。`Build.status.latestRevision` 记录最新一次成功构建的版本。`status.resolvedRef` 保持为空。
+`BuildRun.status.source.revision` 记录本次构建使用的 manifest digest。`Build.status.remoteRevision` 记录当前配置的 digest。`Build.status.latestRevision` 记录最新一次成功构建的版本。`status.resolvedRef` 保持为空。
 
 镜像标签以 `archive` 作为分支名称，并使用 digest 开头的七个十六进制数字，例如：
 

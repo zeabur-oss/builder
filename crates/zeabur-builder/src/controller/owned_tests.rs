@@ -1162,9 +1162,16 @@ async fn a_terminal_run_still_owes_its_github_status_after_restart() {
             repository: "github.com/acme/api".to_owned(),
         })
     );
-    let next = create_run(&runs, &build, &run.spec.revision, None, Trigger::Manual, 2)
-        .await
-        .unwrap();
+    let next = create_run(
+        &runs,
+        &build,
+        run.revision().unwrap(),
+        None,
+        Trigger::Manual,
+        2,
+    )
+    .await
+    .unwrap();
     let new = apply_run_status(
         &runs,
         &next,
@@ -1191,7 +1198,16 @@ async fn an_attempt_of_the_same_commit_has_its_own_stable_name() {
     let world = World::in_memory().await;
     let (build, first) = world.build_with_run().await;
     let runs = world.api();
-    let again = || create_run(&runs, &build, &first.spec.revision, None, Trigger::Poll, 3);
+    let again = || {
+        create_run(
+            &runs,
+            &build,
+            first.revision().unwrap(),
+            None,
+            Trigger::Poll,
+            3,
+        )
+    };
     let next = again().await.unwrap();
     assert_ne!(first.uid(), next.uid());
     assert_eq!(next.uid(), again().await.unwrap().uid());
@@ -1408,7 +1424,7 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
         apply_run_status(&runs, run, failed).await.unwrap();
     }
     build.status = Some(BuildStatus {
-        last_run_revision: Some(old.spec.revision.clone()),
+        last_run_revision: old.spec.revision.clone(),
         last_run_spec_hash: Some(decide::spec_hash(&build)),
         last_build_run_ref: old.metadata.name.clone(),
         ..BuildStatus::default()
@@ -1434,6 +1450,64 @@ async fn pruning_waits_until_the_build_records_its_newest_attempt() {
         .unwrap()
         .status
         .unwrap();
-    assert_eq!(status.last_run_revision, Some(new.spec.revision));
+    assert_eq!(status.last_run_revision, new.spec.revision);
     assert!(runs.get_opt(&old.name_any()).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_run_without_a_revision_builds_what_the_source_holds_and_nothing_else_starts() {
+    let world = World::in_memory().await;
+    let build = Arc::new(world.create_build().await);
+    let asked: BuildRun = serde_json::from_value(json!({
+        "apiVersion": "builder.zeabur.com/v1alpha1", "kind": "BuildRun",
+        "metadata": {"name": "again", "namespace": build.namespace()},
+        "spec": {"buildRef": NAME, "cachePolicy": "Ignore"}
+    }))
+    .unwrap();
+    let runs = world.api::<BuildRun>();
+    let Created::New(asked) = write::create_once(&runs, &asked).await.unwrap() else {
+        panic!("the run exists");
+    };
+
+    reconcile_build(Arc::clone(&build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_eq!(world.runs().await.len(), 1, "it has yet to look");
+
+    // The cluster has no slot left, so the run waits with what it found.
+    let mut busy = asked.clone();
+    busy.metadata = ObjectMeta {
+        name: Some("busy".to_owned()),
+        namespace: Some("team-b".to_owned()),
+        ..ObjectMeta::default()
+    };
+    busy.status = Some(BuildRunStatus {
+        job_ref: Some("busy".to_owned()),
+        ..BuildRunStatus::default()
+    });
+    write::create_once(&Api::all(world.ctx.client.clone()), &busy)
+        .await
+        .unwrap();
+
+    reconcile_run(Arc::new(asked), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    let asked = runs.get("again").await.unwrap();
+    let status = asked.status.clone().unwrap();
+    assert_eq!(status.spec_hash, Some(decide::spec_hash(&build)));
+    let digest = match &build.spec.source.kind {
+        SourceKind::Archive { archive } => archive.digest.clone(),
+        SourceKind::Git { .. } => None,
+    };
+    assert_eq!(asked.revision(), digest.as_deref());
+
+    let build = world.api::<Build>().get(NAME).await.unwrap();
+    reconcile_build(Arc::new(build), Arc::clone(&world.ctx))
+        .await
+        .unwrap();
+    assert_eq!(world.runs().await.len(), 1);
+    let status = world.api::<Build>().get(NAME).await.unwrap().status;
+    let status = status.unwrap();
+    assert_eq!(status.last_run_revision, digest);
+    assert_eq!(status.last_build_run_ref.as_deref(), Some("again"));
 }

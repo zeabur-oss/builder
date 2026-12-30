@@ -137,7 +137,7 @@ spec:
 
 ## 確認結果
 
-`BuildRun.spec.revision` 記錄該次建置的 manifest digest。`Build.status.remoteRevision` 記錄目前設定的 digest。`Build.status.latestRevision` 則記錄最新一筆成功建置的版本。`status.resolvedRef` 維持空白。
+`BuildRun.status.source.revision` 記錄該次建置的 manifest digest。`Build.status.remoteRevision` 記錄目前設定的 digest。`Build.status.latestRevision` 則記錄最新一筆成功建置的版本。`status.resolvedRef` 維持空白。
 
 映像檔 tag 會用 `archive` 作為分支名稱，並使用 digest 開頭的七個十六進位數字，例如：
 

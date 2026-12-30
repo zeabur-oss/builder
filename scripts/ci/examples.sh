@@ -21,8 +21,10 @@ sleep() {
 kubectl() {
   shift 2 # --context test
   case "$*" in
-    'apply -f -')
-      cat >"$tmp/applied"
+    'apply -f -') cat >/dev/null ;;
+    'apply -f '*) ;;
+    *'create -f -')
+      cat >"$tmp/requested"
       ;;
     *'apply --dry-run=server'*)
       cat >/dev/null
@@ -63,23 +65,16 @@ kubectl() {
       ;;
     *'get build '*lastBuildRunRef*) echo "$5-run" ;;
     *'get buildrun '*)
-      local request="" phase=Succeeded revision=$digest
+      local phase=Succeeded revision=$digest
       case "$2/$5" in
-        team-a/whoami-run)
-          local manifest=$tmp/applied
-          if [[ -e $tmp/previous && ! -e $tmp/resolved ]]; then
-            manifest=$tmp/previous
-          else
-            phase=$OUTCOME
-          fi
-          request=$(yq -r 'select(.kind == "Build" and .metadata.name == "whoami" and .metadata.namespace == "team-a")
-            | .metadata.annotations."builder.zeabur.com/rebuild"' "$manifest")
+        team-a/whoami-*)
+          if [[ $5 == "$(yq -r .metadata.name "$tmp/requested")" ]]; then phase=$OUTCOME; else phase=Failed; fi
           ;;
         team-a/app-run) if [[ ! -e $tmp/resolved ]]; then revision=old; phase=Failed; fi ;;
         *) phase=Failed ;;
       esac
-      jq -n --arg req "$request" --arg phase "$phase" --arg digest "$digest" --arg revision "$revision" \
-        '{spec:{revision:$revision},status:{observedRebuild:$req,phase:$phase,reason:"SourceFailed",
+      jq -n --arg phase "$phase" --arg digest "$digest" --arg revision "$revision" \
+        '{status:{source:{revision:$revision},phase:$phase,reason:"SourceFailed",
           message:"this attempt",image:"registry/app",tags:["new"],imageDigest:$digest}}'
       ;;
   esac
@@ -87,7 +82,6 @@ kubectl() {
 export -f helm date sleep kubectl
 
 OUTCOME=Succeeded bash scripts/deploy-example.sh test whoami >"$tmp/first"
-cp "$tmp/applied" "$tmp/previous"
 if OUTCOME=Failed bash scripts/deploy-example.sh test whoami >"$tmp/second" 2>&1; then
   echo "failed rebuild accepted an old image" >&2
   cat "$tmp/second" >&2

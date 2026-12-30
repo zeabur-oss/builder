@@ -19,7 +19,7 @@ use kube::core::{ObjectList, TypeMeta};
 use kube::{Client, ResourceExt as _};
 use serde::Serialize;
 use zeabur_builder_api::annotations;
-use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, BuildRunStatus};
+use zeabur_builder_api::build_run::{BuildRun, BuildRunSpec, BuildRunStatus, CachePolicy};
 use zeabur_builder_core::archive::sha256;
 use zeabur_builder_jobspec::buildkitd::Resources;
 use zeabur_builder_jobspec::{JobMemory, Placement};
@@ -807,7 +807,8 @@ async fn the_sweep_keeps_the_daemon_of_a_run_that_its_cache_misses() {
         "api-x7k2p",
         BuildRunSpec {
             build_ref: "api".to_owned(),
-            revision: "3e1a9c2d4f0b5a6c7d8e9f0a1b2c3d4e5f6a7b8c".to_owned(),
+            revision: Some("3e1a9c2d4f0b5a6c7d8e9f0a1b2c3d4e5f6a7b8c".to_owned()),
+            cache_policy: CachePolicy::Use,
             git_ref: None,
             trigger: None,
         },

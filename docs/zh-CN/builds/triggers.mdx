@@ -66,41 +66,40 @@ spec:
 
 ## 手动重新构建与暂停自动构建
 
-将 Build 的 `builder.zeabur.com/rebuild` annotation 改为新值，即可重新构建当前的 commit。如果 `spec.suspend` 为 `true`，控制器会在你恢复 Build 后再处理重新构建请求。
-
-重建请求的值不超过 1,024 个字符时，BuildRun 会将它记录在 `status.observedRebuild` 中。以下命令根据时间戳找到对应的构建，等待 `Reconciling` 变为 `False`。构建成功时会报告 `Ready`，失败或取消时则报告 `Stalled`。
+要重新构建，创建一个指向该 Build 的 BuildRun。它会构建 ref 当前指向的 commit；来源是上传的归档时，则构建那份归档。以下命令等待构建结束，然后输出结果：
 
 ```sh
-(
-  set -eu
-  request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$request"
-  for attempt in $(seq 1 60); do
-    run=$(kubectl -n team-a get buildruns -l builder.zeabur.com/build=api \
-      -o jsonpath="{.items[?(@.status.observedRebuild==\"$request\")].metadata.name}")
-    if [ -n "$run" ]; then break; fi
-    sleep 2
-  done
-  test -n "$run"
-  kubectl -n team-a wait "buildrun/$run" \
-    --for=condition=Reconciling=False --timeout=15m
-  kubectl -n team-a get buildrun "$run" \
-    -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+run=$(kubectl -n team-a create -o name -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: api-
+  labels: {builder.zeabur.com/build: api}
+spec:
+  buildRef: api
+EOF
 )
+kubectl -n team-a wait "$run" --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-如果等了约两分钟仍未出现新的构建，请检查 Build 是否已暂停。
+有两个字段可以改变构建的内容：
+
+| 字段 | 行为 |
+| --- | --- |
+| `spec.revision` | 构建指定的 commit，而不是最新的。请填写完整的 SHA。 |
+| `spec.cachePolicy: Ignore` | 不使用构建缓存和已保存的计划，重新运行每个步骤，也重新规划。`RUN --mount=type=cache` 的目录会保留。下一次构建恢复使用缓存。 |
 
 `spec.suspend` 可停止自动构建。手动创建的 BuildRun 仍会运行。
 
 ## 处理运行中的构建
 
-`spec.concurrency` 决定新 commit 到来时，如何处理运行中的构建：
+无论新的构建来自新 commit 还是手动创建，都由 `spec.concurrency` 决定如何处理同一个 Build 尚未结束的构建：
 
 | 配置值 | 行为 |
 | --- | --- |
-| `Replace`（默认） | 取消运行中的构建。 |
-| `Queue` | 让运行中的构建完成。 |
+| `Replace`（默认） | 取消尚未结束的构建。 |
+| `Queue` | 先让尚未结束的构建完成。 |
 
 新提交到达时，如果上一个 Job 已经结束，控制器仍会记录它的结果。取消 Job 无法撤回已经发给镜像仓库的推送请求。部署指定版本时请使用镜像的 digest。
 

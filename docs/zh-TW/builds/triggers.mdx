@@ -66,41 +66,40 @@ spec:
 
 ## 手動重建與暫停自動建置
 
-將 Build 的 `builder.zeabur.com/rebuild` annotation 改為新值，就能重新建置目前的 commit。若 `spec.suspend` 為 `true`，控制器會等到你恢復 Build 後才處理重建要求。
-
-重建要求的值不超過 1,024 個字元時，BuildRun 會將它記在 `status.observedRebuild`。下列指令會依時間戳記找出對應的建置，等到 `Reconciling` 變成 `False`。建置成功時會回報 `Ready`，失敗或取消時則回報 `Stalled`。
+想重新建置時，建立一個指向該 Build 的 BuildRun。它會建置 ref 目前指向的 commit；來源是上傳的檔案時，則建置那份檔案。下列指令會等建置結束，再印出結果：
 
 ```sh
-(
-  set -eu
-  request=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-  kubectl -n team-a annotate build api --overwrite builder.zeabur.com/rebuild="$request"
-  for attempt in $(seq 1 60); do
-    run=$(kubectl -n team-a get buildruns -l builder.zeabur.com/build=api \
-      -o jsonpath="{.items[?(@.status.observedRebuild==\"$request\")].metadata.name}")
-    if [ -n "$run" ]; then break; fi
-    sleep 2
-  done
-  test -n "$run"
-  kubectl -n team-a wait "buildrun/$run" \
-    --for=condition=Reconciling=False --timeout=15m
-  kubectl -n team-a get buildrun "$run" \
-    -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
+run=$(kubectl -n team-a create -o name -f - <<'EOF'
+apiVersion: builder.zeabur.com/v1alpha1
+kind: BuildRun
+metadata:
+  generateName: api-
+  labels: {builder.zeabur.com/build: api}
+spec:
+  buildRef: api
+EOF
 )
+kubectl -n team-a wait "$run" --for=condition=Reconciling=False --timeout=15m
+kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}'
 ```
 
-如果等了約兩分鐘還沒有新的建置，請確認 Build 是否已暫停。
+有兩個欄位可以改變建置的內容：
+
+| 欄位 | 行為 |
+| --- | --- |
+| `spec.revision` | 建置指定的 commit，而不是最新的。請填完整的 SHA。 |
+| `spec.cachePolicy: Ignore` | 不使用建置快取和存下來的計畫，每個步驟都重跑一次，也重新規劃。`RUN --mount=type=cache` 的目錄會保留。下一次建置會恢復使用快取。 |
 
 你可以用 `spec.suspend` 停止自動建置。手動建立的 BuildRun 仍會執行。
 
 ## 處理執行中的建置
 
-你可以用 `spec.concurrency` 設定新 commit 到來時，要如何處理執行中的建置：
+不論新的建置來自新 commit 還是手動建立，都由 `spec.concurrency` 決定同一個 Build 還沒結束的建置要怎麼處理：
 
 | 設定值 | 行為 |
 | --- | --- |
-| `Replace`（預設） | 取消執行中的建置。 |
-| `Queue` | 讓執行中的建置完成。 |
+| `Replace`（預設） | 取消還沒結束的建置。 |
+| `Queue` | 先讓還沒結束的建置完成。 |
 
 即使控制器還沒讀到結果，已完成的 Job 也會保留結果。取消進行中的 Job 無法撤回已送到 registry 的推送。要部署指定的版本，請用映像檔的 digest。
 
