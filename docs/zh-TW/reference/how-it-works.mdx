@@ -39,7 +39,7 @@ Job 一建立就開始執行。控制器會追蹤建置 Pod 的進度，更新�
 
 ### 執行建置
 
-Job 先抓取指定的 commit。如果建置器需要建置計畫，Job 會執行規劃器。Railpack 每次建置都會重新規劃，所以改了原始碼或建置變數，下一次建置就會生效。AI 建置器有存下來的計畫時，會直接還原。接著，Job 用 `buildctl` 連線到該 Namespace 專用的 buildkitd。預設情況下，buildkitd 在控制器所在的 Namespace 執行。
+Job 先抓取指定的 commit。如果建置器需要建置計畫，Job 會執行規劃器。Railpack 每次建置都會重新規劃，所以改了原始碼或建置變數，下一次建置就會生效。AI 建置器會先用儲存庫裡的 Dockerfile，沒有的話就還原為同一個 `contextDir` 存下來的計畫，兩者都沒有才呼叫模型。接著，Job 用 `buildctl` 連線到該 Namespace 專用的 buildkitd。預設情況下，buildkitd 在控制器所在的 Namespace 執行。
 
 控制器會在需要時啟動 buildkitd。Dockerfile 的 `RUN` 步驟會在 buildkitd 中執行。請查看[出口流量政策](./security.mdx)，確認這些步驟可以連到哪些位址。
 
