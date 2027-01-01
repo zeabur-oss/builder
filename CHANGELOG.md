@@ -2,6 +2,168 @@
 
 All notable changes to Zeabur Builder. Versions follow [Semantic Versioning](https://semver.org/); each section comes from the change files in `.changeset/` (CONTRIBUTING.md, "Releases").
 
+## 0.5.0 (2027-01-01)
+
+### Breaking Changes
+
+#### Every build is one `BuildRun`
+
+To build again, create a `BuildRun` that names the `Build`. Without `spec.revision` it builds the newest commit, even while the `Build` is suspended. With `cachePolicy: Ignore` it uses no cached layer and no saved plan. A run counts for its `Build` whoever created it, so a successful run made by hand sets `Ready` back to `True`.
+
+An upload belongs to one `BuildRun` too. Its `status.upload` names where to push the archive and the Secret with the token.
+
+**Before the upgrade:** wait until no build is running. A build that runs during the upgrade finishes without an image in its status, and you have to build it again. Then change the scripts that use these:
+
+| Before | Now |
+|---|---|
+| Annotation `builder.zeabur.com/rebuild` | Create a `BuildRun` |
+| Annotation `builder.zeabur.com/plan: fresh` | Create a `BuildRun` with `cachePolicy: Ignore` |
+| Annotation `builder.zeabur.com/upload-token-request` and `status.uploadToken` | Create a `BuildRun`, then read its `status.upload` |
+| `spec.source.archive.digest` | `spec.revision` of a `BuildRun` |
+| Annotation `builder.zeabur.com/details-url` | `spec.source.git.githubApp.commitStatus.targetURL` |
+| `status.latestImage`, `latestRevision` and `exposedPorts` of a `Build` | `image`, `revision` and `exposedPorts` in `status.lastSuccessfulRun` |
+| `status.lastBuildRunRef` | `status.lastRun.name` |
+| `status.remoteRevision` and `resolvedRef` | `status.source.revision` and `status.source.ref` |
+
+The upgrade starts no build. Images stay, and the controller fills the new fields from the BuildRuns. When two runs of a `Build` are unfinished and its `concurrency` is `Replace`, the newer one replaces the older one, even when you created both.
+
+The controller no longer needs `patch` on Secrets in the namespaces that build.
+
+#### A `ClusterBuilder` no longer has a status
+
+The status of a `ClusterBuilder` only repeated the chart values, so it is gone, with its `Ready` condition and the `READY` column. In scripts, replace `kubectl wait --for=condition=Ready clusterbuilder/<name>` with `kubectl get clusterbuilder <name>`. To see the resources and the number of builds in use, run `helm -n builder-system get values builder --all`.
+
+The controller no longer uses a Lease. After the upgrade, you can delete the one it left with `kubectl -n builder-system delete lease zeabur-builder`.
+
+#### Builds reach private addresses only when an administrator lists them
+
+The controller connects to the Git server and the notify targets of a Build at public addresses. For one at a private address, the chart value `allowedPrivateHosts` lists its host and port. Keel from the Zeabur Catalog needs no entry.
+
+**Before the upgrade:** list the addresses your Builds use, and add each one that is private to `allowedPrivateHosts`.
+
+```sh
+kubectl get builds -A -o json | jq -r '.items[].spec | .source.git.url, .notify[]?.url | values' | sort -u
+```
+
+A Build whose server isn't listed keeps its last image. Its `SourceReady` condition names the host to add.
+
+### Features
+
+#### A deleted `Build` goes after its images
+
+Deleting a `Build` stops its builds and deletes its images from the default registry before the `Build` goes. Until then the finalizer `builder.zeabur.com/images` holds it. Before, the images went some time later, and the controller kept a ConfigMap for each `Build` to find them.
+
+While the registry does not answer, the `Build` stays, and so does its Namespace. Its `Ready` condition says why. To delete it without its images, remove the finalizer; see [Registry tokens and cleanup](https://oss.zeabur.com/docs/builder/operations/registry-tokens/).
+
+The upgrade adds the finalizer to every `Build` that has built and pushes to the default registry. If you had changed `spec.output` of a `Build` to another registry before the upgrade, its earlier images stay in the default registry. To have them deleted with the `Build`, add the finalizer to it:
+
+```sh
+kubectl -n <namespace> patch build.builder.zeabur.com <name> --type merge -p '{"metadata":{"finalizers":["builder.zeabur.com/images"]}}'
+```
+
+The old ConfigMaps are no longer used. To delete them:
+
+```sh
+kubectl -n builder-system delete configmap -l builder.zeabur.com/repositories=true
+```
+
+The controller now needs `patch` on Builds. It no longer lists or writes ConfigMaps.
+
+#### Keep the build result when the controller stops
+
+Build Jobs start immediately. Finished Jobs stay while the controller is down, even past `--job-ttl`. When the controller returns, it saves any outstanding results on their BuildRuns and deletes Jobs whose retention time has passed.
+
+- The result reaches GitHub after a restart or an outage. The controller retries until GitHub accepts it.
+- A branch that returns to an earlier commit is built again.
+- `Planning` and `Building` follow the build Pod as it moves.
+- The `build` action removes its staging registry at the end of the job, even when publishing fails or is skipped. A job on the default branch saves the build cache when it succeeds.
+
+Apply the new CRDs before you upgrade the chart, as for every upgrade.
+
+#### A build no longer waits for the node with its cache
+
+With storage that belongs to one node, such as K3s's `local-path`, a Namespace's builds could run only on the node with their cache. When that node had no room, or the label of `builds.nodeSelector` moved to another node, they waited, even if another node was empty.
+
+If buildkitd now finds no node for 2 minutes, the controller deletes the cache and buildkitd starts on any node that may run builds and has room. That build starts with an empty cache. `BuildRun.status.node` shows where a build ran. The controller gets the right to read PersistentVolumeClaims in its own Namespace.
+
+A build's buildkitd now requests 512 MiB of memory instead of 256 MiB, so that it starts on a node that has the memory. The limit stays 1 GiB. To keep the old request, set `buildkitd.resources.requests.memory` to `256Mi`. After the upgrade, the first build of each Namespace starts with an empty cache.
+
+A buildkitd that waits for a node now takes new settings at once, such as a smaller memory request. Before, it kept the old settings and its build went on waiting.
+
+#### Tools can find the role that lets Builder work in a namespace
+
+The ClusterRole `<release>-zeabur-builder-namespace` has the label `builder.zeabur.com/controller-namespace`. Zeabur OSS can use it to allow builds in each project when `rbac.clusterWide` is `false`.
+
+The controller can now only read Builds and ClusterBuilders, and it can no longer write ServiceAccount token Secrets.
+
+A build in a namespace without the RoleBinding now fails with the reason `NamespaceNotAllowed` instead of `InfraError`. With a Git Secret, the `SourceReady` condition of the Build has that reason. Apply the CRDs of this version before `helm upgrade`, as for every upgrade.
+
+#### A build that waits for memory or CPU doesn't block other builds
+
+When the cluster has no memory or CPU for a build's buildkitd, the build waits with `InsufficientResources` and other builds start at once. Before, it counted towards `maxConcurrentBuilds` for at least a minute, and only a build whose buildkitd was already running could take over its slot. Once its buildkitd is scheduled, it takes its place in the queue again.
+
+The idle check now also makes room: while a build waits for memory or CPU, the buildkitd that has been idle the longest in another Namespace scales to zero, if that is at least 1 minute.
+
+A build that waits for something else, such as missing credentials, no longer keeps an idle buildkitd running.
+
+Remove `--buildkitd-pending-grace` from the chart value `extraArgs` if you set it. The flag is gone, and the controller fails to start with it. `BuildRun.status.slotReleasedAt` is gone.
+
+#### Railpack v0.46.2
+
+Railpack builds use v0.46.2, up from v0.43.0. A project that names no version of Go, Rust or pnpm now gets Go 1.26, Rust 1.98 or pnpm 12. To keep another version, name it in the project, for example in `mise.toml` or `package.json`.
+
+PHP images turn off `session.upload_progress.enabled`, which protects apps from CVE-2026-109619. A project with its own `php.ini` has to set it there.
+
+The [release notes of Railpack](https://github.com/railwayapp/railpack/releases) list the other changes.
+
+### Fixes
+
+- The agent stops with `ModelFailed` if one model call takes more than 10 minutes including retries
+- The controller accepts ECDSA host keys again and offers `mlkem768x25519-sha256` first for SSH key exchange
+- Keep a BuildKit worker running if it changes or takes a build during the idle check
+
+#### The AI builder follows your Dockerfile and root directory
+
+When you add a `Dockerfile` to the repository or edit it, the next build with the `agent` builder uses it. After you change `contextDir`, the next build plans for the new folder: it uses the Dockerfile there, or the model writes one. Previously, later builds kept the Dockerfile from the first successful build until a run with `cachePolicy: Ignore`.
+
+Other changes, such as a new commit or build variable, still don't call the model again. Saved plans from earlier versions keep working.
+
+`Build.status.plan` and `BuildRun.status` now have `contextDir`. Apply the CRDs for this version before you upgrade the chart, as with every upgrade.
+
+#### Update BuildKit to v0.35.2
+
+Builds now run on BuildKit v0.35.2. It fixes security issues in how BuildKit reads local sources and Git tags, and requests that could crash the build daemon. HTTP sources and registry logins are retried after a temporary failure.
+
+#### Poll repositories with many annotated tags faster
+
+The agent now says whether it ran out of time waiting for the model or running a trial build. When it reaches a limit, the message suggests what to do next.
+
+Builder reports which literal build variable exceeds the 128 KiB environment entry limit and how many bytes its value can use. If the API server rejects a Job with HTTP 413, the run ends with `InfraError` and suggests how to reduce the Job size.
+
+#### Namespaces take turns when builds wait for cluster slots
+
+The namespace that has waited longest since its last slot goes next. The wait message counts the builds ahead in this order.
+
+#### A delayed GitHub Actions build can no longer move `latest` back
+
+The reusable GHCR workflow publishes one image at a time per repository. If a newer commit has already been published, an older run stops before building, even on its first attempt. To publish again after the default branch changes, start a new run.
+
+#### Railpack plans every build
+
+A change to the source, the root directory or the build variables now takes effect in the next Railpack build. Before, later builds reused the plan of the first successful one, so a new Node.js version, start command or `RAILPACK_*` variable had no effect until a run with `cachePolicy: Ignore`. The layer cache works as before.
+
+The next run of each Railpack Build plans again automatically, and its old plan is cleared from `Build.status.plan`. The `agent` builder still keeps its Dockerfile between builds.
+
+#### Keep build results and scheduled work across controller restarts
+
+The controller recovers a scheduled revision and a pending Job after an interrupted status write. A stale update cannot reopen a finished run. A new Build ignores runs owned by a deleted Build of the same name.
+
+After a Git lookup fails, the controller waits for a fresh answer before scheduling a build. Early wakeups keep the next poll on schedule. Pushes still wake a Build when Git reports HEAD without a branch name.
+
+#### A certificate in the system store that cannot be read no longer stops Builder
+
+The controller and the agent skip it, as the build Job does. A registry CA that holds no certificate is now an error.
+
 ## 0.4.1 (2026-12-27)
 
 ### Fixes
