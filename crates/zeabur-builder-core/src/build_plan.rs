@@ -62,6 +62,9 @@ pub struct Build {
     pub metadata_file: String,
     /// The image it pushes.
     pub output: Output,
+    /// The command is Kiri Forge's `kfg build`, not `buildctl build`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub forge: bool,
 }
 
 impl Build {
@@ -73,12 +76,18 @@ impl Build {
             .iter()
             .map(|arg| previous.map_or_else(|| arg.clone(), |d| arg.replace(PREVIOUS_DIGEST, d)))
             .collect();
-        args.extend([
-            "--metadata-file".to_owned(),
-            self.metadata_file.clone(),
-            "--output".to_owned(),
-            self.output.csv(),
-        ]);
+        args.extend(["--metadata-file".to_owned(), self.metadata_file.clone()]);
+        if self.forge {
+            args.extend(self.output.tags.iter().flat_map(|tag| {
+                [
+                    "--tag".to_owned(),
+                    format!("{}:{tag}", self.output.repository),
+                ]
+            }));
+            args.push("--push".to_owned());
+        } else {
+            args.extend(["--output".to_owned(), self.output.csv()]);
+        }
         args
     }
 }
@@ -163,6 +172,7 @@ mod tests {
                     "3e1a9c2".to_owned(),
                 )]),
             },
+            forge: false,
         }
     }
 

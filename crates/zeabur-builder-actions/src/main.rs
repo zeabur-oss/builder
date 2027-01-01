@@ -514,6 +514,7 @@ fn plan(args: &PlanArgs) -> Result<Outputs, Failure> {
         registry: manifest::GHCR,
         registry_ca: None,
         registry_http: true,
+        forge: false,
         tags: &tags,
         buildkit: Buildkit::Plain { addr: SOCKET },
         job_image: &images.job,

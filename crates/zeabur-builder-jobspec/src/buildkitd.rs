@@ -120,7 +120,7 @@ const CAPABILITIES: [&str; 3] = [
 /// buildkitd's security context. `procMount: Unmasked` lets the bridge plugin write
 /// `net.ipv4.ip_forward`; seccomp and `AppArmor` stay unconfined because runc creates a session
 /// keyring for each `RUN` step.
-fn security_context() -> SecurityContext {
+pub(crate) fn security_context() -> SecurityContext {
     SecurityContext {
         capabilities: Some(Capabilities {
             add: Some(CAPABILITIES.map(str::to_owned).to_vec()),
@@ -411,15 +411,13 @@ pub(crate) fn within(request: Option<&String>, limit: Option<&String>) -> Option
 }
 
 /// The container's requests and limits: one build's, times the builds the daemon runs.
-fn requirements(inputs: &DaemonInputs<'_>) -> ResourceRequirements {
-    let resources = inputs.resources;
+pub(crate) fn requirements(resources: &Resources, builds: u32) -> ResourceRequirements {
     let quantities = |pairs: [(&str, &Option<String>); 2]| {
         let map: BTreeMap<String, Quantity> = pairs
             .iter()
             .filter_map(|(key, quantity)| {
                 let quantity = quantity.as_deref()?;
-                let scaled =
-                    times(quantity, inputs.builds.max(1)).unwrap_or_else(|| quantity.to_owned());
+                let scaled = times(quantity, builds.max(1)).unwrap_or_else(|| quantity.to_owned());
                 Some(((*key).to_owned(), Quantity(scaled)))
             })
             .collect();
@@ -491,7 +489,7 @@ fn pod(inputs: &DaemonInputs<'_>) -> PodSpec {
             readiness_probe: Some(probe(1, 2)),
             liveness_probe: Some(probe(10, 30)),
             security_context: Some(security_context()),
-            resources: Some(requirements(inputs)),
+            resources: Some(requirements(inputs.resources, inputs.builds)),
             volume_mounts: Some(vec![
                 mount("config", "/etc/buildkit", true),
                 mount("certs", "/certs", true),
@@ -684,9 +682,7 @@ mod tests {
             memory_limit: Some("128Mi".to_owned()),
         };
         for (builds, cpu, memory) in [(1, "50m", "128Mi"), (2, "100m", "256Mi")] {
-            let mut inputs = inputs(&resources);
-            inputs.builds = builds;
-            let container = requirements(&inputs);
+            let container = requirements(&resources, builds);
             let text = |m: Option<BTreeMap<String, Quantity>>, key: &str| m.unwrap()[key].0.clone();
             assert_eq!(text(container.requests.clone(), "cpu"), cpu);
             assert_eq!(text(container.requests, "memory"), memory);

@@ -48,6 +48,7 @@ rm -rf "$out"
 mkdir -p "$out/controller" "$out/job"
 cp "$bin/zeabur-builder" "$out/controller/"
 cp "$bin/zeabur-builder-job" "$bin/zeabur-builder-agent" "$bin/zeabur-builder-actions" "$out/job/"
+"$root/scripts/forge/fetch.sh" "$out/job/kfg"
 # Staged with explicit modes: a 0444 /etc could not be traversed by the non-root user.
 install -d -m 0755 "$out/controller/etc" "$out/controller/etc/ssl" "$out/controller/etc/ssl/certs"
 install -m 0444 "${ZEABUR_BUILDER_CA_BUNDLE:?run inside nix develop}" \

@@ -10,3 +10,5 @@ RUN echo 'zeabur:x:1000:1000::/tmp:/sbin/nologin' >> /etc/passwd \
 COPY --chmod=0555 zeabur-builder-job /usr/bin/zeabur-builder-job
 COPY --chmod=0555 zeabur-builder-agent /usr/bin/zeabur-builder-agent
 COPY --chmod=0555 zeabur-builder-actions /usr/bin/zeabur-builder-actions
+# Prototype: Kiri Forge, which `build` runs instead of buildctl with the controller's --forge.
+COPY --chmod=0555 kfg /usr/bin/kfg

@@ -43,10 +43,10 @@ use std::collections::BTreeMap;
 use k8s_openapi::api::batch::v1::{Job, JobSpec};
 use k8s_openapi::api::core::v1::{
     Capabilities, Container, DownwardAPIVolumeFile, DownwardAPIVolumeSource, EmptyDirVolumeSource,
-    EnvVar, EnvVarSource, KeyToPath, ObjectFieldSelector, PodSecurityContext, PodSpec,
-    PodTemplateSpec, ProjectedVolumeSource, ResourceRequirements, SeccompProfile,
-    SecretKeySelector, SecretVolumeSource, SecurityContext, ServiceAccountTokenProjection,
-    Toleration, Volume, VolumeMount, VolumeProjection,
+    EnvVar, EnvVarSource, KeyToPath, ObjectFieldSelector, PersistentVolumeClaimVolumeSource,
+    PodSecurityContext, PodSpec, PodTemplateSpec, ProjectedVolumeSource, ResourceRequirements,
+    SeccompProfile, SecretKeySelector, SecretVolumeSource, SecurityContext,
+    ServiceAccountTokenProjection, Toleration, Volume, VolumeMount, VolumeProjection,
 };
 use k8s_openapi::apimachinery::pkg::api::resource::Quantity;
 use k8s_openapi::apimachinery::pkg::apis::meta::v1::{ObjectMeta, OwnerReference};
@@ -163,6 +163,9 @@ pub struct JobInputs<'a> {
     pub placement: &'a Placement,
     /// The memory of each container.
     pub memory: &'a JobMemory,
+    /// The resources of one build, when builds that [`steps::uses_forge`] can take run on Kiri
+    /// Forge in the Job.
+    pub forge: Option<&'a buildkitd::Resources>,
     /// The digest of the saved plan in `image` the Job restores instead of running the planner.
     /// The controller passes it when `Build.status.plan` names this builder and `image`.
     pub saved_plan: Option<&'a str>,
@@ -222,6 +225,7 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         registry: inputs.registry,
         registry_ca: inputs.registry_ca,
         registry_http: inputs.registry_http,
+        forge: inputs.forge.is_some(),
         tags: inputs.tags,
         buildkit: Buildkit::Tls {
             addr: inputs.buildkitd_addr,
@@ -258,7 +262,11 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         annotations::BUILD_PLAN.to_owned(),
         serde_json::to_string(&steps.build_plan).unwrap_or_default(),
     );
-    let build = container("build", &steps.build, resources);
+    let forge = forge(inputs);
+    let build = match forge {
+        Some(resources) => forge_container(&steps.build, resources),
+        None => container("build", &steps.build, resources),
+    };
     let token = steps.model_token.as_ref();
 
     let pod = PodSpec {
@@ -266,6 +274,7 @@ pub fn job(inputs: &JobInputs<'_>) -> Result<Job, JobError> {
         automount_service_account_token: Some(false),
         service_account_name: token.map(|token| token.service_account.clone()),
         enable_service_links: Some(false),
+        host_users: forge.map(|_| false),
         security_context: Some(pod_security()),
         init_containers: Some(init_containers),
         containers: vec![build],
@@ -360,6 +369,31 @@ fn container(name: &str, step: &Step, resources: ResourceRequirements) -> Contai
     }
 }
 
+/// The resources of a build that runs on Kiri Forge.
+fn forge<'a>(inputs: &JobInputs<'a>) -> Option<&'a buildkitd::Resources> {
+    inputs.forge.filter(|_| steps::uses_forge(inputs.builder))
+}
+
+/// The claim, in the build namespace, of Kiri Forge's state.
+const FORGE_CACHE: &str = "builder-cache";
+
+/// The `build` container with Kiri Forge: root in the Pod's user namespace with buildkitd's rights,
+/// since `RUN` steps now run in it, and with the resources of one build.
+fn forge_container(step: &Step, resources: &buildkitd::Resources) -> Container {
+    let mut container = container("build", step, buildkitd::requirements(resources, 1));
+    container.security_context = Some(SecurityContext {
+        run_as_non_root: Some(false),
+        run_as_user: Some(0),
+        run_as_group: Some(0),
+        ..buildkitd::security_context()
+    });
+    container
+        .volume_mounts
+        .get_or_insert_default()
+        .push(mount_rw(FORGE_CACHE, steps::FORGE_STATE));
+    container
+}
+
 /// The Pod volume of a mount.
 const fn volume_name(mount: Mount) -> &'static str {
     match mount {
@@ -432,11 +466,22 @@ fn volumes(inputs: &JobInputs<'_>, token: Option<&ModelToken>) -> Vec<Volume> {
             volumes.push(secret_volume("git-credentials", secret, None));
         }
     }
-    volumes.push(secret_volume(
-        "buildkit-client-tls",
-        inputs.buildkit_tls_secret,
-        None,
-    ));
+    if forge(inputs).is_some() {
+        volumes.push(Volume {
+            name: FORGE_CACHE.to_owned(),
+            persistent_volume_claim: Some(PersistentVolumeClaimVolumeSource {
+                claim_name: FORGE_CACHE.to_owned(),
+                read_only: None,
+            }),
+            ..Volume::default()
+        });
+    } else {
+        volumes.push(secret_volume(
+            "buildkit-client-tls",
+            inputs.buildkit_tls_secret,
+            None,
+        ));
+    }
     volumes.push(secret_volume(
         "registry-auth",
         inputs.registry_auth_secret,

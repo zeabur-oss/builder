@@ -122,6 +122,8 @@ pub(crate) struct Settings {
     pub(crate) registry_ca: Option<registry_ca::Source>,
     /// Whether the default registry speaks plain HTTP.
     pub(crate) registry_http: bool,
+    /// Whether Kiri Forge builds what it can.
+    pub(crate) forge: bool,
     /// The hosts a `Build` may name although their addresses are private.
     pub(crate) allowed_private_hosts: Vec<PrivateHost>,
     /// The Secret, as namespace and name, whose `tls.key` signs tokens for the default registry.
@@ -2031,9 +2033,14 @@ async fn start(
             return pending(ctx, run, status, reason, message).await;
         }
     };
-    let woken = match daemon_for(ctx, run, status.clone(), &limits).await? {
-        Ok(woken) => woken,
-        Err(action) => return Ok(action),
+    // Kiri Forge builds in the Job.
+    let woken = if settings.forge && zeabur_builder_jobspec::steps::uses_forge(&builder.spec) {
+        None
+    } else {
+        match daemon_for(ctx, run, status.clone(), &limits).await? {
+            Ok(woken) => Some(woken),
+            Err(action) => return Ok(action),
+        }
     };
     if build.spec.source.github_app().is_some() {
         // Minted only now, so a run waiting for a slot does not mint a token every retry.
@@ -2045,7 +2052,9 @@ async fn start(
             secret: &git_secret,
         };
     }
-    tls::put_client(&ctx.client, run, &client_tls_name(run), &woken.client).await?;
+    if let Some(woken) = &woken {
+        tls::put_client(&ctx.client, run, &client_tls_name(run), &woken.client).await?;
+    }
     let registry_secret = format!("{name}-registry");
     let config = BTreeMap::from([(".dockerconfigjson".to_owned(), registry_auth)]);
     ensure_registry_secret(ctx, run, &registry_secret, config).await?;
@@ -2060,7 +2069,7 @@ async fn start(
         registry_ca: current_ca(ctx)?.as_deref(),
         registry_http: settings.registry_http,
         tags: &tags,
-        buildkitd_addr: &woken.address,
+        buildkitd_addr: woken.as_ref().map_or("", |w| &w.address),
         job_image: &settings.job_image,
         git_auth,
         buildkit_tls_secret: &client_tls_name(run),
@@ -2068,18 +2077,23 @@ async fn start(
         deadline_seconds: settings.job_deadline_seconds,
         placement: &settings.daemon.placement,
         memory: &limits.job_memory,
+        forge: settings.forge.then_some(&limits.resources),
         saved_plan: saved_plan.as_deref(),
     });
     status.builder = Some(build.spec.builder_ref.clone());
     status.image = Some(image.clone());
-    status.node = Some(woken.node);
+    let pod = woken.as_ref().map_or_else(
+        || zeabur_builder_core::daemon::pod(&namespace),
+        |w| w.pod.clone(),
+    );
+    status.node = woken.map(|w| w.node);
     status.plan_source = saved_plan.is_some().then_some(PlanSource::Saved);
     status.plan_digest = saved_plan;
-    if let Err(message) = launch(ctx, run, status, job, &woken.pod, tags).await? {
+    if let Err(message) = launch(ctx, run, status, job, &pod, tags).await? {
         return finish(ctx, run, run_failed(Reason::InfraError, message)).await;
     }
     record_clamps(ctx, run, &limits).await;
-    tracing::info!(buildrun = %name, namespace = %namespace, buildkitd = %woken.pod, image = %image, "job created");
+    tracing::info!(buildrun = %name, namespace = %namespace, buildkitd = %pod, image = %image, "job created");
     Ok(Action::await_change())
 }
 

@@ -40,6 +40,7 @@
 //! `planDigest`. Failing to push it does not fail the build; the `Build` keeps the plan it saved
 //! before.
 
+mod forge;
 mod progress;
 mod registry;
 mod unpack;
@@ -66,6 +67,8 @@ const TERMINATION_LOG: &str = "/dev/termination-log";
 const WORKSPACE: &str = "/workspace";
 const OUT: &str = "/workspace/out";
 const PLAN: &str = "/workspace/plan";
+/// Where the job spec tells Kiri Forge to read the registry's CA.
+const FORGE_REGISTRY_CA: &str = "/tmp/registry-ca.crt";
 /// The registry's CA, PEM (`zeabur_builder_jobspec::REGISTRY_CA_ENV`).
 const REGISTRY_CA_ENV: &str = "ZB_REGISTRY_CA";
 
@@ -285,6 +288,15 @@ async fn build(
     let Some((program, rest)) = command.split_first() else {
         return Err(Refusal::new(FailureReason::BuildFailed, "no command"));
     };
+    if build.forge
+        && let Ok(ca) = std::env::var(REGISTRY_CA_ENV)
+        && let Err(e) = std::fs::write(FORGE_REGISTRY_CA, ca)
+    {
+        return Err(Refusal::new(
+            FailureReason::BuildFailed,
+            format!("cannot write {FORGE_REGISTRY_CA}: {e}"),
+        ));
+    }
     let child = tokio::process::Command::new(program)
         .args(rest)
         .stdin(Stdio::null())
@@ -302,7 +314,11 @@ async fn build(
     if let Some(stderr) = child.stderr.take() {
         let mut lines = tokio::io::BufReader::new(stderr).lines();
         let mut out = io::stdout();
-        while let Ok(Some(line)) = lines.next_line().await {
+        let mut plain = build.forge.then(forge::PlainLog::default);
+        while let Ok(Some(mut line)) = lines.next_line().await {
+            if let Some(plain) = &mut plain {
+                line = plain.line(&line, jiff::Timestamp::now());
+            }
             steps.line(&line);
             for text in renderer.line(&line) {
                 if writeln!(out, "{text}").is_err() {

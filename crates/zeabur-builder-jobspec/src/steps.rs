@@ -46,6 +46,10 @@ pub const REGISTRY_CA_ENV: &str = "ZB_REGISTRY_CA";
 /// Prefix of the build container's variables that carry `Build.spec.env`, so a variable named
 /// `PATH` or `BUILDKIT_HOST` cannot change how `buildctl` runs.
 pub const SECRET_ENV_PREFIX: &str = "ZB_SECRET_";
+/// Where Kiri Forge keeps its layers, step cache and cache mounts.
+pub(crate) const FORGE_STATE: &str = "/var/lib/kiri-forge";
+/// Where `zeabur-builder-job build` writes [`REGISTRY_CA_ENV`] for Kiri Forge.
+const FORGE_REGISTRY_CA: &str = "/tmp/registry-ca.crt";
 /// The variable that carries the model API key of an `apiKey` agent.
 pub const MODEL_API_KEY_ENV: &str = "ZB_MODEL_API_KEY";
 
@@ -94,6 +98,8 @@ pub struct RunInputs<'a> {
     pub registry_ca: Option<&'a str>,
     /// Whether the registries speak plain HTTP.
     pub registry_http: bool,
+    /// Whether a build [`uses_forge`] can take runs on Kiri Forge, not on `buildkit`.
+    pub forge: bool,
     /// The rendered tags, the first one from the template.
     pub tags: &'a [String],
     /// The buildkitd to build on.
@@ -310,6 +316,18 @@ fn resolve<'a>(inputs: &RunInputs<'a>, context: &str) -> Resolved<'a> {
         },
     };
     Resolved { plan, frontend }
+}
+
+/// Whether Kiri Forge can build this in the Job's own container, without a buildkitd: the
+/// repository's Dockerfile with the built-in frontend.
+#[must_use]
+pub fn uses_forge(builder: &ClusterBuilderSpec) -> bool {
+    matches!(builder.planner, Planner::Dockerfile)
+        && matches!(builder.frontend.kind, FrontendKind::Dockerfile)
+}
+
+fn forged(inputs: &RunInputs<'_>) -> bool {
+    inputs.forge && uses_forge(inputs.builder)
 }
 
 /// The steps of a run.
@@ -706,11 +724,12 @@ fn model_token(plan: &Plan<'_>) -> Option<ModelToken> {
 fn build_step(inputs: &RunInputs<'_>) -> Step {
     let mut env = registry_env(inputs);
     env.extend(inputs.build.spec.env.iter().map(secret_env));
-    let mounts = vec![
-        buildkit_mount(inputs.buildkit),
-        Mount::RegistryAuth,
-        Mount::BuildPlan,
-    ];
+    let mut mounts = vec![Mount::RegistryAuth, Mount::BuildPlan];
+    if forged(inputs) {
+        env.push(raw_env("KIRI_FORGE_STATE", FORGE_STATE));
+    } else {
+        mounts.insert(0, buildkit_mount(inputs.buildkit));
+    }
     Step {
         image: inputs.job_image.to_owned(),
         command: vec![
@@ -734,21 +753,33 @@ fn build_plan(
     repo: Option<&RepoKey>,
 ) -> BuildPlan {
     let non_root = matches!(resolved.frontend, Frontend::Railpack { .. });
-    let mut command = buildctl(inputs);
-    command.extend(["--local".to_owned(), format!("context={context}")]);
-    let secrets_hash_env = frontend_args(inputs, &resolved.frontend, &mut command);
+    let (mut command, secrets_hash_env) = match &resolved.frontend {
+        Frontend::Dockerfile { dir, filename, .. } if forged(inputs) => {
+            (kfg(inputs, &format!("{dir}/{filename}")), Vec::new())
+        }
+        frontend => {
+            let mut command = buildctl(inputs);
+            command.extend(["--local".to_owned(), format!("context={context}")]);
+            let secrets_hash_env = frontend_args(inputs, frontend, &mut command);
+            (command, secrets_hash_env)
+        }
+    };
     command.extend(inputs.build.spec.env.iter().flat_map(|var| {
         [
             "--secret".to_owned(),
             format!("id={},env={SECRET_ENV_PREFIX}{}", var.name, var.name),
         ]
     }));
+    if forged(inputs) {
+        command.push(context.to_owned());
+    }
     let builds = if non_root {
         vec![
             build_plan::Build {
                 command,
                 metadata_file: format!("{OUT}/railpack-metadata.json"),
                 output: output(inputs, repo, Vec::new()),
+                forge: false,
             },
             non_root_build(inputs, repo),
         ]
@@ -757,6 +788,7 @@ fn build_plan(
             command,
             metadata_file: format!("{OUT}/metadata.json"),
             output: output(inputs, repo, inputs.tags.to_vec()),
+            forge: forged(inputs),
         }]
     };
     BuildPlan {
@@ -769,6 +801,26 @@ fn build_plan(
         save_plan: saved_plan(inputs, &resolved.plan),
         builds,
     }
+}
+
+/// `kfg build` of `dockerfile`, up to the secrets and the context.
+fn kfg(inputs: &RunInputs<'_>, dockerfile: &str) -> Vec<String> {
+    let mut command: Vec<String> = ["kfg", "build", "--standalone", "--progress", "plain"]
+        .map(str::to_owned)
+        .into();
+    command.extend(["--file".to_owned(), dockerfile.to_owned()]);
+    if inputs.build_run.spec.cache_policy == CachePolicy::Ignore {
+        command.push("--no-cache".to_owned());
+    }
+    if inputs.registry_http {
+        command.extend(["--insecure-registry".to_owned(), inputs.registry.to_owned()]);
+    } else if inputs.registry_ca.is_some() {
+        command.extend([
+            "--registry-ca".to_owned(),
+            format!("{}={FORGE_REGISTRY_CA}", inputs.registry),
+        ]);
+    }
+    command
 }
 
 /// `buildctl … build` up to the frontend.
@@ -815,6 +867,7 @@ fn non_root_build(inputs: &RunInputs<'_>, repo: Option<&RepoKey>) -> build_plan:
         command,
         metadata_file: format!("{OUT}/metadata.json"),
         output: output(inputs, repo, inputs.tags.to_vec()),
+        forge: false,
     }
 }
 

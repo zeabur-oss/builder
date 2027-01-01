@@ -171,6 +171,7 @@ fn inputs<'a>(
         deadline_seconds: 3600,
         placement: &NOWHERE,
         memory: &MEMORY,
+        forge: None,
         saved_plan: None,
     }
 }
@@ -1215,6 +1216,7 @@ fn steps_on_a_buildkitd_without_tls() {
             registry: "ghcr.io",
             registry_ca: None,
             registry_http: true,
+            forge: false,
             tags: &tags,
             buildkit: Buildkit::Plain { addr: socket },
             job_image: JOB_IMAGE,
@@ -1245,6 +1247,7 @@ fn steps_on_a_buildkitd_without_tls() {
         image: "ghcr.io/acme/web",
         registry: "ghcr.io",
         registry_ca: None,
+        forge: false,
         registry_http: false,
         tags: &tags,
         buildkit: Buildkit::Plain { addr: socket },
@@ -1277,6 +1280,7 @@ fn only_a_review_run_passes_review_to_the_agent() {
             registry: "ghcr.io",
             registry_ca: None,
             registry_http: false,
+            forge: false,
             tags: &tags,
             buildkit: Buildkit::Plain {
                 addr: "unix:///run/buildkit/buildkitd.sock",
