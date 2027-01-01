@@ -19,7 +19,7 @@ use zeabur_builder_api::build_run::{
     self as run_api, BuildRun, BuildRunStatus, CachePolicy, CacheStats, DockerfileSource, Phase,
     PlanReport, PlanSource, PlanStop, Reason, StepState, Trigger, creation_order,
 };
-use zeabur_builder_api::cluster_builder::{ClusterBuilderSpec, ModelAuth, Planner};
+use zeabur_builder_api::cluster_builder::{ClusterBuilder, ClusterBuilderSpec, ModelAuth, Planner};
 use zeabur_builder_api::common::{Condition, ConditionStatus, ConditionType, SecretKeyRef};
 use zeabur_builder_api::{FINALIZER, annotations, labels};
 use zeabur_builder_core::plan::{self, Info};
@@ -1312,16 +1312,17 @@ pub(crate) fn resolved_message(git_ref: &str, resolved: Option<&str>, sha: &str)
     }
 }
 
-/// The digest of the saved plan a new run of `build` builds with: when the plan comes from the
-/// builder the `Build` names now and sits in `image`, the repository the run pushes to, unless
-/// the run ignores what earlier ones left.
+/// The digest of the saved plan a new run of an `agent` `build` builds with: when the plan comes
+/// from the builder the `Build` names now and sits in `image`, the repository the run pushes to,
+/// unless the run ignores what earlier ones left. Railpack plans every run, because its plan
+/// follows from the source and the build variables.
 pub(crate) fn reused_plan(
     build: &Build,
     planner: &Planner,
     run: &BuildRun,
     image: &str,
 ) -> Option<String> {
-    if run.spec.cache_policy == CachePolicy::Ignore || matches!(planner, Planner::Dockerfile) {
+    if run.spec.cache_policy == CachePolicy::Ignore || !matches!(planner, Planner::Agent { .. }) {
         return None;
     }
     let saved = build.status.as_ref()?.plan.as_ref()?;
@@ -1330,6 +1331,19 @@ pub(crate) fn reused_plan(
     }
     let (repository, digest) = saved.image.rsplit_once('@')?;
     (repository == image && result::is_digest(digest)).then(|| digest.to_owned())
+}
+
+/// Takes out the plan that Builder v0.4.1 and earlier saved for a Railpack `build`.
+pub(crate) fn forget_unused_plan(
+    status: &mut BuildStatus,
+    build: &Build,
+    builder: Option<&ClusterBuilder>,
+) {
+    if builder.is_some_and(|b| !matches!(b.spec.planner, Planner::Agent { .. })) {
+        status
+            .plan
+            .take_if(|plan| plan.builder == build.spec.builder_ref);
+    }
 }
 
 /// The status of a run whose Job ended with `result`: what the run recorded before the Job existed,

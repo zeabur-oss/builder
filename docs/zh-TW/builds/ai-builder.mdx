@@ -204,7 +204,7 @@ kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 
 如果建置器名稱和輸出映像檔倉庫都沒變，而且 digest 格式正確，Job 就會嘗試還原先前的建置計畫。還原失敗時，建置也會失敗。
 
-沿用計畫不會消耗模型 token。你可以在 BuildRun 的狀態中看到 `planSource: saved` 和 `planDigest`。如果 Job 能讀取計畫中的 `info.json`，`status.plan` 會保留原有的應用程式資訊，並顯示 `dockerfile: previous` 和 `modelCalled: false`。
+沿用計畫不會消耗模型 token。你可以在 BuildRun 的狀態中看到 `planSource: saved` 和 `planDigest`。`status.plan` 會保留原有的應用程式資訊，並顯示 `dockerfile: previous` 和 `modelCalled: false`。
 
 如果存下來的 Dockerfile 已經建置不了，例如相依套件改了，這次建置會失敗。要讓模型重寫一份，建立一個不沿用先前結果的 BuildRun：
 

@@ -1054,7 +1054,7 @@
                     "type": "integer"
                   },
                   "plan": {
-                    "description": "The plan of the newest successful run with a planner. A new run reuses it while the\n`Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.",
+                    "description": "The plan of the newest successful run whose `agent` planner ran. A new run reuses it while\nthe `Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.",
                     "nullable": true,
                     "properties": {
                       "builder": {
@@ -1647,7 +1647,7 @@
                     "type": "object"
                   },
                   "planDigest": {
-                    "description": "The plan artifact in `image` the run built with: the one its planner wrote, or the saved\none it restored (`planSource`).",
+                    "description": "The plan artifact in `image` the run built with: the one its `agent` planner wrote, or the\nsaved one it restored (`planSource`).",
                     "maxLength": 71,
                     "nullable": true,
                     "pattern": "^sha256:[0-9a-f]{64}$",

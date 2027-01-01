@@ -39,7 +39,7 @@ Job 一建立就開始執行。控制器會追蹤建置 Pod 的進度，更新�
 
 ### 執行建置
 
-Job 先抓取指定的 commit。如果建置器需要建置計畫，Job 會執行規劃器或還原先前的計畫。接著，Job 用 `buildctl` 連線到該 Namespace 專用的 buildkitd。預設情況下，buildkitd 在控制器所在的 Namespace 執行。
+Job 先抓取指定的 commit。如果建置器需要建置計畫，Job 會執行規劃器。Railpack 每次建置都會重新規劃，所以改了原始碼或建置變數，下一次建置就會生效。AI 建置器有存下來的計畫時，會直接還原。接著，Job 用 `buildctl` 連線到該 Namespace 專用的 buildkitd。預設情況下，buildkitd 在控制器所在的 Namespace 執行。
 
 控制器會在需要時啟動 buildkitd。Dockerfile 的 `RUN` 步驟會在 buildkitd 中執行。請查看[出口流量政策](./security.mdx)，確認這些步驟可以連到哪些位址。
 
@@ -87,7 +87,7 @@ buildkitd 閒置 10 分鐘後，控制器會再確認一次，沒有建置在用
 
 每次建置都有一個 Job。Job 會執行 `buildctl`，不需要特權。
 
-Job 的每個容器要 128 MiB 記憶體，最多能用 512 MiB（chart 的 `jobResources`）。`RUN` 步驟在 buildkitd 裡跑，算在 `buildkitd.resources`。執行 ClusterBuilder 的 planner 時，如果 `resources` 有設定記憶體請求量或上限，`plan` 容器就改用 planner 的記憶體設定。還原已儲存的建置計畫時，則沿用 Job 的記憶體設定。
+Job 的每個容器要 128 MiB 記憶體，最多能用 512 MiB（chart 的 `jobResources`）。`RUN` 步驟在 buildkitd 裡跑，算在 `buildkitd.resources`。執行 ClusterBuilder 的 planner 時，如果 `resources` 有設定記憶體請求量或上限，`plan` 容器就改用 planner 的記憶體設定。還原 AI 建置器存下來的計畫時，則沿用 Job 的記憶體設定。
 
 在 Namespace 設定 `builder.zeabur.com/build-memory` 註解，例如 `2Gi`。新 Job 中沿用 Job 記憶體設定的容器會套用這個值，最高以叢集上限為準。buildkitd 閒置並重建後，共用上限為實際套用的值乘以並行建置數上限。遇到 `OutOfMemory` 時，請查看訊息。如果 buildkitd 仍沿用舊上限，請等它重建後再試。
 

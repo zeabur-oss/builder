@@ -239,8 +239,8 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
     pub image: Option<String>,
-    /// The plan artifact in `image` the run built with: the one its planner wrote, or the saved
-    /// one it restored (`planSource`).
+    /// The plan artifact in `image` the run built with: the one its `agent` planner wrote, or the
+    /// saved one it restored (`planSource`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 71), regex(pattern = DIGEST_PATTERN)))]
     pub plan_digest: Option<String>,
@@ -453,7 +453,7 @@ pub enum PlanSource {
     /// Planned in this run.
     Generated,
     /// Restored from the plan an earlier run saved (`Build.status.plan`), instead of running the
-    /// planner.
+    /// `agent` planner.
     Saved,
     /// The builder needs no plan.
     None,

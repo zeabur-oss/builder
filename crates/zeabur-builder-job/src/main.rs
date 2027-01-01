@@ -11,9 +11,8 @@
 //! controller shows as the run's message.
 //!
 //! `plan restore` is the `plan` container of a run that reuses a saved plan
-//! ([`zeabur_builder_core::plan`]): it pulls the plan the same way into `<dir>`. When the plan has
-//! the agent's `info.json`, it writes it to `/dev/termination-log` as reused. An error fails the
-//! run.
+//! ([`zeabur_builder_core::plan`]): it pulls the plan the same way into `<dir>` and writes the
+//! agent's `info.json` to `/dev/termination-log` as reused. An error fails the run.
 //!
 //! `build` is the `build` container. Its one argument is a file with a [`BuildPlan`] as JSON,
 //! written by `zeabur-builder-jobspec`. It runs each build in order, prints their `rawjson`
@@ -35,7 +34,7 @@
 //! `Dockerfile` into `out`, and leaves the plan folder as the planner wrote it. The second build
 //! builds on the first.
 //!
-//! `savePlan` pushes the planner's folder, `/workspace/plan`, after a success, as the plan
+//! `savePlan` pushes the agent's folder, `/workspace/plan`, after a success, as the plan
 //! artifact ([`zeabur_builder_core::plan`]), and the result reports its digest as
 //! `planDigest`. Failing to push it does not fail the build; the `Build` keeps the plan it saved
 //! before.
@@ -417,7 +416,7 @@ async fn run(plan: &BuildPlan) -> BuildResult {
     result
 }
 
-/// Pushes the planner's folder as the plan artifact `image` and returns its digest.
+/// Pushes the agent's folder as the plan artifact `image` and returns its digest.
 async fn save_plan(image: &Image, plain_http: bool) -> Result<String, StepError> {
     let layer = pack(PLAN)?;
     let mut repository = open_repository(&image.repository, plain_http)?;
@@ -522,8 +521,8 @@ fn remove_empty(dir: &str) -> Result<(), StepError> {
     }
 }
 
-/// Pulls the saved plan into `args.dir` and, when it has the agent's `info.json`, writes it to the
-/// termination message as reused, for `BuildRun.status.plan`.
+/// Pulls the saved plan into `args.dir` and writes the agent's `info.json` to the termination
+/// message as reused, for `BuildRun.status.plan`.
 async fn restore_plan(args: &FetchArgs) -> Result<(), StepError> {
     let start = Instant::now();
     remove_empty(&args.dir)?;
@@ -537,19 +536,14 @@ async fn restore_plan(args: &FetchArgs) -> Result<(), StepError> {
         digest: args.digest.clone(),
         source: Box::new(source),
     })?;
-    let info = std::path::Path::new(&args.dir).join("info.json");
-    if let Ok(text) = std::fs::read_to_string(&info) {
-        let mut info = Info::decode(&text).map_err(|message| StepError::ParseInfo {
-            path: info.display().to_string(),
-            message,
-        })?;
-        info.source = Some(Source::Previous);
-        info.model_called = false;
-        info.input_tokens = 0;
-        info.output_tokens = 0;
-        std::fs::write(TERMINATION_LOG, info.encode())
-            .map_err(StepError::write(TERMINATION_LOG))?;
-    }
+    let path = format!("{}/info.json", args.dir);
+    let text = std::fs::read_to_string(&path).map_err(StepError::read(&path))?;
+    let mut info = Info::decode(&text).map_err(|message| StepError::ParseInfo { path, message })?;
+    info.source = Some(Source::Previous);
+    info.model_called = false;
+    info.input_tokens = 0;
+    info.output_tokens = 0;
+    std::fs::write(TERMINATION_LOG, info.encode()).map_err(StepError::write(TERMINATION_LOG))?;
     std::fs::write(
         format!("{OUT}/plan.json"),
         format!("{{\"plan\":{}}}", start.elapsed().as_secs()),

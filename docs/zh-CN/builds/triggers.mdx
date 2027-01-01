@@ -88,7 +88,7 @@ kubectl -n team-a get "$run" -o jsonpath='{.status.phase} {.status.reason}{"\n"}
 | 字段 | 行为 |
 | --- | --- |
 | `spec.revision` | 构建指定的 commit，而不是最新的。请填写完整的 SHA。 |
-| `spec.cachePolicy: Ignore` | 不使用构建缓存和已保存的计划，重新运行每个步骤，并重新生成构建计划。`RUN --mount=type=cache` 的目录会保留。下一次构建恢复使用缓存。 |
+| `spec.cachePolicy: Ignore` | 不使用构建缓存和 AI 构建器已保存的计划，重新运行每个步骤，并重新生成构建计划。`RUN --mount=type=cache` 的目录会保留。下一次构建恢复使用缓存。 |
 
 `spec.suspend` 可停止自动构建。手动创建的 BuildRun 仍会运行。
 

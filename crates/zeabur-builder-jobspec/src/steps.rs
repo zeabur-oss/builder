@@ -102,7 +102,7 @@ pub struct RunInputs<'a> {
     pub job_image: &'a str,
     /// Whether `fetch` reads credentials from [`Mount::GitCredentials`].
     pub git_credentials: bool,
-    /// The digest of the saved plan in `image` to restore instead of running the planner.
+    /// The digest of the saved plan in `image` to restore instead of running the agent.
     pub saved_plan: Option<&'a str>,
     /// Whether the agent reviews the repository's Dockerfile (`--review`): trial-builds it and
     /// fixes it if it fails, instead of taking it as is. Only GitHub Actions' review mode sets it.
@@ -249,8 +249,8 @@ struct Resolved<'a> {
 enum Plan<'a> {
     /// None: the repository has its own Dockerfile.
     None,
-    /// `zeabur-builder-job plan restore` unpacks the saved plan with this digest instead of
-    /// planning.
+    /// `zeabur-builder-job plan restore` unpacks the agent's saved plan with this digest instead
+    /// of planning.
     Restore(&'a str),
     /// `railpack prepare`.
     Railpack(&'a PlannerSpec),
@@ -276,8 +276,8 @@ fn resolve<'a>(inputs: &RunInputs<'a>, context: &str) -> Resolved<'a> {
     let builder = inputs.builder;
     let plan = match (&builder.planner, inputs.saved_plan.filter(|d| is_digest(d))) {
         (Planner::Dockerfile, _) => Plan::None,
-        (Planner::Railpack { .. } | Planner::Agent { .. }, Some(digest)) => Plan::Restore(digest),
-        (Planner::Railpack { railpack }, None) => Plan::Railpack(railpack),
+        (Planner::Railpack { railpack }, _) => Plan::Railpack(railpack),
+        (Planner::Agent { .. }, Some(digest)) => Plan::Restore(digest),
         (Planner::Agent { agent }, None) => Plan::Agent(agent),
     };
     let image = match &builder.frontend.kind {
@@ -818,12 +818,12 @@ fn non_root_build(inputs: &RunInputs<'_>, repo: Option<&RepoKey>) -> build_plan:
     }
 }
 
-/// Where a builder with a planner saves the plan it wrote ([`zeabur_builder_core::plan`]):
-/// `<image>:zeabur-plan-<Build uid>`. None for `dockerfile` and for a run that reused a plan.
+/// Where a run saves the plan the agent wrote ([`zeabur_builder_core::plan`]):
+/// `<image>:zeabur-plan-<Build uid>`.
 fn saved_plan(inputs: &RunInputs<'_>, plan: &Plan<'_>) -> Option<Image> {
     match plan {
-        Plan::None | Plan::Restore(_) => return None,
-        Plan::Railpack(_) | Plan::Agent(_) => {}
+        Plan::None | Plan::Restore(_) | Plan::Railpack(_) => return None,
+        Plan::Agent(_) => {}
     }
     let uid = inputs.build.metadata.uid.as_deref()?;
     Some(Image {

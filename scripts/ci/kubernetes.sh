@@ -2,6 +2,7 @@
 # The chart from this checkout on k3s, with the images built here: a Dockerfile build in two
 # namespaces and a Railpack build, the ClusterBuilders' status, the two failures the samples make
 # on purpose, the isolation between the namespaces and the admission policy, an uploaded archive,
+# Railpack's plan after the source and a build variable change,
 # a rotation of the registry's CA and a build that leaves its cache for a second node, after the controller's
 # tests that need a kube-apiserver. It creates the k3d cluster `zeabur-builder` with a k3d registry, pushes the images there and deletes the cluster when it ends;
 # set ZEABUR_CI_KEEP=1 to keep it.
@@ -239,6 +240,7 @@ if ! {
     TAG="$pushed" ./scripts/example-isolation.sh k3d-zeabur-builder &&
     TAG="$pushed" ./scripts/example-admission.sh k3d-zeabur-builder &&
     ./scripts/example-archive.sh k3d-zeabur-builder &&
+    ./scripts/example-railpack-plan.sh k3d-zeabur-builder &&
     ./scripts/example-registry-ca.sh k3d-zeabur-builder &&
     ./scripts/example-cache-size.sh k3d-zeabur-builder &&
     example_moves &&

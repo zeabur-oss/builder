@@ -204,7 +204,7 @@ kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 
 如果构建器名称和输出镜像仓库都没变，且 digest 格式正确，Job 就会尝试恢复已保存的构建计划。恢复失败会导致构建失败。
 
-复用计划不消耗模型 token。你可以在 BuildRun 状态中查看 `planSource: saved` 和 `planDigest`。如果 Job 能读取计划中的 `info.json`，`status.plan` 会保留原有的应用信息，并显示 `dockerfile: previous` 和 `modelCalled: false`。
+复用计划不消耗模型 token。你可以在 BuildRun 状态中查看 `planSource: saved` 和 `planDigest`。`status.plan` 会保留原有的应用信息，并显示 `dockerfile: previous` 和 `modelCalled: false`。
 
 如果保存的 Dockerfile 已经构建不了，例如依赖改了，这次构建会失败。要让模型重写一份，创建一个不复用先前结果的 BuildRun：
 
