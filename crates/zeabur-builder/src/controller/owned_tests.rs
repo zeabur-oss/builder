@@ -1807,7 +1807,7 @@ async fn ask(world: &World) -> BuildRun {
 async fn reconciled(world: &World) -> BuildRunStatus {
     let runs = world.api::<BuildRun>();
     let run = runs.get("again").await.unwrap();
-    reconcile_run(Arc::new(run), Arc::clone(&world.ctx))
+    Box::pin(reconcile_run(Arc::new(run), Arc::clone(&world.ctx)))
         .await
         .unwrap();
     runs.get("again").await.unwrap().status.unwrap()

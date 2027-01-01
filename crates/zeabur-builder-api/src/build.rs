@@ -176,6 +176,15 @@ pub enum SourceKind {
 }
 
 impl SourceSpec {
+    /// The build context inside the source, `.` for its root.
+    #[must_use]
+    pub fn context(&self) -> &str {
+        match self.context_dir.as_deref().map(|dir| dir.trim_matches('/')) {
+            None | Some("") => ".",
+            Some(dir) => dir,
+        }
+    }
+
     /// The Git repository, unless the source is an archive.
     #[must_use]
     pub const fn git(&self) -> Option<&GitSource> {
@@ -403,7 +412,8 @@ pub struct BuildStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_successful_run: Option<SuccessfulRun>,
     /// The plan of the newest successful run whose `agent` planner ran. A new run reuses it while
-    /// the `Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.
+    /// the `Build` names the builder and the `contextDir` it was made for, unless the source has a
+    /// `Dockerfile` there or the run's `cachePolicy` is `Ignore`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<SavedPlan>,
     /// `Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and
@@ -527,6 +537,11 @@ pub struct SavedPlan {
     /// The `ClusterBuilder` whose planner wrote it.
     #[cfg_attr(feature = "schema", schemars(length(max = MAX_NAME)))]
     pub builder: String,
+    /// The build context in the source it was written for, `.` for the root. Builder v0.4.1 and
+    /// earlier did not record it; such a plan is used for any context.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = MAX_PATH)))]
+    pub context_dir: Option<String>,
 }
 
 /// The `reason` of a `Build` or `ClusterBuilder` condition, written as its name.

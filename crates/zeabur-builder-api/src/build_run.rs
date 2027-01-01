@@ -239,6 +239,10 @@ pub struct BuildRunStatus {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "schema", schemars(length(max = 1024)))]
     pub image: Option<String>,
+    /// The build context in the source, `.` for the root, set before the Job exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "schema", schemars(length(max = crate::build::MAX_PATH)))]
+    pub context_dir: Option<String>,
     /// The plan artifact in `image` the run built with: the one its `agent` planner wrote, or the
     /// saved one it restored (`planSource`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -450,7 +454,7 @@ pub enum Reason {
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]
 pub enum PlanSource {
-    /// Planned in this run.
+    /// Planned in this run, or the repository's own Dockerfile.
     Generated,
     /// Restored from the plan an earlier run saved (`Build.status.plan`), instead of running the
     /// `agent` planner.

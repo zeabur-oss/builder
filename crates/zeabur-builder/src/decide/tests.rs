@@ -188,6 +188,7 @@ fn admitted(status: BuildRunStatus) -> BuildRunStatus {
     BuildRunStatus {
         builder: Some("railpack".to_owned()),
         image: Some("r/team-a/api".to_owned()),
+        context_dir: Some("web".to_owned()),
         ..status
     }
 }
@@ -1394,6 +1395,7 @@ fn the_plan_a_run_saved_stays_until_a_newer_one() {
     let recorded = Some(SavedPlan {
         image: format!("r/team-a/api@{PLAN}"),
         builder: "railpack".to_owned(),
+        context_dir: Some("web".to_owned()),
     });
     assert_eq!(status.plan, recorded);
     assert_eq!(
@@ -1427,6 +1429,7 @@ fn a_saved_plan_names_the_builder_and_repository_of_its_run() {
     let saved = SavedPlan {
         image: format!("r/team-a/old@{PLAN}"),
         builder: "agent".to_owned(),
+        context_dir: None,
     };
     assert_eq!(status.plan, Some(saved));
 
@@ -1475,6 +1478,7 @@ fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_it_ignores_the_cache()
         plan: Some(SavedPlan {
             image: format!("r/team-a/api@{PLAN}"),
             builder: "dockerfile".to_owned(),
+            context_dir: None,
         }),
         ..BuildStatus::default()
     });
@@ -1501,6 +1505,32 @@ fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_it_ignores_the_cache()
     assert_eq!(reused_plan(&build, &agent_planner(), &run, image), None);
 }
 
+/// A plan is for one build context. One that Builder v0.4.1 and earlier saved names none, and is
+/// reused, so an upgrade calls no model.
+#[test]
+fn a_saved_plan_is_reused_only_for_its_build_context() {
+    let reused = |saved: Option<&str>, now: Option<&str>| {
+        let mut build = build();
+        build.spec.source.context_dir = now.map(str::to_owned);
+        build.status = Some(BuildStatus {
+            plan: Some(SavedPlan {
+                image: format!("r/team-a/api@{PLAN}"),
+                builder: "dockerfile".to_owned(),
+                context_dir: saved.map(str::to_owned),
+            }),
+            ..BuildStatus::default()
+        });
+        let run = run("api-1", A, None, LATER);
+        reused_plan(&build, &agent_planner(), &run, "r/team-a/api").is_some()
+    };
+    assert!(reused(Some("."), None));
+    assert!(reused(Some("web"), Some("web")));
+    assert!(!reused(Some("."), Some("web")));
+    assert!(!reused(Some("web"), None));
+    assert!(!reused(Some("web"), Some("api")));
+    assert!(reused(None, Some("web")));
+}
+
 #[test]
 fn a_railpack_plan_of_an_earlier_version_leaves_the_status() {
     let mut build = build();
@@ -1509,6 +1539,7 @@ fn a_railpack_plan_of_an_earlier_version_leaves_the_status() {
         plan: Some(SavedPlan {
             image: format!("r/team-a/api@{PLAN}"),
             builder: builder.to_owned(),
+            context_dir: None,
         }),
         ..BuildStatus::default()
     };
@@ -1634,12 +1665,24 @@ fn a_finished_run_keeps_what_it_recorded_before_its_job() {
         plan_source: Some(PlanSource::Generated),
         ..BuildRunStatus::default()
     };
-    let status = finished(started, result);
+    let status = finished(started.clone(), result.clone());
     assert_eq!(status.plan_source, Some(PlanSource::Saved));
     assert_eq!(status.plan_digest.as_deref(), Some(PLAN));
     assert_eq!(status.builder.as_deref(), Some("railpack"));
     assert_eq!(status.image.as_deref(), Some("r/team-a/api"));
+    assert_eq!(status.context_dir.as_deref(), Some("web"));
     assert_eq!(status.node.as_deref(), Some("b"));
+
+    let repository = BuildRunStatus {
+        plan: Some(PlanReport {
+            dockerfile: Some(DockerfileSource::Repository),
+            ..PlanReport::default()
+        }),
+        ..result
+    };
+    let status = finished(started, repository);
+    assert_eq!(status.plan_source, Some(PlanSource::Generated));
+    assert_eq!(status.plan_digest, None, "the saved plan was not used");
 }
 
 #[test]

@@ -465,7 +465,7 @@ fn agent_with_a_token_exchange() {
 #[test]
 fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning() {
     let run = build_run();
-    let mut build = build("https://github.com/acme/web", None, Vec::new());
+    let mut build = build("https://github.com/acme/web", Some("web"), Vec::new());
     build.metadata.uid = Some(UID.to_owned());
     let builder = agent();
     let tags = tags();
@@ -520,6 +520,7 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
             "registry.internal/team-a/api",
             digest,
             "/workspace/plan",
+            "/workspace/src/web",
         ]
     );
     assert!(reads_registry(&restore));
