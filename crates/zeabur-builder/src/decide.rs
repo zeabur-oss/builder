@@ -1313,9 +1313,10 @@ pub(crate) fn resolved_message(git_ref: &str, resolved: Option<&str>, sha: &str)
 }
 
 /// The digest of the saved plan a new run of an `agent` `build` builds with: when the plan comes
-/// from the builder the `Build` names now and sits in `image`, the repository the run pushes to,
-/// unless the run ignores what earlier ones left. Railpack plans every run, because its plan
-/// follows from the source and the build variables.
+/// from the builder the `Build` names now, was written for its build context and sits in `image`,
+/// the repository the run pushes to, unless the run ignores what earlier ones left. The Job still
+/// prefers a `Dockerfile` in the source. Railpack plans every run, because its plan follows from
+/// the source and the build variables.
 pub(crate) fn reused_plan(
     build: &Build,
     planner: &Planner,
@@ -1326,7 +1327,12 @@ pub(crate) fn reused_plan(
         return None;
     }
     let saved = build.status.as_ref()?.plan.as_ref()?;
-    if saved.builder != build.spec.builder_ref {
+    // Builder v0.4.1 and earlier recorded no context.
+    let same_context = saved
+        .context_dir
+        .as_deref()
+        .is_none_or(|dir| dir == build.spec.source.context());
+    if saved.builder != build.spec.builder_ref || !same_context {
         return None;
     }
     let (repository, digest) = saved.image.rsplit_once('@')?;
@@ -1347,10 +1353,14 @@ pub(crate) fn forget_unused_plan(
 }
 
 /// The status of a run whose Job ended with `result`: what the run recorded before the Job existed,
-/// and what the Job reports.
+/// and what the Job reports. A run that had a saved plan did not use it when the source has its own
+/// Dockerfile.
 pub(crate) fn finished(started: BuildRunStatus, result: BuildRunStatus) -> BuildRunStatus {
+    let dockerfile = result.plan.as_ref().and_then(|plan| plan.dockerfile);
     let (plan_source, plan_digest) = match started.plan_source {
-        Some(PlanSource::Saved) => (started.plan_source, started.plan_digest),
+        Some(PlanSource::Saved) if dockerfile != Some(DockerfileSource::Repository) => {
+            (started.plan_source, started.plan_digest)
+        }
         _ => (result.plan_source, result.plan_digest),
     };
     BuildRunStatus {
@@ -1363,6 +1373,7 @@ pub(crate) fn finished(started: BuildRunStatus, result: BuildRunStatus) -> Build
         source: started.source,
         builder: started.builder,
         image: started.image,
+        context_dir: started.context_dir,
         plan_source,
         plan_digest,
         ..result
@@ -1432,6 +1443,7 @@ pub(crate) fn summarise(
             status.plan = Some(SavedPlan {
                 image: format!("{image}@{digest}"),
                 builder: builder.clone(),
+                context_dir: run_status.context_dir,
             });
         }
     }
@@ -1550,8 +1562,8 @@ pub(crate) fn keel_payload(run: &BuildRun) -> Option<KeelPayload<'_>> {
     })
 }
 
-/// How a run signs in to the model API: the way the builder's planner names, unless the run
-/// restores a saved plan and so calls no model.
+/// How a run signs in to the model API: the way the builder's planner names, unless the run has a
+/// saved plan and so calls no model.
 pub(crate) const fn model_auth(
     builder: &ClusterBuilderSpec,
     restores_plan: bool,

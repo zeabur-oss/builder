@@ -2,7 +2,7 @@
 //!
 //! ```text
 //! zeabur-builder-job fetch archive [--plain-http] <repository> <digest> <dir>
-//! zeabur-builder-job plan restore [--plain-http] <repository> <digest> <dir>
+//! zeabur-builder-job plan restore [--plain-http] <repository> <digest> <dir> <context>
 //! zeabur-builder-job build <plan file>
 //! ```
 //!
@@ -10,9 +10,10 @@
 //! ([`registry`]) and unpacks it into `<dir>` ([`unpack`]). It writes errors to stderr, which the
 //! controller shows as the run's message.
 //!
-//! `plan restore` is the `plan` container of a run that reuses a saved plan
-//! ([`zeabur_builder_core::plan`]): it pulls the plan the same way into `<dir>` and writes the
-//! agent's `info.json` to `/dev/termination-log` as reused. An error fails the run.
+//! `plan restore` is the `plan` container of a run that has a saved plan
+//! ([`zeabur_builder_core::plan`]). If `<context>` has a `Dockerfile`, it copies that into `<dir>`,
+//! as the agent does. Otherwise it pulls the plan the same way into `<dir>`. It writes the agent's
+//! report to `/dev/termination-log`. An error fails the run.
 //!
 //! `build` is the `build` container. Its one argument is a file with a [`BuildPlan`] as JSON,
 //! written by `zeabur-builder-jobspec`. It runs each build in order, prints their `rawjson`
@@ -45,6 +46,7 @@ mod unpack;
 
 use std::collections::BTreeMap;
 use std::io::{self, BufReader, Write as _};
+use std::path::Path;
 use std::process::{ExitCode, Stdio};
 use std::time::{Duration, Instant};
 
@@ -73,8 +75,10 @@ const REGISTRY_CA_ENV: &str = "ZB_REGISTRY_CA";
 enum UsageError {
     #[error("usage: zeabur-builder-job fetch archive|plan restore|build …")]
     Job,
-    #[error("usage: fetch archive|plan restore [--plain-http] <repository> <digest> <dir>")]
+    #[error("usage: fetch archive [--plain-http] <repository> <digest> <dir>")]
     Fetch,
+    #[error("usage: plan restore [--plain-http] <repository> <digest> <dir> <context>")]
+    Restore,
     #[error("usage: build <plan file>")]
     Build,
     #[error("cannot read the build plan {path}: {message}")]
@@ -450,7 +454,7 @@ fn pack(dir: &str) -> Result<Vec<u8>, StepError> {
     Ok(packed)
 }
 
-/// The arguments of `fetch archive` and `plan restore`.
+/// The arguments of `fetch archive`, and of `plan restore` before its context.
 #[derive(Debug, PartialEq, Eq)]
 struct FetchArgs {
     plain_http: bool,
@@ -493,7 +497,7 @@ async fn fetch_archive(args: &FetchArgs) -> Result<(), StepError> {
 /// `file`, checks it, and unpacks it into `args.dir`.
 async fn pull(args: &FetchArgs, artifact_type: &str, file: &str) -> Result<(), StepError> {
     let mut repository = open_repository(&args.repository, args.plain_http)?;
-    let file = std::path::Path::new(WORKSPACE).join(file);
+    let file = Path::new(WORKSPACE).join(file);
     let layer = repository.layer(&args.digest, artifact_type).await?;
     repository.download(&layer, &file).await?;
     let archive = std::fs::File::open(&file).map_err(|source| StepError::Open {
@@ -502,7 +506,7 @@ async fn pull(args: &FetchArgs, artifact_type: &str, file: &str) -> Result<(), S
     })?;
     unpack::unpack(
         BufReader::new(archive),
-        std::path::Path::new(&args.dir),
+        Path::new(&args.dir),
         MAX_UNPACKED_BYTES,
     )?;
     drop(std::fs::remove_file(&file));
@@ -521,10 +525,70 @@ fn remove_empty(dir: &str) -> Result<(), StepError> {
     }
 }
 
-/// Pulls the saved plan into `args.dir` and writes the agent's `info.json` to the termination
-/// message as reused, for `BuildRun.status.plan`.
-async fn restore_plan(args: &FetchArgs) -> Result<(), StepError> {
+fn parse_restore(args: &[String]) -> Result<(FetchArgs, &Path), UsageError> {
+    let (context, rest) = args.split_last().ok_or(UsageError::Restore)?;
+    let args = parse_fetch(rest).map_err(|_fetch| UsageError::Restore)?;
+    Ok((args, Path::new(context)))
+}
+
+/// The text of `name` in `context`. A link that leaves `context` is not followed, because this
+/// container can read the registry credentials.
+fn context_file(context: &Path, name: &str) -> Option<String> {
+    let root = context.canonicalize().ok()?;
+    let path = root.join(name).canonicalize().ok()?;
+    if !path.starts_with(&root) {
+        return None;
+    }
+    std::fs::read_to_string(path).ok()
+}
+
+/// Copies the `Dockerfile` of `context` and its `Dockerfile.dockerignore` into `dir`. Returns
+/// whether there is one.
+fn copy_dockerfile(context: &Path, dir: &str) -> Result<bool, StepError> {
+    let Some(dockerfile) = context_file(context, "Dockerfile") else {
+        return Ok(false);
+    };
+    std::fs::create_dir_all(dir).map_err(StepError::create(dir))?;
+    let ignore = context_file(context, "Dockerfile.dockerignore").filter(|text| !text.is_empty());
+    for (name, text) in [
+        ("Dockerfile", Some(dockerfile)),
+        ("Dockerfile.dockerignore", ignore),
+    ] {
+        if let Some(text) = text {
+            let path = format!("{dir}/{name}");
+            std::fs::write(&path, text).map_err(StepError::write(&path))?;
+        }
+    }
+    Ok(true)
+}
+
+/// Writes the context's own Dockerfile, or else the saved plan, into `args.dir`, and the report
+/// for `BuildRun.status.plan` to the termination message.
+async fn restore_plan(args: &FetchArgs, context: &Path) -> Result<(), StepError> {
     let start = Instant::now();
+    let info = if copy_dockerfile(context, &args.dir)? {
+        Info {
+            source: Some(Source::Repository),
+            details: None,
+            reason: None,
+            detail: None,
+            model_called: false,
+            input_tokens: 0,
+            output_tokens: 0,
+        }
+    } else {
+        pull_plan(args).await?
+    };
+    std::fs::write(TERMINATION_LOG, info.encode()).map_err(StepError::write(TERMINATION_LOG))?;
+    std::fs::write(
+        format!("{OUT}/plan.json"),
+        format!("{{\"plan\":{}}}", start.elapsed().as_secs()),
+    )
+    .map_err(StepError::write(&format!("{OUT}/plan.json")))
+}
+
+/// Pulls the saved plan into `args.dir` and returns the agent's `info.json` as reused.
+async fn pull_plan(args: &FetchArgs) -> Result<Info, StepError> {
     remove_empty(&args.dir)?;
     tokio::time::timeout(
         RESTORE_PLAN_TIMEOUT,
@@ -543,12 +607,7 @@ async fn restore_plan(args: &FetchArgs) -> Result<(), StepError> {
     info.model_called = false;
     info.input_tokens = 0;
     info.output_tokens = 0;
-    std::fs::write(TERMINATION_LOG, info.encode()).map_err(StepError::write(TERMINATION_LOG))?;
-    std::fs::write(
-        format!("{OUT}/plan.json"),
-        format!("{{\"plan\":{}}}", start.elapsed().as_secs()),
-    )
-    .map_err(StepError::write(&format!("{OUT}/plan.json")))
+    Ok(info)
 }
 
 #[tokio::main(flavor = "current_thread")]
@@ -562,8 +621,8 @@ async fn main() -> ExitCode {
             })
         }
         [step, what, rest @ ..] if step == "plan" && what == "restore" => {
-            Some(match parse_fetch(rest) {
-                Ok(args) => restore_plan(&args).await,
+            Some(match parse_restore(rest) {
+                Ok((args, context)) => restore_plan(&args, context).await,
                 Err(usage) => Err(usage.into()),
             })
         }
@@ -697,6 +756,58 @@ mod tests {
         assert_eq!(read(dir.join("railpack-plan.json")), plan.to_string());
         std::fs::remove_dir_all(&dir).unwrap();
         assert!(prepare_non_root(plan_dir, out_dir).is_err());
+    }
+
+    /// The plan folder after `copy_dockerfile`, as its file names and texts.
+    fn copied(context: &Path, dir: &Path) -> BTreeMap<String, String> {
+        drop(std::fs::remove_dir_all(dir));
+        copy_dockerfile(context, dir.to_str().unwrap()).unwrap();
+        std::fs::read_dir(dir).map_or_else(
+            |_none| BTreeMap::new(),
+            |files| {
+                files
+                    .map(|file| file.unwrap())
+                    .map(|file| {
+                        (
+                            file.file_name().into_string().unwrap(),
+                            std::fs::read_to_string(file.path()).unwrap(),
+                        )
+                    })
+                    .collect()
+            },
+        )
+    }
+
+    #[test]
+    fn the_dockerfile_of_the_context_comes_before_the_saved_plan() {
+        let dir = std::env::temp_dir().join(format!("zeabur-builder-ctx-{}", std::process::id()));
+        let (context, plan) = (dir.join("src/web"), dir.join("plan"));
+        std::fs::create_dir_all(&context).unwrap();
+        std::fs::write(dir.join("src/Dockerfile"), "FROM outside").unwrap();
+        assert_eq!(copied(&context, &plan), BTreeMap::new());
+
+        // This container can read the registry credentials: a link must not lead to them.
+        std::os::unix::fs::symlink("../Dockerfile", context.join("Dockerfile")).unwrap();
+        assert_eq!(copied(&context, &plan), BTreeMap::new());
+
+        std::fs::remove_file(context.join("Dockerfile")).unwrap();
+        std::fs::write(context.join("Dockerfile.prod"), "FROM scratch").unwrap();
+        std::os::unix::fs::symlink("Dockerfile.prod", context.join("Dockerfile")).unwrap();
+        let file = |name: &str, text: &str| (name.to_owned(), text.to_owned());
+        assert_eq!(
+            copied(&context, &plan),
+            BTreeMap::from([file("Dockerfile", "FROM scratch")])
+        );
+
+        std::fs::write(context.join("Dockerfile.dockerignore"), "dist").unwrap();
+        assert_eq!(
+            copied(&context, &plan),
+            BTreeMap::from([
+                file("Dockerfile", "FROM scratch"),
+                file("Dockerfile.dockerignore", "dist"),
+            ])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

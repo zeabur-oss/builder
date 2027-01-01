@@ -21,7 +21,7 @@ Get an API key from your model provider and save it as `./model-key`. Use a key 
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-With API key authentication, create this Secret under the same name in each Namespace that runs the agent planner. Runs that restore a saved plan skip this check. Anyone who may read Secrets in one of these Namespaces can read the key.
+With API key authentication, create this Secret under the same name in each Namespace that runs the agent planner. Runs that can reuse a saved plan skip this check. A Build's first run needs the key even if the repository has a Dockerfile, and so does the first run after `contextDir` changes. Anyone who may read Secrets in one of these Namespaces can read the key.
 
 </Step>
 
@@ -202,7 +202,13 @@ After a successful build, a run that wrote a new Dockerfile tries to push its pl
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-The Job tries to restore the saved plan if the builder name and output repository still match and the digest has the expected format. If the restore fails, the run fails.
+A later run takes the Dockerfile from the first of these that applies:
+
+1. The `Dockerfile` at the root of the build context. If you add or edit it, the next build uses the change.
+2. The saved plan, if the builder, the output repository and `spec.source.contextDir` are the ones it was saved for. If the Job can't restore it, the run fails.
+3. The model, which reads the code and writes a new one.
+
+Only the third calls the model. A new commit or a changed build variable doesn't call it again.
 
 A restored plan uses no model tokens. Look for `planSource: saved` and `planDigest` in the BuildRun status. `status.plan` retains the app details and reports `dockerfile: previous` and `modelCalled: false`.
 
@@ -221,7 +227,7 @@ spec:
 EOF
 ```
 
-If the agent can read a `Dockerfile` at the root of the build context, it uses that file without calling the model. After the run succeeds, later runs reuse the new Dockerfile once the run's `status.planDigest` matches the digest in the Build's `status.plan.image`.
+If you remove the `Dockerfile` from the repository, later runs use the saved plan: the Dockerfile from the run that saved it, whether the model wrote it or it came from the repository. To have the model write a new one, create the BuildRun above.
 
 ## Commit the Dockerfile to the repository
 

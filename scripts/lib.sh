@@ -85,3 +85,49 @@ EOF
   [[ $push =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "the push printed no digest: $push" >&2; return 1; }
   echo "$push"
 }
+
+# Waits for a BuildRun to end and prints its image.
+# $1 = namespace, $2 = Build, $3 = BuildRun, $4 = seconds to wait.
+wait_for_image() {
+  local deadline=$(($(date +%s) + $4)) result
+  while (($(date +%s) < deadline)); do
+    result=$(build_result "$1" "$2" "$3" "") || return 1
+    case $result in
+      "image "*) echo "${result#image }"; return ;;
+      "failed "*) echo "$1/$3 $result" >&2; return 1 ;;
+    esac
+    sleep 2
+  done
+  echo "$1/$3: no image after $4s" >&2
+  return 1
+}
+
+# Starts the Pod `image-check`, which image_config reads the images of some Builds with.
+# $1 = namespace, $2... = the Builds
+start_image_check() {
+  local ns=$1 build repositories=() token ca
+  shift
+  for build in "$@"; do repositories+=(--repository "$ns/$build"); done
+  ca=$(k -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d) || return 1
+  token=$(k -n builder-system exec deploy/zeabur-builder -- /zeabur-builder registry-token \
+    "${repositories[@]}" --ttl 1h) || return 1
+  k -n "$ns" delete pod image-check --ignore-not-found --grace-period 1 >/dev/null || return 1
+  # shellcheck disable=SC2016 # expanded in the Pod
+  k -n "$ns" run image-check --restart Never --image docker.io/curlimages/curl:8.11.1 \
+    --env "AUTH=Authorization: Bearer $token" --env "CA=$ca" --env CURL_CA_BUNDLE=/tmp/ca.crt \
+    --command -- sh -c 'printf "%s\n" "$CA" > /tmp/ca.crt && sleep 3600' >/dev/null || return 1
+  k -n "$ns" wait pod/image-check --for=condition=Ready --timeout 120s >/dev/null
+}
+
+# Prints an image's config as JSON. $1 = namespace, $2 = <registry>/<repository>:<tag>@<digest>
+image_config() {
+  local registry=${2%%/*} repository=${2#*/} digest
+  repository=${repository%%:*}
+  digest=$(registry_get "$1" "$registry/v2/$repository/manifests/${2##*@}" | jq -er .config.digest) || return 1
+  registry_get "$1" "$registry/v2/$repository/blobs/$digest"
+}
+registry_get() { # $1 = namespace, $2 = URL without the scheme
+  # shellcheck disable=SC2016 # expanded in the Pod
+  k -n "$1" exec image-check -- sh -c \
+    'curl -fsSL -H "$AUTH" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://$0"' "$2"
+}

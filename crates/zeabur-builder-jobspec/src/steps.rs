@@ -249,8 +249,8 @@ struct Resolved<'a> {
 enum Plan<'a> {
     /// None: the repository has its own Dockerfile.
     None,
-    /// `zeabur-builder-job plan restore` unpacks the agent's saved plan with this digest instead
-    /// of planning.
+    /// `zeabur-builder-job plan restore` takes the context's own Dockerfile, or else the agent's
+    /// saved plan with this digest, and calls no model.
     Restore(&'a str),
     /// `railpack prepare`.
     Railpack(&'a PlannerSpec),
@@ -493,16 +493,17 @@ exit "$code"
 fn plan_step(inputs: &RunInputs<'_>, resolved: &Resolved<'_>, context: &str) -> Option<Step> {
     Some(match resolved.plan {
         Plan::None => return None,
-        Plan::Restore(digest) => restore_step(inputs, digest),
+        Plan::Restore(digest) => restore_step(inputs, digest, context),
         Plan::Railpack(planner) => railpack_step(inputs, planner, context),
         Plan::Agent(agent) => agent_step(inputs, agent, context),
     })
 }
 
-/// `zeabur-builder-job plan restore`, which unpacks the saved plan into `/workspace/plan`, with
-/// the run's push credentials. Only the digest comes from the saved plan; the repository is the
-/// one the run pushes to, so a run never reads another repository with them.
-fn restore_step(inputs: &RunInputs<'_>, digest: &str) -> Step {
+/// `zeabur-builder-job plan restore`, which writes the context's own Dockerfile or else the saved
+/// plan into `/workspace/plan`, with the run's push credentials. Only the digest comes from the
+/// saved plan; the repository is the one the run pushes to, so a run never reads another
+/// repository with them.
+fn restore_step(inputs: &RunInputs<'_>, digest: &str, context: &str) -> Step {
     Step {
         image: inputs.job_image.to_owned(),
         command: job_command(
@@ -512,6 +513,7 @@ fn restore_step(inputs: &RunInputs<'_>, digest: &str) -> Step {
                 Arg::Value(inputs.image.to_owned()),
                 Arg::Raw(digest.to_owned()),
                 Arg::Raw(PLAN.to_owned()),
+                Arg::Value(context.to_owned()),
             ],
         ),
         args: Vec::new(),
@@ -926,16 +928,9 @@ fn cache_key(inputs: &RunInputs<'_>) -> String {
 }
 
 fn context_path(inputs: &RunInputs<'_>) -> String {
-    match inputs
-        .build
-        .spec
-        .source
-        .context_dir
-        .as_deref()
-        .map(|d| d.trim_matches('/'))
-    {
-        None | Some("" | ".") => SRC.to_owned(),
-        Some(dir) => format!("{SRC}/{dir}"),
+    match inputs.build.spec.source.context() {
+        "." => SRC.to_owned(),
+        dir => format!("{SRC}/{dir}"),
     }
 }
 

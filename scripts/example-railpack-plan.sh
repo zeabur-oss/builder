@@ -14,7 +14,6 @@ timeout="${TIMEOUT:-600}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 # shellcheck source=scripts/lib.sh
 source "$root/scripts/lib.sh"
-registry=registry.builder-registry.svc.cluster.local:5000
 
 k() { kubectl --context "$context" "$@"; }
 failures=0
@@ -40,19 +39,6 @@ spec:
   env: $1
 EOF
 }
-wait_for() { # $1 = Build, $2 = BuildRun; prints the image
-  local deadline=$(($(date +%s) + timeout)) result
-  while (($(date +%s) < deadline)); do
-    result=$(build_result "$a" "$1" "$2" "") || return 1
-    case $result in
-      "image "*) echo "${result#image }"; return ;;
-      "failed "*) echo "$a/$2 $result" >&2; return 1 ;;
-    esac
-    sleep 2
-  done
-  echo "$a/$2: no image after ${timeout}s" >&2
-  return 1
-}
 run_planned() { # $1 = BuildRun, $2 = the digest of an uploaded archive, or nothing to wait for an upload
   k -n "$a" create -f - >/dev/null <<EOF
 apiVersion: builder.zeabur.com/v1alpha1
@@ -61,17 +47,8 @@ metadata: {name: $1, labels: {builder.zeabur.com/build: planned}}
 spec: {buildRef: planned, trigger: manual${2:+, revision: "$2"}}
 EOF
 }
-start_command() { # $1 = <repository>:<tag>@<digest>; prints the image's command
-  local repository=${1#"$registry/"} digest=${1##*@} config
-  repository=${repository%%:*}
-  config=$(fetch "$repository/manifests/$digest" | jq -er .config.digest) || return 1
-  fetch "$repository/blobs/$config" | jq -er '(.config.Entrypoint // []) + (.config.Cmd // []) | join(" ")'
-}
-fetch() { # $1 = path below /v2/
-  # shellcheck disable=SC2016 # expanded in the Pod
-  k -n "$a" exec image-check -- env "AUTH=Authorization: Bearer $token" CURL_CA_BUNDLE=/tmp/ca.crt \
-    sh -c 'curl -fsSL -H "$AUTH" -H "Accept: application/vnd.oci.image.manifest.v1+json" "https://$0/v2/$1"' \
-    "$registry" "$1"
+start_command() { # $1 = image; prints its command
+  image_config "$a" "$1" | jq -er '(.config.Entrypoint // []) + (.config.Cmd // []) | join(" ")'
 }
 expect() { # $1 = what, $2 = image, $3 = text in the start command
   local command
@@ -85,14 +62,7 @@ times() { # $1 = BuildRun
     .status | "\((.completionTime | seconds) - (.startTime | seconds) | . * 10 | round / 10)s, phases \(.phaseDurations | tojson), plan \(.planSource)"'
 }
 
-ca=$(k -n builder-system get secret registry-ca -o jsonpath='{.data.ca\.crt}' | base64 -d)
-token=$(k -n builder-system exec deploy/zeabur-builder -- /zeabur-builder registry-token \
-  --repository "$a/planned" --ttl 1h)
-k -n "$a" run image-check --restart Never --image docker.io/curlimages/curl:8.11.1 \
-  --command -- sleep 3600 >/dev/null
-k -n "$a" wait pod/image-check --for=condition=Ready --timeout 120s >/dev/null
-# shellcheck disable=SC2016 # expanded in the Pod
-k -n "$a" exec image-check -- sh -c 'printf "%s\n" "$0" > /tmp/ca.crt' "$ca"
+start_image_check "$a" planned
 
 apply '[]'
 run_planned planned-1
@@ -100,16 +70,16 @@ digest=$(push_archive "$a" planned-1 <<'EOF'
 mkdir app && echo hello > app/index.html
 EOF
 )
-image=$(wait_for planned planned-1)
+image=$(wait_for_image "$a" planned planned-1 "$timeout")
 expect "a static website starts its web server" "$image" "caddy run"
 
 echo "== a second build"
 id=$(openssl rand -hex 4)
 request_run "$a" hello-python "hello-python-$id"
-wait_for hello-python "hello-python-$id" >/dev/null
+wait_for_image "$a" hello-python "hello-python-$id" "$timeout" >/dev/null
 echo "      hello-python: $(times "hello-python-$id")"
 run_planned planned-2 "$digest"
-wait_for planned planned-2 >/dev/null
+wait_for_image "$a" planned planned-2 "$timeout" >/dev/null
 echo "      planned: $(times planned-2), after $(times planned-1)"
 
 echo "== changes"
@@ -118,11 +88,11 @@ digest=$(push_archive "$a" planned-3 <<'EOF'
 mkdir app && echo hello > app/index.html && echo 'web: echo from-the-source' > app/Procfile
 EOF
 )
-image=$(wait_for planned planned-3)
+image=$(wait_for_image "$a" planned planned-3 "$timeout")
 expect "a changed source changes the plan" "$image" from-the-source
 apply '[{name: RAILPACK_START_CMD, value: echo from-a-variable}]'
 run_planned planned-4 "$digest"
-image=$(wait_for planned planned-4)
+image=$(wait_for_image "$a" planned planned-4 "$timeout")
 expect "a changed build variable changes the plan" "$image" from-a-variable
 
 saved=$(k -n "$a" get build planned -o jsonpath='{.status.plan}')

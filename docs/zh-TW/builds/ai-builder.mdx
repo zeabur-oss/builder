@@ -21,7 +21,7 @@ description: 儲存庫沒有 Dockerfile、Railpack 也建置不了時，啟用 A
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-使用 API 金鑰時，請在每個會執行 agent 規劃步驟的 Namespace 建立同名的 Secret。沿用已儲存的 plan 時，不會檢查這份 Secret。能讀取這些 Namespace 裡 Secret 的人，都讀得到這把金鑰。
+使用 API 金鑰時，請在每個會執行 agent 規劃步驟的 Namespace 建立同名的 Secret。可以沿用存下來的 plan 時，不會檢查這份 Secret。Build 的第一次建置，以及改了 `contextDir` 後的第一次建置，即使儲存庫裡有 Dockerfile，也需要這把金鑰。能讀取這些 Namespace 裡 Secret 的人，都讀得到這把金鑰。
 
 </Step>
 
@@ -202,7 +202,13 @@ kubectl -n team-a logs "job/$run" -c plan
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-如果建置器名稱和輸出映像檔倉庫都沒變，而且 digest 格式正確，Job 就會嘗試還原先前的建置計畫。還原失敗時，建置也會失敗。
+之後的建置會依序找 Dockerfile，用第一個符合的：
+
+1. 建置內容根目錄的 `Dockerfile`。新增或修改後，下一次建置就會採用。
+2. 存下來的 plan，前提是建置器、輸出映像檔倉庫和 `spec.source.contextDir` 都和存下時相同。還原失敗時，建置也會失敗。
+3. 由模型讀取程式碼，重新寫一份。
+
+只有第三種會呼叫模型。推送新的 commit 或修改建置變數，都不會再次呼叫。
 
 沿用計畫不會消耗模型 token。你可以在 BuildRun 的狀態中看到 `planSource: saved` 和 `planDigest`。`status.plan` 會保留原有的應用程式資訊，並顯示 `dockerfile: previous` 和 `modelCalled: false`。
 
@@ -221,7 +227,7 @@ spec:
 EOF
 ```
 
-如果 agent 能讀到建置內容根目錄的 `Dockerfile`，就會直接使用，不必呼叫模型。建置成功後，只要這次建置的 `status.planDigest` 和 Build 的 `status.plan.image` 裡的 digest 相符，之後的建置就會沿用新的 Dockerfile。
+如果從儲存庫移除 `Dockerfile`，之後的建置會使用存下來的 plan，也就是存下 plan 的那次建置所用的 Dockerfile，不論是模型寫的還是來自儲存庫。想讓模型重寫，也是建立上面這個 BuildRun。
 
 ## 把 Dockerfile 放進儲存庫
 

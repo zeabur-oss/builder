@@ -39,7 +39,7 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 
 ### 执行构建
 
-Job 先拉取指定的提交。如果构建器需要构建计划，Job 会运行规划器。Railpack 每次构建都会重新规划，所以改了源代码或构建变量，下一次构建就会生效。AI 构建器有已保存的计划时，会直接恢复。随后，Job 通过 `buildctl` 连接到该 Namespace 专用的 buildkitd。默认情况下，buildkitd 在控制器所在的 Namespace 中运行。
+Job 先拉取指定的提交。如果构建器需要构建计划，Job 会运行规划器。Railpack 每次构建都会重新规划，所以改了源代码或构建变量，下一次构建就会生效。AI 构建器会先使用仓库里的 Dockerfile，没有的话就恢复为同一个 `contextDir` 保存的计划，两者都没有才调用模型。随后，Job 通过 `buildctl` 连接到该 Namespace 专用的 buildkitd。默认情况下，buildkitd 在控制器所在的 Namespace 中运行。
 
 控制器会在需要时启动 buildkitd。Dockerfile 的 `RUN` 步骤在 buildkitd 中执行。请查看[出站流量策略](./security.mdx)，确认这些步骤可以访问哪些地址。
 

@@ -39,7 +39,7 @@ If you delete and recreate a Build with the same name, the new Build ignores run
 
 ### Run the build
 
-The Job fetches the commit. If the builder needs a plan, the Job runs the planner. Railpack plans every build, so a change to the source or the build variables takes effect in the next one. The AI builder restores its saved plan instead, if there is one. The Job then uses `buildctl` to connect to the buildkitd dedicated to the Job's Namespace. By default, buildkitd runs in the controller's Namespace.
+The Job fetches the commit. If the builder needs a plan, the Job runs the planner. Railpack plans every build, so a change to the source or the build variables takes effect in the next one. The AI builder uses the repository's Dockerfile, or the plan it saved for the same `contextDir`. It calls the model only if there is neither. The Job then uses `buildctl` to connect to the buildkitd dedicated to the Job's Namespace. By default, buildkitd runs in the controller's Namespace.
 
 The controller starts buildkitd when needed. Dockerfile `RUN` steps execute in buildkitd. Check the [egress policy](./security.mdx) to see which destinations they can reach.
 

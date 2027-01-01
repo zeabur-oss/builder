@@ -2071,6 +2071,7 @@ async fn start(
     });
     status.builder = Some(build.spec.builder_ref.clone());
     status.image = Some(image.clone());
+    status.context_dir = Some(build.spec.source.context().to_owned());
     status.node = Some(woken.node);
     status.plan_source = saved_plan.is_some().then_some(PlanSource::Saved);
     status.plan_digest = saved_plan;
@@ -2124,7 +2125,7 @@ fn registry_missing(message: String) -> Refusal<Reason> {
 }
 
 /// For a run whose planner calls a model, whether the Secret or the service account it signs in
-/// with is in the run's namespace. A run that restores a saved plan calls no model.
+/// with is in the run's namespace. A run that has a saved plan calls no model.
 async fn model_key(
     ctx: &Context,
     builder: &ClusterBuilder,

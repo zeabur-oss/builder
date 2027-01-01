@@ -21,7 +21,7 @@ description: 仓库没有 Dockerfile、Railpack 也构建不了时，启用 AI �
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-使用 API 密钥时，请在每个需要运行 agent 规划步骤的 Namespace 中创建同名的 Secret。复用已保存的 plan 时，会跳过这项检查。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
+使用 API 密钥时，请在每个需要运行 agent 规划步骤的 Namespace 中创建同名的 Secret。可以复用已保存的 plan 时，会跳过这项检查。Build 的第一次构建，以及修改 `contextDir` 后的第一次构建，即使仓库里有 Dockerfile，也需要这个密钥。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
 
 </Step>
 
@@ -202,7 +202,13 @@ kubectl -n team-a logs "job/$run" -c plan
 kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 ```
 
-如果构建器名称和输出镜像仓库都没变，且 digest 格式正确，Job 就会尝试恢复已保存的构建计划。恢复失败会导致构建失败。
+之后的构建会按顺序查找 Dockerfile，使用第一个符合条件的：
+
+1. 构建上下文根目录下的 `Dockerfile`。添加或修改后，下一次构建就会采用。
+2. 已保存的 plan，前提是构建器、输出镜像仓库和 `spec.source.contextDir` 都与保存时相同。恢复失败会导致构建失败。
+3. 由模型读取代码，重新写一份。
+
+只有第三种会调用模型。推送新的提交或修改构建变量，都不会再次调用。
 
 复用计划不消耗模型 token。你可以在 BuildRun 状态中查看 `planSource: saved` 和 `planDigest`。`status.plan` 会保留原有的应用信息，并显示 `dockerfile: previous` 和 `modelCalled: false`。
 
@@ -221,7 +227,7 @@ spec:
 EOF
 ```
 
-如果 agent 能读取构建上下文根目录下的 `Dockerfile`，就会直接使用它，无需调用模型。构建成功后，只要这次构建的 `status.planDigest` 与 Build 的 `status.plan.image` 中的 digest 一致，后续构建就会复用新的 Dockerfile。
+如果从仓库移除 `Dockerfile`，之后的构建会使用已保存的 plan，也就是保存 plan 的那次构建所用的 Dockerfile，无论是模型写的还是来自仓库。想让模型重写，同样创建上面这个 BuildRun。
 
 ## 把 Dockerfile 提交进仓库
 

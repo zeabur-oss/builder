@@ -9,8 +9,9 @@
 //! and the build turns the source and the plan into an image. After the agent runs and the build
 //! pushes its image, the build step pushes the plan folder as an artifact ([`ARTIFACT_TYPE`],
 //! tagged [`saved_tag`]) and reports its digest; the controller records it in `Build.status.plan`.
-//! Later runs of the `Build` skip the agent: they unpack that plan into `/workspace/plan` and
-//! build with it, unless a `BuildRun` has `cachePolicy: Ignore`.
+//! Later runs of the `Build` for the same build context skip the agent: they build with the
+//! source's own `Dockerfile`, or else unpack that plan into `/workspace/plan`, unless a `BuildRun`
+//! has `cachePolicy: Ignore`.
 
 use serde::{Deserialize, Serialize};
 
