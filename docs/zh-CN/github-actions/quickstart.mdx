@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.1
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.5.0
 ```
 
 请使用 Builder 的发布标签或该版本的完整提交 SHA 固定工作流版本。升级时，修改 `@` 后的版本。工作流从 `deploy/chart/Chart.yaml` 读取版本号，验证对应版本的 `digests.txt` 后再运行 Builder 镜像。

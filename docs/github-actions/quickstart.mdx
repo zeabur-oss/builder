@@ -37,7 +37,7 @@ jobs:
     permissions:
       contents: read
       packages: write
-    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.4.1
+    uses: zeabur-oss/builder/.github/workflows/build-and-push.yml@v0.5.0
 ```
 
 Pin the workflow to a Builder release tag or its full commit SHA. To upgrade, change the reference after `@`. The workflow reads the version from `deploy/chart/Chart.yaml` and verifies that release's `digests.txt` before running the Builder images.
