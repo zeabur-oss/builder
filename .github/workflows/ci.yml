@@ -1,127 +1,48 @@
+# Only on the branch feat/forge: runs one script of scripts/forge. Restore main's file before a
+# pull request.
 name: CI
-
-# Each job runs scripts/ci/<job>.sh in the Nix dev shell, the same as locally, except docs, which
-# runs the website's check of docs/ (locally: bun scripts/docs-check.ts <this checkout> in the
-# website). Pull requests and pushes run lint, test and docs. The merge queue runs every job on the
-# commit about to land. The nightly run keeps main's caches for the merge queue's jobs. Only main
-# saves the kache cache. Every other ref restores it.
 on:
-  push:
-    branches: [main]
-  pull_request:
-  merge_group:
-  schedule:
-    - cron: "30 16 * * *"
   workflow_dispatch:
-
+    inputs:
+      script:
+        description: The script of scripts/forge to run, without .sh
+        default: probe
+      args:
+        description: One job for each of these arguments, as JSON
+        default: '[""]'
 permissions:
   contents: read
-
 concurrency:
-  group: ci-${{ github.workflow }}-${{ github.event_name }}-${{ github.ref }}
+  group: forge-${{ inputs.script }}-${{ inputs.args }}
   cancel-in-progress: true
-
-env:
-  CARGO_TERM_COLOR: always
-
 jobs:
-  lint:
-    name: Lint and static analysis
+  forge:
+    name: ${{ inputs.script }} ${{ matrix.arg }}
     runs-on: ubuntu-26.04
-    timeout-minutes: 15
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: ${{ github.event_name == 'merge_group' && '0' || '1' }}
-      - name: Set up Nix
-        uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
-        with:
-          rust-cache: true
-      - name: Check release dependencies
-        if: github.head_ref == 'release/next' || github.event_name == 'merge_group'
-        uses: zeabur-oss/.github/actions/release-check@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
-      - parallel:
-          - name: Static checks
-            run: nix develop -c scripts/ci/lint.sh static
-          - name: Cargo checks
-            run: nix develop -c scripts/ci/lint.sh cargo
-
-  test:
-    name: Rust tests
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Set up Nix
-        uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
-        with:
-          rust-cache: true
-      - name: Test
-        uses: zeabur-oss/.github/actions/ci-test@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
-
-  kubernetes:
-    if: github.event_name == 'merge_group' || github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-26.04-arm
-    timeout-minutes: 45
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        # The chart's rbac.clusterWide=true, and false with a RoleBinding per namespace.
-        rbac: [clusterWide, namespaced]
+        arg: ${{ fromJSON(inputs.args) }}
     steps:
-      - name: Check out source
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Set up Nix
-        uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
+      - uses: zeabur-oss/.github/actions/ci-setup@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
         with:
           rust-cache: true
-      - parallel:
-          - name: Test on Kubernetes
-            run: nix develop -c scripts/ci/kubernetes.sh
-            env:
-              CI_ARTIFACTS: ${{ runner.temp }}/ci-artifacts
-              ZEABUR_CI_RBAC: ${{ matrix.rbac }}
-          - name: Trial builds on buildkitd
-            if: matrix.rbac == 'clusterWide'
-            run: nix develop -c scripts/ci/trial-builds.sh
-      - name: GitHub Actions stages with the job image
-        if: matrix.rbac == 'clusterWide'
-        run: nix develop -c scripts/ci/actions-smoke.sh ci
-      - name: Upload diagnostics
-        if: always()
+      - name: Run
+        env:
+          SCRIPT: ${{ inputs.script }}
+          ARG: ${{ matrix.arg }}
+          CI_ARTIFACTS: ${{ runner.temp }}/ci-artifacts
+        run: |
+          mkdir -p "$CI_ARTIFACTS"
+          nix develop -c "scripts/forge/$SCRIPT.sh" $ARG 2>&1 | tee "$CI_ARTIFACTS/output.log"
+      - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: kubernetes-${{ matrix.rbac }}
+          name: forge-${{ strategy.job-index }}
           path: ${{ runner.temp }}/ci-artifacts/
           if-no-files-found: ignore
           retention-days: 14
-
-  docs:
-    name: Documentation
-    runs-on: ubuntu-26.04
-    timeout-minutes: 10
-    steps:
-      - name: Validate documentation
-        uses: zeabur-oss/website/.github/actions/docs-check@66469e0fab4610f4390a293fd1d5f2c5a6c8cfe6 # main
-
-  # The check rulesets require.
-  ok:
-    name: ci / ok
-    if: always()
-    needs: [lint, test, kubernetes, docs]
-    runs-on: ubuntu-slim
-    timeout-minutes: 5
-    permissions:
-      actions: read
-    steps:
-      - name: Report failed jobs
-        uses: zeabur-oss/.github/actions/ci-result@0a44550c8505667011a18ed5b763e1dbfa08da44 # main
-        with:
-          results: ${{ toJSON(needs) }}
