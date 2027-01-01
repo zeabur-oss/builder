@@ -100,7 +100,7 @@ scripts compile (aws-lc-sys) goes through kache too, with no further setup.
 the k3d cluster `zeabur-builder` with its own kubeconfig (`target/ci/kubeconfig`), runs the controller's `#[ignore]`d tests that need a kube-apiserver, builds the images, installs the chart from
 `deploy/chart`, builds the sample Builds from Git (a Dockerfile in `team-a` and `team-b`, Railpack
 in `team-a`), waits for the two samples that fail on purpose, runs `scripts/example-isolation.sh`,
-`scripts/example-admission.sh`, `scripts/example-archive.sh` and, on a second node,
+`scripts/example-admission.sh`, `scripts/example-archive.sh`, `scripts/example-railpack-plan.sh` and, on a second node,
 `scripts/example-move.sh`, and deletes the cluster. Run it on a Linux machine with Docker; `ZEABUR_CI_KEEP=1` keeps the
 cluster. CI runs it twice: with the chart's default `rbac.clusterWide=true`, and with
 `ZEABUR_CI_RBAC=namespaced`, which installs `rbac.clusterWide=false` with a RoleBinding in `team-a`

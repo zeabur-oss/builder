@@ -39,7 +39,7 @@ description: 了解 Zeabur Builder 如何从 Git commit 构建镜像，以及构
 
 ### 执行构建
 
-Job 先拉取指定的提交。如果构建器需要构建计划，Job 会运行规划器或恢复已保存的计划。随后，Job 通过 `buildctl` 连接到该 Namespace 专用的 buildkitd。默认情况下，buildkitd 在控制器所在的 Namespace 中运行。
+Job 先拉取指定的提交。如果构建器需要构建计划，Job 会运行规划器。Railpack 每次构建都会重新规划，所以改了源代码或构建变量，下一次构建就会生效。AI 构建器有已保存的计划时，会直接恢复。随后，Job 通过 `buildctl` 连接到该 Namespace 专用的 buildkitd。默认情况下，buildkitd 在控制器所在的 Namespace 中运行。
 
 控制器会在需要时启动 buildkitd。Dockerfile 的 `RUN` 步骤在 buildkitd 中执行。请查看[出站流量策略](./security.mdx)，确认这些步骤可以访问哪些地址。
 
@@ -87,7 +87,7 @@ buildkitd 空闲 10 分钟后，控制器会再次检查有没有构建在用它
 
 每次构建都有一个 Job。Job 执行 `buildctl`，不需要特权。
 
-Job 的每个容器请求 128 MiB 内存，最多能用 512 MiB（chart 的 `jobResources`）。`RUN` 步骤在 buildkitd 中运行，计入 `buildkitd.resources`。运行 ClusterBuilder 的 planner 时，如果 `resources` 指定了内存请求量或上限，`plan` 容器就使用 planner 的内存配置。恢复已保存的构建计划时，仍使用 Job 的内存配置。
+Job 的每个容器请求 128 MiB 内存，最多能用 512 MiB（chart 的 `jobResources`）。`RUN` 步骤在 buildkitd 中运行，计入 `buildkitd.resources`。运行 ClusterBuilder 的 planner 时，如果 `resources` 指定了内存请求量或上限，`plan` 容器就使用 planner 的内存配置。恢复 AI 构建器已保存的计划时，仍使用 Job 的内存配置。
 
 在 Namespace 上设置 `builder.zeabur.com/build-memory` 注解，例如 `2Gi`。新 Job 中沿用 Job 内存配置的容器会使用这个值，最高不超过集群上限。buildkitd 空闲并重建后，共享上限为实际生效的值乘以并发构建数上限。遇到 `OutOfMemory` 时，请查看消息。如果 buildkitd 仍在使用旧上限，请等它重建后再试。
 

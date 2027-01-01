@@ -529,7 +529,7 @@ fn a_reused_plan_is_restored_from_the_build_s_own_repository_instead_of_planning
 }
 
 #[test]
-fn every_builder_with_a_planner_saves_its_plan() {
+fn only_the_agent_saves_its_plan() {
     let run = build_run();
     let mut build = build("https://github.com/acme/web", None, Vec::new());
     build.metadata.uid = Some(UID.to_owned());
@@ -548,7 +548,7 @@ fn every_builder_with_a_planner_saves_its_plan() {
     };
 
     assert!(saves("agent", &agent()));
-    assert!(saves("railpack", &railpack()));
+    assert!(!saves("railpack", &railpack()));
     assert!(!saves("dockerfile", &dockerfile()));
 }
 

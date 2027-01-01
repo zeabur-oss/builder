@@ -63,52 +63,19 @@ k -n "$a" wait "buildrun/$run" --timeout 60s --for=jsonpath='{.status.reason}'=W
 image=$(k -n "$a" get buildrun "$run" -o jsonpath='{.status.upload.image}')
 secret=$(k -n "$a" get buildrun "$run" -o jsonpath='{.status.upload.secretName}')
 [[ $image == "$registry/$a/app/source:"* ]] || wrong "the run names $image"
-token=$(k -n "$a" get secret "$secret" -o jsonpath='{.data.token}' | base64 -d)
 if [[ -z $(k -n "$a" get secret "$secret" -o jsonpath='{.data.ca\.crt}') ]]; then
   ok "the upload Secret holds no CA"
 else
   wrong "the upload Secret holds a CA"
 fi
 
-# The client side: pack the folder, push the empty config and the layer, then the manifest.
-push=$(k -n "$a" run archive-push --rm -i --quiet --restart Never \
-  --image docker.io/curlimages/curl:8.11.1 --env "AUTH=Authorization: Bearer $token" \
-  --env "BASE=https://$registry" --env "CA=$ca" \
-  --env "REPO=$a/app/source" --env "TAG=${image##*:}" --command -- sh -eu -s <<'EOF'
-cd /tmp && mkdir -p app/static
-printf '%s\n' "$CA" > ca.crt
-export CURL_CA_BUNDLE=/tmp/ca.crt
+digest=$(push_archive "$a" "$run" <<'EOF'
+mkdir -p app/static
 printf 'hello from an archive\n' > app/static/hello.txt
 ln -s static/hello.txt app/hello.txt
 printf 'FROM busybox:1.38.0\nCOPY hello.txt /hello.txt\nCMD ["cat", "/hello.txt"]\n' > app/Dockerfile
-tar -czf app.tar.gz -C app .
-printf '{}' > config.json
-blob() { # $1 = file; prints its digest
-  sum=$(sha256sum "$1")
-  digest="sha256:${sum%% *}"
-  location=$(curl -fsS -H "$AUTH" -X POST -o /dev/null -w '%header{location}' "$BASE/v2/$REPO/blobs/uploads/")
-  case $location in /*) location="$BASE$location" ;; esac
-  case $location in *\?*) sep='&' ;; *) sep='?' ;; esac
-  curl -fsS -H "$AUTH" -X PUT -H 'Content-Type: application/octet-stream' \
-    --data-binary "@$1" "$location${sep}digest=$digest" -o /dev/null
-  echo "$digest"
-}
-config=$(blob config.json)
-layer=$(blob app.tar.gz)
-size=$(wc -c < app.tar.gz | tr -d ' ')
-printf '{"schemaVersion":2,"mediaType":"application/vnd.oci.image.manifest.v1+json","artifactType":"application/vnd.zeabur.source.v1+tar","config":{"mediaType":"application/vnd.oci.empty.v1+json","digest":"%s","size":2},"layers":[{"mediaType":"application/vnd.oci.image.layer.v1.tar+gzip","digest":"%s","size":%s}]}' \
-  "$config" "$layer" "$size" > manifest.json
-curl -fsS -H "$AUTH" -X PUT -H 'Content-Type: application/vnd.oci.image.manifest.v1+json' \
-  --data-binary @manifest.json "$BASE/v2/$REPO/manifests/$TAG" -o /dev/null
-sum=$(sha256sum manifest.json)
-echo "digest=sha256:${sum%% *}"
 EOF
 )
-digest=${push##*digest=}
-[[ $digest =~ ^sha256:[0-9a-f]{64}$ ]] || {
-  echo "the push printed no digest: $push" >&2
-  exit 1
-}
 echo "pushed $registry/$a/app/source@$digest"
 
 echo "== admission"

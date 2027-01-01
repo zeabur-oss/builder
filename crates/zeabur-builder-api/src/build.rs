@@ -402,8 +402,8 @@ pub struct BuildStatus {
     /// finishes late does not replace it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_successful_run: Option<SuccessfulRun>,
-    /// The plan of the newest successful run with a planner. A new run reuses it while the
-    /// `Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.
+    /// The plan of the newest successful run whose `agent` planner ran. A new run reuses it while
+    /// the `Build` names the builder that made it, unless its `cachePolicy` is `Ignore`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<SavedPlan>,
     /// `Ready`, `Reconciling` and `Stalled` as kstatus reads them, with `SourceReady` and
@@ -515,7 +515,8 @@ pub struct SuccessfulRun {
     pub exposed_ports: Vec<String>,
 }
 
-/// A plan a run saved: the files its planner wrote, pushed as an image beside the `Build`'s images.
+/// A plan a run saved: the files its `agent` planner wrote, pushed as an image beside the `Build`'s
+/// images.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "schema", derive(JsonSchema))]
 #[serde(rename_all = "camelCase")]

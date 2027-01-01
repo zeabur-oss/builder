@@ -88,7 +88,7 @@ Two fields change what the run builds:
 | Field | Behavior |
 | --- | --- |
 | `spec.revision` | Builds this commit instead of the newest one. Use the full SHA. |
-| `spec.cachePolicy: Ignore` | Runs every step again and plans again, without the build cache or the saved plan. Directories of `RUN --mount=type=cache` are kept. The next run uses the cache again. |
+| `spec.cachePolicy: Ignore` | Runs every step again and plans again, without the build cache or the AI builder's saved plan. Directories of `RUN --mount=type=cache` are kept. The next run uses the cache again. |
 
 Use `spec.suspend` to stop automatic builds. BuildRuns you create by hand still run.
 

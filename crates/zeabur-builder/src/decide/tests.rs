@@ -12,6 +12,7 @@ use zeabur_builder_api::build::{
     SourceKind, SourceSpec, SourceStatus, TriggerSpec,
 };
 use zeabur_builder_api::build_run::{BuildRunSpec, RunSource};
+use zeabur_builder_api::cluster_builder::{AgentPlanner, ModelAuth, ModelSpec};
 
 use super::*;
 
@@ -133,6 +134,29 @@ const PLANNER: Planner = Planner::Railpack {
         resources: None,
     },
 };
+
+fn api_key() -> ModelAuth {
+    ModelAuth::ApiKey {
+        api_key: SecretKeyRef {
+            name: "model".to_owned(),
+            key: "anthropic".to_owned(),
+        },
+    }
+}
+
+fn agent_planner() -> Planner {
+    Planner::Agent {
+        agent: AgentPlanner {
+            resources: None,
+            model: ModelSpec {
+                provider: "anthropic".to_owned(),
+                model: "claude-opus-5-6".to_owned(),
+                base_url: None,
+                auth: api_key(),
+            },
+        },
+    }
+}
 
 fn run(name: &str, revision: &str, phase: Option<Phase>, at: &str) -> BuildRun {
     let mut run = BuildRun::new(
@@ -1412,7 +1436,7 @@ fn a_saved_plan_names_the_builder_and_repository_of_its_run() {
     assert_eq!(
         reused_plan(
             &build,
-            &PLANNER,
+            &agent_planner(),
             &run("api-1", A, None, LATER),
             "r/team-a/old"
         )
@@ -1422,7 +1446,7 @@ fn a_saved_plan_names_the_builder_and_repository_of_its_run() {
     assert_eq!(
         reused_plan(
             &build,
-            &PLANNER,
+            &agent_planner(),
             &run("api-1", A, None, LATER),
             "r/team-a/api"
         ),
@@ -1432,7 +1456,7 @@ fn a_saved_plan_names_the_builder_and_repository_of_its_run() {
     assert_eq!(
         reused_plan(
             &build,
-            &PLANNER,
+            &agent_planner(),
             &run("api-1", A, None, LATER),
             "r/team-a/old"
         ),
@@ -1445,7 +1469,7 @@ fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_it_ignores_the_cache()
     let mut build = build();
     let mut run = run("api-1", A, None, LATER);
     let image = "r/team-a/api";
-    assert_eq!(reused_plan(&build, &PLANNER, &run, image), None);
+    assert_eq!(reused_plan(&build, &agent_planner(), &run, image), None);
 
     build.status = Some(BuildStatus {
         plan: Some(SavedPlan {
@@ -1455,12 +1479,12 @@ fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_it_ignores_the_cache()
         ..BuildStatus::default()
     });
     assert_eq!(
-        reused_plan(&build, &PLANNER, &run, image).as_deref(),
+        reused_plan(&build, &agent_planner(), &run, image).as_deref(),
         Some(PLAN)
     );
 
     run.spec.cache_policy = CachePolicy::Ignore;
-    assert_eq!(reused_plan(&build, &PLANNER, &run, image), None);
+    assert_eq!(reused_plan(&build, &agent_planner(), &run, image), None);
 
     run.spec.cache_policy = CachePolicy::Use;
     assert_eq!(
@@ -1468,8 +1492,40 @@ fn a_run_reuses_the_saved_plan_of_the_same_builder_unless_it_ignores_the_cache()
         None,
         "the builder has no planner any more"
     );
+    assert_eq!(
+        reused_plan(&build, &PLANNER, &run, image),
+        None,
+        "Railpack plans every run"
+    );
     build.spec.builder_ref = "agent".to_owned();
-    assert_eq!(reused_plan(&build, &PLANNER, &run, image), None);
+    assert_eq!(reused_plan(&build, &agent_planner(), &run, image), None);
+}
+
+#[test]
+fn a_railpack_plan_of_an_earlier_version_leaves_the_status() {
+    let mut build = build();
+    build.spec.builder_ref = "railpack".to_owned();
+    let with = |builder: &str| BuildStatus {
+        plan: Some(SavedPlan {
+            image: format!("r/team-a/api@{PLAN}"),
+            builder: builder.to_owned(),
+        }),
+        ..BuildStatus::default()
+    };
+    let kept = |builder: &str, planner: Planner| {
+        let mut spec = dockerfile_builder();
+        spec.planner = planner;
+        let mut status = with(builder);
+        forget_unused_plan(
+            &mut status,
+            &build,
+            Some(&ClusterBuilder::new("railpack", spec)),
+        );
+        status.plan.is_some()
+    };
+    assert!(!kept("railpack", PLANNER));
+    assert!(kept("railpack", agent_planner()));
+    assert!(kept("agent", PLANNER), "the Build may go back to agent");
 }
 
 #[test]
@@ -1541,26 +1597,9 @@ fn an_agent_run_waits_for_its_model_key() {
 /// calls no model and starts without a key.
 #[test]
 fn only_a_run_that_plans_needs_the_model_key() {
-    use zeabur_builder_api::cluster_builder::{AgentPlanner, ModelAuth, ModelSpec, Planner};
-    let auth = ModelAuth::ApiKey {
-        api_key: SecretKeyRef {
-            name: "model".to_owned(),
-            key: "anthropic".to_owned(),
-        },
-    };
     let mut agent = dockerfile_builder();
-    agent.planner = Planner::Agent {
-        agent: AgentPlanner {
-            resources: None,
-            model: ModelSpec {
-                provider: "anthropic".to_owned(),
-                model: "claude-opus-5-6".to_owned(),
-                base_url: None,
-                auth: auth.clone(),
-            },
-        },
-    };
-    assert_eq!(model_auth(&agent, false), Some(&auth));
+    agent.planner = agent_planner();
+    assert_eq!(model_auth(&agent, false), Some(&api_key()));
     assert_eq!(model_auth(&dockerfile_builder(), false), None);
     assert_eq!(model_auth(&agent, true), None);
 }

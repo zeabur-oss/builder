@@ -204,7 +204,7 @@ kubectl -n team-a get build node-hello -o jsonpath='{.status.plan}'
 
 The Job tries to restore the saved plan if the builder name and output repository still match and the digest has the expected format. If the restore fails, the run fails.
 
-A restored plan uses no model tokens. Look for `planSource: saved` and `planDigest` in the BuildRun status. If the Job can read the saved `info.json`, `status.plan` retains the app details and reports `dockerfile: previous` and `modelCalled: false`.
+A restored plan uses no model tokens. Look for `planSource: saved` and `planDigest` in the BuildRun status. `status.plan` retains the app details and reports `dockerfile: previous` and `modelCalled: false`.
 
 If the saved Dockerfile no longer builds, for example after a dependency changed, the run fails. To have the model write a new one, create a BuildRun that ignores what earlier runs left:
 

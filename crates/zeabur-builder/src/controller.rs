@@ -572,10 +572,8 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     // A run may have looked at the ref after the controller did.
     let force = woken || decide::last_attempt(build.status.as_ref(), &runs).as_ref() != recorded;
     let resolved = resolve_source(&ctx, &build, &runs, &mut status, force, interval, at).await;
-    let mut requeue = jitter(decide::next_poll(&status, interval, at), &name);
-    if let Some(wait) = wake_after {
-        requeue = requeue.min(wait);
-    }
+    let mut requeue = jitter(decide::next_poll(&status, interval, at), &name)
+        .min(wake_after.unwrap_or(Duration::MAX));
 
     for old in decide::replaced(&build, &runs) {
         cancel_run(&ctx, &build, &old).await?;
@@ -615,6 +613,7 @@ async fn reconcile_build(build: Arc<Build>, ctx: Arc<Context>) -> Result<Action,
     }
     let hash = decide::spec_hash(&build);
     decide::summarise(&mut status, &runs, at, generation, &hash);
+    decide::forget_unused_plan(&mut status, &build, builder.as_ref());
     status.observed_generation = generation;
     let unchanged = build.status.as_ref().is_some_and(|old| {
         let mut old = old.clone();
