@@ -21,7 +21,7 @@ Get an API key from your model provider and save it as `./model-key`. Use a key 
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-With API key authentication, create this Secret under the same name in each Namespace that runs the agent planner. Runs that have a saved plan skip this check. A Build's first run needs the key even if the repository has a Dockerfile, and so does the first run after `contextDir` changes. Anyone who may read Secrets in one of these Namespaces can read the key.
+With API key authentication, create this Secret under the same name in each Namespace that runs the agent planner. Runs that can reuse a saved plan skip this check. A Build's first run needs the key even if the repository has a Dockerfile, and so does the first run after `contextDir` changes. Anyone who may read Secrets in one of these Namespaces can read the key.
 
 </Step>
 
@@ -227,7 +227,7 @@ spec:
 EOF
 ```
 
-If you remove the `Dockerfile` from the repository, later runs use the saved plan: the Dockerfile of the run that saved it, whether the model wrote it or it came from the repository. The same BuildRun has the model write a new one.
+If you remove the `Dockerfile` from the repository, later runs use the saved plan: the Dockerfile from the run that saved it, whether the model wrote it or it came from the repository. To have the model write a new one, create the BuildRun above.
 
 ## Commit the Dockerfile to the repository
 

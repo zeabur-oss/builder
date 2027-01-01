@@ -21,7 +21,7 @@ description: 仓库没有 Dockerfile、Railpack 也构建不了时，启用 AI �
 kubectl -n team-a create secret generic model --from-file=anthropic=./model-key
 ```
 
-使用 API 密钥时，请在每个需要运行 agent 规划步骤的 Namespace 中创建同名的 Secret。已有保存的 plan 时，会跳过这项检查。Build 的第一次构建，以及修改 `contextDir` 后的第一次构建，即使仓库里有 Dockerfile，也需要这个密钥。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
+使用 API 密钥时，请在每个需要运行 agent 规划步骤的 Namespace 中创建同名的 Secret。可以复用已保存的 plan 时，会跳过这项检查。Build 的第一次构建，以及修改 `contextDir` 后的第一次构建，即使仓库里有 Dockerfile，也需要这个密钥。能读取这些 Namespace 中 Secret 的人，都能读到这个密钥。
 
 </Step>
 
