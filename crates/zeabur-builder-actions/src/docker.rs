@@ -19,7 +19,7 @@ use zeabur_builder_jobspec::steps::{Arg, EnvValue, Mount, Step, StepResult, WORK
 /// Renovate updates these pins (`renovate.json`).
 pub(crate) mod images {
     /// The loopback registry a build pushes to before publication.
-    pub(crate) const REGISTRY: &str = "docker.io/library/registry:3@sha256:478f5cb50b0be69cec368703677c25cfc92f69b47dc35ad0d79f797f461f00d2";
+    pub(crate) const REGISTRY: &str = "docker.io/library/registry:3@sha256:b16f50434f3fc0f545c4b340b166b0d80f229c027859729bff1407396d006586";
     /// Copies an image between registries by digest.
     pub(crate) const CRANE: &str = "gcr.io/go-containerregistry/crane:v0.22.1@sha256:1f968817b95790bed063f71175aa6b8ff879fa17064020415f3e18bb6e6a36e1";
     /// GNU tar, which packs and unpacks buildkitd's kept state with its extended attributes
